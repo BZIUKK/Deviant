@@ -52,12 +52,22 @@ public sealed record RenderTexture(ResourceIdentity NativeIdentity, TextureSurfa
 
 public sealed record RenderMaterial(MaterialAsset Asset, IReadOnlyDictionary<int, RenderTexture> TexturesBySlot)
 {
-    public bool PreparationComplete => HasRequiredSlots(Asset, TexturesBySlot.Keys,
+    public bool PreparationComplete => !HasFallback(Asset) && HasRequiredSlots(Asset, TexturesBySlot.Keys,
         Asset.SurfaceGraph?.TextureSlots ?? Array.Empty<int>());
+
+    private static bool HasFallback(MaterialAsset asset) => asset.Profile == "neutral" && asset.Diagnostics.Count > 0;
+
+    // A parsed shader with an unsupported color expression is repeatable for this reader
+    // version. Missing source records, failed reads and missing textures must be retried.
+    internal static bool CanReuse(MaterialAsset asset, IEnumerable<int> slots, IEnumerable<int> graphSlots,
+        IReadOnlyList<string>? graphDiagnostics) =>
+        (!HasFallback(asset) || asset.NativeRenderParameters is not null &&
+            graphDiagnostics?.Contains("MaterialBaseColorUnsupported") == true &&
+            asset.Diagnostics.All(code => code is "MaterialNormalGraphUnsupported" or "MaterialNormalConsumerUnsupported")) &&
+        HasRequiredSlots(asset, slots, graphSlots);
 
     internal static bool HasRequiredSlots(MaterialAsset asset, IEnumerable<int> slots, IEnumerable<int> graphSlots)
     {
-        if (asset.Profile == "neutral" && asset.Diagnostics.Count > 0) return false;
         var available = slots.ToHashSet();
         return asset.Bindings.All(binding => binding.SlotOrdinal >= 0 && available.Contains(binding.SlotOrdinal)) &&
             graphSlots.All(slot => slot >= 0 && available.Contains(slot));
@@ -108,8 +118,12 @@ public sealed class RenderAssetSnapshot : IDisposable
         Meshes = meshes;
         Occurrences = occurrences;
         Materials = materials;
-        HasIncompleteMaterials = materials.Values.Any(material => !material.PreparationComplete) ||
-            meshes.Values.Any(mesh => mesh.MaterialsByPrimitive?.Values.Any(identity => !materials.ContainsKey(identity)) == true);
+        var missingMaterial = meshes.Values.Any(mesh =>
+            mesh.MaterialsByPrimitive?.Values.Any(identity => !materials.ContainsKey(identity)) == true);
+        HasIncompleteMaterials = missingMaterial || materials.Values.Any(material => !material.PreparationComplete);
+        CanReuseMaterials = !missingMaterial && (!HasIncompleteMaterials || materials.Values.All(material =>
+            RenderMaterial.CanReuse(material.Asset, material.TexturesBySlot.Keys,
+                material.Asset.SurfaceGraph?.TextureSlots ?? [], material.Asset.SurfaceGraph?.Diagnostics)));
         Region = region;
         Issues = issues;
         Hierarchy = hierarchy;
@@ -124,6 +138,7 @@ public sealed class RenderAssetSnapshot : IDisposable
     public IReadOnlyList<RenderOccurrence> Occurrences { get; }
     public IReadOnlyDictionary<ResourceIdentity, RenderMaterial> Materials { get; }
     public bool HasIncompleteMaterials { get; }
+    internal bool CanReuseMaterials { get; }
     public GeometryBounds Region { get; }
     public IReadOnlyList<RenderIssue> Issues { get; }
     public IReadOnlyList<RenderHierarchyNode> Hierarchy { get; }

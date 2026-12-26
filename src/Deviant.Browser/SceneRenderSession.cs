@@ -123,20 +123,30 @@ public sealed class SceneRenderSession : IAsyncDisposable
             {
                 using var cacheOwner = new RenderResourceGroup();
                 cacheOwner.Add(cached);
+                var result = await PreparedSceneCodec.ReadAsync(cached.Path, key, sourceSession.Session,
+                    snapshot, budget, request.AllowLargeData, token, cacheOwner.AcquireLease).ConfigureAwait(false);
                 try
                 {
-                    var result = await PreparedSceneCodec.ReadAsync(cached.Path, key, sourceSession.Session,
-                        snapshot, budget, request.AllowLargeData, token, cacheOwner.AcquireLease).ConfigureAwait(false);
                     result.OwnPreparedResource(cacheOwner.AcquireLease());
+                    if (geometryReady is not null && result.Occurrences.Count > 0)
+                    {
+                        // Use the same deferred GPU material path as a streamed archive load.
+                        using var geometry = new RenderAssetSnapshot(Revision, result.Meshes, result.Occurrences,
+                            new Dictionary<ResourceIdentity, RenderMaterial>(), result.Region, [], result.Hierarchy,
+                            result.Coverage, result.SourceExtents, budget, [result.AcquireLease()]);
+                        await geometryReady(geometry, token).ConfigureAwait(false);
+                        token.ThrowIfCancellationRequested();
+                        sourceSession.Session.EnsureCurrent();
+                    }
                     AssetLoadDiagnostics.Cache("PreparedScene", key, true);
                     return result;
                 }
-                catch { throw; }
+                catch { result.Dispose(); throw; }
             }
         }
         AssetLoadDiagnostics.Cache("PreparedScene", key, false);
         var fresh = await LoadUnpreparedAsync(request, progress, token, geometryReady).ConfigureAwait(false);
-        if (!fresh.HasIncompleteMaterials && preparedCache is not null && preparation is not null)
+        if (fresh.CanReuseMaterials && fresh.Occurrences.Count > 0 && preparedCache is not null && preparation is not null)
         {
             preparedKeys.Add("scene/" + key);
             preparation.Enqueue("scene/" + key, cancellation => StorePreparedSceneAsync(key, fresh, cancellation), fresh.AcquireLease());
@@ -154,7 +164,12 @@ public sealed class SceneRenderSession : IAsyncDisposable
             using var publication = await cache.AcquirePreparedOutputAsync("scenes", key, ".scene",
                 async (output, jobToken) =>
                 {
-                    await PreparedSceneCodec.WriteAsync(output, key, fresh, jobToken).ConfigureAwait(false);
+                    // Coalesce primitive headers and small arrays before the storage
+                    // budget reserves each write. The cache still owns the output.
+                    const int bufferSize = 128 * 1024;
+                    using var scratch = fresh.MemoryBudget.Reserve(bufferSize, "scene output buffer");
+                    await using var buffered = new BufferedStream(output, bufferSize);
+                    await PreparedSceneCodec.WriteAsync(buffered, key, fresh, jobToken).ConfigureAwait(false);
                     sourceSession.Session.EnsureCurrent();
                 }, async (path, jobToken) =>
                 {
@@ -344,10 +359,12 @@ public sealed class SceneRenderSession : IAsyncDisposable
     }
 
     private static string CreatePreparedKey(SceneRenderRequest request, SourceRevision revision) =>
-        CacheManager.PreparedKey("scenes", PreparedSceneCodec.Profile + "/" + NativeTextureDecoder.PreviewVersion,
+        CacheManager.PreparedKey("scenes", PreparedSceneCodec.Profile + "/" + NativeTextureDecoder.PreviewVersion +
+            "/" + Deviant.Formats.Shaders.NativeMaterialReader.Version,
             revision.IndexContentId + "/" + revision.PhysicalSourceStamp,
             JsonSerializer.Serialize(new { Section = request.Section.Descriptor.Identity.Key, Branch = request.BranchInstance.Key,
-                request.Scope, request.Region, request.MaximumPreviewDimension }, new JsonSerializerOptions { IncludeFields = true }));
+                request.Scope, Region = request.Scope == SceneRenderScope.Scene ? null : request.Region,
+                request.MaximumPreviewDimension }, new JsonSerializerOptions { IncludeFields = true }));
 
     private async Task<SceneLayoutData> ReadLayoutAsync(SceneRenderRequest request,
         IProgress<RenderLoadProgress>? progress, CancellationToken token, bool boundsOnly = false,

@@ -26,11 +26,10 @@ public sealed partial class SceneCatalogSession : ISceneCatalogSession
     private readonly HashSet<Task> operations = [];
     private readonly Dictionary<string, AssetDescriptor> verified = new(StringComparer.Ordinal);
     private readonly List<ResourceIdentity> candidates = [];
-    private readonly HashSet<long> candidateOrdinals = [];
     private CancellationTokenSource discoveryCancellation = new();
     private Task? discoveryTask, disposeTask;
     private int nextCandidate;
-    private long? nextDependencyOwner = 0;
+    private bool candidatesLoaded;
     private bool running, stopped;
     private int cachedAvailable;
     private string? message;
@@ -49,7 +48,7 @@ public sealed partial class SceneCatalogSession : ISceneCatalogSession
     public SceneDiscoveryProgress Progress
     {
         get { lock (gate) return new(running, nextCandidate, candidates.Count, Math.Max(verified.Count, cachedAvailable),
-            nextCandidate < candidates.Count || nextDependencyOwner is not null, message); }
+            nextCandidate < candidates.Count || !candidatesLoaded, message); }
     }
 
     public static async Task<SceneCatalogSession> OpenAsync(ArchiveSnapshot snapshot, CacheManager cache,
@@ -95,8 +94,7 @@ public sealed partial class SceneCatalogSession : ISceneCatalogSession
         Notify();
         try
         {
-            if (nextCandidate >= candidates.Count && nextDependencyOwner is not null)
-                await ReadCandidatePageAsync(token).ConfigureAwait(false);
+            if (!candidatesLoaded) await ReadCandidatesAsync(token).ConfigureAwait(false);
             long bytes = 0; var visited = 0;
             while (nextCandidate < candidates.Count && visited < options.MaximumCandidatesPerBatch)
             {
@@ -121,7 +119,14 @@ public sealed partial class SceneCatalogSession : ISceneCatalogSession
                             }, token).ConfigureAwait(false);
                             if (cached?.Descriptor is not null && cached.SourceHash == hash && cached.Descriptor.Revision == Revision &&
                                 cached.Descriptor.Identity == (identity with { MemberPath = SceneSectionReader.MemberPath }))
-                                await PublishAsync(cached.Descriptor, identity, hash, token).ConfigureAwait(false);
+                            {
+                                var descriptor = ApplyAlias(cached.Descriptor);
+                                if (await worker.InvokeAsync(() => store.MatchesPublishedAsset(descriptor, token), token).ConfigureAwait(false))
+                                {
+                                    lock (gate) verified[descriptor.Identity.Key] = descriptor;
+                                }
+                                else await PublishAsync(descriptor, identity, hash, token).ConfigureAwait(false);
+                            }
                             else
                             {
                                 var decoded = await Task.Run(() => Decode(identity, raw, token), token).ConfigureAwait(false);
@@ -144,10 +149,8 @@ public sealed partial class SceneCatalogSession : ISceneCatalogSession
         finally { lock (gate) running = false; Notify(); }
     }
 
-    private async Task ReadCandidatePageAsync(CancellationToken token)
+    private async Task ReadCandidatesAsync(CancellationToken token)
     {
-        var start = nextDependencyOwner;
-        if (start is null) return;
         var path = Path.ChangeExtension(Snapshot.IndexPath, ".dep");
         using var input = new FileStream(path, FileMode.Open, FileAccess.Read, FileShare.Read, 128 * 1024, FileOptions.Asynchronous);
         if (input.Length > 64 * 1024 * 1024) throw new ArchiveException("DependencyByteLimit", "The dependency table exceeds its limit.");
@@ -155,15 +158,14 @@ public sealed partial class SceneCatalogSession : ISceneCatalogSession
         var bytes = new byte[checked((int)input.Length)];
         await input.ReadExactlyAsync(bytes, token).ConfigureAwait(false);
         SourceIdentity.EnsureUnchanged(revisions, input.SafeFileHandle, path, stamp);
-        var page = await Task.Run(() => new SceneDependencyReader().FindOwners(bytes, Snapshot, Path.GetFileName(path),
-            new HashSet<uint> { SceneEnvironmentReader.NativeType }, start.Value, 1024, 8, token: token), token).ConfigureAwait(false);
+        var owners = await Task.Run(() => new SceneDependencyReader().FindSceneOwners(bytes, Snapshot, token), token).ConfigureAwait(false);
         SourceIdentity.EnsureUnchanged(revisions, input.SafeFileHandle, path, stamp);
         EnsureIndexStamp();
         lock (gate)
         {
-            foreach (var owner in page.Owners.Where(owner => owner.OwnerType == 29))
-                if (candidateOrdinals.Add(owner.Owner.Ordinal)) candidates.Add(owner.Owner);
-            nextDependencyOwner = page.HasMore ? page.NextOrdinal : null;
+            token.ThrowIfCancellationRequested();
+            candidates.AddRange(owners.Select(ordinal => new ResourceIdentity(Snapshot.IndexContentId, ordinal)));
+            candidatesLoaded = true;
         }
         Notify();
     }

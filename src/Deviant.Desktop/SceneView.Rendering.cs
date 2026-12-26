@@ -573,7 +573,9 @@ public partial class SceneView
                 $"Inputs: {string.Join(", ", material.Asset.SurfaceGraph?.RequiredInputs ?? [])}\n" +
                 string.Join("\n", material.Asset.Diagnostics.Concat(material.Asset.SurfaceGraph?.Diagnostics ?? [])))) +
             "\n\n" + string.Join("\n", materials.SelectMany(material => material.TexturesBySlot.Select(pair => FormatTextureDetails(pair.Key, pair.Value)))) +
-            $"\n\n{FormatCoverage(source)}\n" + FormatIssues(source.Issues.Where(issue => issue.OccurrenceKey is null || issue.OccurrenceKey == key)
+            $"\n\n{FormatCoverage(source)}\n" + FormatIssues(source.Issues.Where(issue =>
+                (issue.OccurrenceKey is null || issue.OccurrenceKey == key) &&
+                (issue.Code != "MaterialBaseColorUnsupported" || materials.Any(material => material.Asset.Identity == issue.Identity)))
                 .Concat(SceneViewport.RendererIssues.Where(issue => materials.Any(material => material.Asset.Identity == issue.Identity))));
         if (selectTree)
         {

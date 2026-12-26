@@ -37,7 +37,7 @@ public static class PreparedSceneCodec
         RenderAssetSnapshot source, CancellationToken token)
     {
         ArgumentNullException.ThrowIfNull(source); token.ThrowIfCancellationRequested();
-        if (source.HasIncompleteMaterials) throw new InvalidDataException("The scene has incomplete materials.");
+        if (!source.CanReuseMaterials) throw new InvalidDataException("The scene has incomplete material data.");
         using var held = source.AcquireLease();
         using var scratch = source.MemoryBudget.Reserve(MaximumMetadataBytes + 1024 * 1024, "prepared scene encoding");
         if (source.Meshes.Values.Any(mesh => mesh.Pose is not null || mesh.SkinSourceGeometry is not null || mesh.SkinSourceMetadata is not null || mesh.SkinAttributes is not null))
@@ -354,7 +354,8 @@ public static class PreparedSceneCodec
             row.Graph is { Slots: null } || row.Slots.Any(slot => slot is null || slot.Slot < 0 ||
                 slot.Texture < 0 || slot.Texture >= manifest.Textures.Length) ||
             row.Slots.Select(slot => slot.Slot).Distinct().Count() != row.Slots.Length ||
-            !RenderMaterial.HasRequiredSlots(row.Asset, row.Slots.Select(slot => slot.Slot), row.Graph?.Slots ?? []))) return false;
+            !RenderMaterial.CanReuse(row.Asset, row.Slots.Select(slot => slot.Slot), row.Graph?.Slots ?? [],
+                row.Graph?.Diagnostics))) return false;
         var available = manifest.Materials.Select(row => row.Asset.Identity.Key).ToHashSet(StringComparer.Ordinal);
         return available.Count == manifest.Materials.Length &&
             (manifest.RequiredMaterialKeys is null || manifest.RequiredMaterialKeys.All(available.Contains));

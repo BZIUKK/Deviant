@@ -40,6 +40,7 @@ public partial class AssetViewport
             foreach (var group in source.Occurrences.GroupBy(row => row.GeometryKey))
                 await ReconcileGeometryInstancesBatchedAsync(source, group.Key, group.ToArray(), token, instanceBatch);
             await instanceBatch.FlushAsync(token);
+            if (!cameraEdited) FrameSceneContent(source);
             await InitializeSceneMaterialsAsync(source, current, token);
             UpdateVisibleStatus(); RefreshHiddenAnimation();
             await service.PrepareShaderBundleAsync(source, token);
@@ -49,6 +50,33 @@ public partial class AssetViewport
             if (entered) loadGate.Release();
             if (ReferenceEquals(loadCancellation, cancellation)) loadCancellation = null;
         }
+    }
+
+    private void FrameSceneContent(RenderAssetSnapshot source)
+    {
+        // A backdrop can enclose an entire level. Start near the main group of
+        // objects in that case, leaving Frame available for the full extent.
+        var visible = source.Occurrences.Where(row => row.SourceVisible).Select(row => row.WorldBounds).ToArray();
+        if (visible.Length < 32) return;
+        var span = source.Region.Maximum - source.Region.Minimum;
+        var extent = span.Length();
+        if (!float.IsFinite(extent) || extent <= 0 ||
+            !visible.Any(box => (box.Maximum - box.Minimum).Length() >= extent * .75f)) return;
+
+        var centers = visible.Select(box => box.Minimum * .5f + box.Maximum * .5f).ToArray();
+        var minimum = new System.Numerics.Vector3();
+        var maximum = new System.Numerics.Vector3();
+        for (int axis = 0; axis < 3; axis++)
+        {
+            var values = centers.Select(point => point[axis]).Order().ToArray();
+            minimum[axis] = values[values.Length / 4];
+            maximum[axis] = values[values.Length - 1 - values.Length / 4];
+        }
+        var focus = (maximum - minimum).Length();
+        if (!float.IsFinite(focus) || focus <= 0 || focus * 6 >= extent) return;
+        Frame(new(minimum, maximum));
+        if (RenderView.Camera is PerspectiveCamera camera)
+            camera.FarPlaneDistance = Math.Max(camera.FarPlaneDistance, extent * 2);
     }
 
     private Task ReconcileGeometryInstancesAsync(RenderAssetSnapshot source, string geometryKey,

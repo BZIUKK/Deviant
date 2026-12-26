@@ -130,7 +130,7 @@ public partial class SceneView
         {
             stage = "Finding regions"; completed = regionsCompleted; total = regionsTotal; known = total > 0;
         }
-        else if (queryActive)
+        else if (queryActive && !sectionLoadingActive && !scenePipelineActive && !IsStreamingSceneMaterials)
         {
             stage = "Searching scenes"; completed = total = 0; known = false;
         }
@@ -138,7 +138,7 @@ public partial class SceneView
         {
             stage = "Reading scene"; completed = total = 0; known = false;
         }
-        else if (IsStreamingSceneMaterials && !automaticDiscoveryActive && !batchDiscoveryActive)
+        else if (IsStreamingSceneMaterials)
         {
             stage = "Materials streaming";
             total = Math.Max(0, SceneViewport.VisibleMaterialPartCount);

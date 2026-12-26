@@ -63,6 +63,26 @@ public sealed class SceneDependencyReader
             });
     }
 
+    // Discovery needs only the owner ordinals. Resolve individual targets when inspecting a record.
+    public IReadOnlyList<int> FindSceneOwners(ReadOnlySpan<byte> bytes, ArchiveSnapshot archive,
+        CancellationToken token = default)
+    {
+        var owners = new List<int>();
+        var walk = WalkOwners(bytes, archive, new SceneDependencyLimits(), token, (source, row) =>
+        {
+            if (row.Type != 29) return;
+            for (int i = 0; i < row.ReferenceCount; i++)
+            {
+                if ((i & 1023) == 0) token.ThrowIfCancellationRequested();
+                if (Word(source, row.ReferenceOffset + i * 20) != SceneEnvironmentReader.NativeType) continue;
+                owners.Add(row.Ordinal);
+                break;
+            }
+        });
+        if (walk.ErrorCode is { } error) throw new ArchiveException(error, DiagnosticMessage(error));
+        return owners;
+    }
+
     public DependencyOwnerPage FindOwners(ReadOnlySpan<byte> bytes, ArchiveSnapshot archive,
         string relativeSource, IReadOnlySet<uint> referenceTypes, long offsetOrdinal = 0,
         int maximumOwners = 100, int maximumMatchingReferencesPerOwner = 256,

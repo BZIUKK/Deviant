@@ -171,8 +171,9 @@ public partial class AudioWindow : Window, IAssetNavigator
         await sceneView.LoadAsync(sceneSession, token);
         if (navigation != navigationGeneration || !ReferenceEquals(current, session) || closingInProgress) return;
         await RestoreSceneReturnStateAsync(navigation, current, token);
-        if (sceneSession.Progress.HasMore || sceneSession.Progress.Candidates == 0)
-            await sceneView.DiscoverAllAsync(token);
+        if (navigation == navigationGeneration && ReferenceEquals(current, session) && !closingInProgress &&
+            sceneSession.Progress.HasMore)
+            _ = TrackLibraryTask(sceneView.DiscoverAllAsync(token));
     }
     public async Task ShowStringsAsync(CancellationToken token=default)
     {

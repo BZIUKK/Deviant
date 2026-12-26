@@ -223,7 +223,8 @@ public sealed partial class CacheManager
                 await operation.WaitAsync(token).ConfigureAwait(false);
                 try
                 {
-                    using (CacheStorageBudget.ForRoot(location).BeginManagedMutation())
+                    var storage = CacheStorageBudget.ForRoot(location);
+                    using (outputProducer is null ? storage.BeginManagedMutation() : null)
                     {
                         ValidateLocation(Path.GetDirectoryName(path)!);
                         RefreshChangedPaths();
@@ -235,7 +236,7 @@ public sealed partial class CacheManager
                                 if (leases.ContainsKey(path)) throw new IOException("A cached artifact changed while in use.");
                             // Production already paid for these bytes. Adoption is
                             // a same-root rename, with no copy or extra reservation.
-                            File.Move(temp, path, true); adopted = true;
+                            storage.PublishAdmittedFile(temp, path); adopted = true;
                             File.SetLastWriteTimeUtc(path, DateTime.UtcNow);
                             lock (leaseGate) RemoveObservedFile(temp);
                             ObserveFile(path);
@@ -255,8 +256,7 @@ public sealed partial class CacheManager
                             }
                         }
                     }
-                    // Register the pin after the fallible census completes,
-                    // while publication still owns the manager operation gate.
+                    // Register the pin while publication still owns the manager operation gate.
                     if (adopted) return AdmittedLease(path, location);
                 }
                 finally { operation.Release(); }

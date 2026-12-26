@@ -6,6 +6,29 @@ namespace Deviant.Catalog;
 
 public sealed partial class FeatureStore
 {
+    public bool MatchesPublishedAsset(AssetDescriptor asset, CancellationToken token = default)
+    {
+        ArgumentNullException.ThrowIfNull(asset);
+        var search = asset.SearchTerms ?? string.Join('\n', asset.Names.Select(n => n.Text).Prepend(asset.Label).Append(asset.Identity.Key));
+        lock (gate) return CatalogService.ExecuteInterruptible(connection, token, () =>
+        {
+            using var command = connection.CreateCommand();
+            command.CommandText = """
+                SELECT 1 FROM assets_v2 WHERE revision=$revision AND identity=$identity AND family=$family
+                    AND label=$label AND search=$search AND search_fold=$fold AND sort_key=$sort AND payload=$payload
+                """;
+            command.Parameters.AddWithValue("$revision", revision);
+            command.Parameters.AddWithValue("$identity", asset.Identity.Key);
+            command.Parameters.AddWithValue("$family", asset.Family);
+            command.Parameters.AddWithValue("$label", asset.Label);
+            command.Parameters.AddWithValue("$search", search);
+            command.Parameters.AddWithValue("$fold", search.ToUpperInvariant());
+            command.Parameters.AddWithValue("$sort", asset.SortKey ?? NaturalOrder.Key(asset.Label));
+            command.Parameters.AddWithValue("$payload", BoundedFeatureJson.SerializeAsset(asset));
+            return command.ExecuteScalar() is not null;
+        });
+    }
+
     /// <summary>Loads one asset descriptor by its exact indexed identity key.</summary>
     public AssetDescriptor? LoadAssetByIdentity(string identityKey, int maxPayloadBytes,
         CancellationToken token = default)

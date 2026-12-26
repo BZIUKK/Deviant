@@ -139,6 +139,36 @@ internal sealed class CacheStorageBudget
         finally { mutex.ReleaseMutex(); }
     }
 
+    // The staging stream has already reserved every byte. Moving it to a new
+    // name within this root changes no totals, but invalidates cached lengths.
+    internal void PublishAdmittedFile(string staging, string destination)
+    {
+        Enter();
+        try
+        {
+            if (EffectiveLimit() == 0)
+            {
+                var error = new IOException("Cache storage is disabled.");
+                error.Data["ErrorCode"] = "CacheStorageLimit";
+                throw error;
+            }
+            var epoch = state.ReadInt64(32);
+            bool counted = fileLengths.TryGetValue(staging, out var length) &&
+                state.ReadInt64(24) == 0 && cachedEpoch == epoch && length == new FileInfo(staging).Length;
+            if (!counted || File.Exists(destination))
+            {
+                using var mutation = BeginManagedMutation();
+                File.Move(staging, destination, true);
+                return;
+            }
+            File.Move(staging, destination);
+            fileLengths.Remove(staging);
+            fileLengths[destination] = length;
+            AdvanceEpoch(invalidateLengths: false);
+        }
+        finally { mutex.ReleaseMutex(); }
+    }
+
     internal IDisposable BeginManagedMutation()
     {
         Enter();
