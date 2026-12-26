@@ -171,7 +171,8 @@ public partial class AssetViewport
         MarkMaterialResidencyDirty();
         await FlushMaterialRetirementsAsync(token);
         await WaitForFrameAsync(token);
-        await UpdateMaterialResidencyAsync(source, current, token);
+        await using (var initial = new MaterialQueue(service, source, token))
+            await UpdateMaterialResidencyAsync(source, current, initial, token);
         CheckMaterialGeneration(current, token);
         memoryTimer!.Start();
         if (IsStreamingMaterials) materialResidencyTimer!.Start();
@@ -183,7 +184,24 @@ public partial class AssetViewport
             Volatile.Read(ref materialResidencyDirty) == 0 || !await loadGate.WaitAsync(0)) return;
         var current = generation;
         using var own = new CancellationTokenSource(); materialResidencyCancellation = own;
-        try { await UpdateMaterialResidencyAsync(source, current, own.Token); UpdateVisibleStatus(); }
+        try
+        {
+            await using var queue = new MaterialQueue(service!, source, own.Token);
+            do
+            {
+                await UpdateMaterialResidencyAsync(source, current, queue, own.Token);
+                if (!IsStreamingMaterials || !IsLoaded || !IsVisible || materialResidencyCursor >= materialBindings.Length ||
+                    materialCursorGeneration != Volatile.Read(ref materialPriorityGeneration))
+                    break;
+                // A completed batch has already waited for presentation. Let input
+                // run, then continue pending uploads without waiting for another tick.
+                await Dispatcher.Yield(DispatcherPriority.Background);
+                CheckMaterialGeneration(current, own.Token);
+                if (materialCursorGeneration != Volatile.Read(ref materialPriorityGeneration)) break;
+            }
+            while (IsLoaded && IsVisible);
+            UpdateVisibleStatus();
+        }
         catch (OperationCanceledException) { }
         catch (Exception error)
         {
@@ -212,13 +230,14 @@ public partial class AssetViewport
         }
     }
 
-    private async Task UpdateMaterialResidencyAsync(RenderAssetSnapshot source, long current, CancellationToken token)
+    private async Task UpdateMaterialResidencyAsync(RenderAssetSnapshot source, long current, MaterialQueue prepared, CancellationToken token)
     {
         materialResidencyRunning = true;
         MaterialResidencyChanged?.Invoke(this, EventArgs.Empty);
         MaterialPartRank[]? ordered = null;
         try
         {
+            using var batchTiming = AssetLoadDiagnostics.Measure("MaterialBatch");
             using var scratch = source.MemoryBudget.Reserve(checked(parts.Count * 192L + 4096), "material residency sorting");
             await FlushMaterialRetirementsAsync(token);
             var frame = Volatile.Read(ref materialFrustum);
@@ -233,6 +252,7 @@ public partial class AssetViewport
             // without a new camera generation. A cursor belongs to one ordering.
             if (materialCursorGeneration != priorityGeneration || cursorFrame != frame || materialOrder is null)
             {
+                using var ordering = AssetLoadDiagnostics.Measure("MaterialOrder");
                 orderMemory ??= source.MemoryBudget.Reserve(checked(parts.Count * 64L + 4096), "visible material order");
                 materialOrder = OrderMaterials(frame);
                 materialRanks = new int[materialOrder.Length];
@@ -250,6 +270,7 @@ public partial class AssetViewport
             lastMaterialLimit = service!.GpuLimitBytes;
             if (service.GpuBytes > lastMaterialLimit)
             {
+                await prepared.DrainAsync();
                 service.ReleaseUnusedResources();
                 int retired = 0;
                 for (int i = ordered.Length - 1; i >= 0 && service.GpuBytes > lastMaterialLimit; i--)
@@ -274,13 +295,15 @@ public partial class AssetViewport
                 }
             }
             int promoted = 0;
-            await using var ahead = new AssetViewportService.TextureReadAhead(service, source, token);
+            var ahead = prepared.Ahead;
             int nextRead = materialResidencyCursor;
             var batchClock = Stopwatch.StartNew();
+            long lastYieldMs = 0;
             while (materialResidencyCursor < ordered.Length)
             {
                 CheckMaterialGeneration(current, token);
-                if (promoted >= 64 || batchClock.ElapsedMilliseconds >= 50)
+                if (promoted >= 96 || batchClock.ElapsedMilliseconds >= 75 ||
+                    promoted > 0 && priorityGeneration != Volatile.Read(ref materialPriorityGeneration))
                 { Volatile.Write(ref materialResidencyDirty, 1); break; }
                 var row = ordered[materialResidencyCursor++];
                 if (!row.InView && !row.Selected) continue;
@@ -293,11 +316,20 @@ public partial class AssetViewport
                         materialBindings[upcoming.Index].Material is { } candidate)
                         ahead.Schedule(candidate);
                 }
+                if (prepared.CanSchedule)
+                {
+                    for (int i = materialResidencyCursor - 1; i < Math.Min(ordered.Length, materialResidencyCursor + 5) && prepared.CanSchedule; i++)
+                    {
+                        var upcoming = ordered[i];
+                        if ((upcoming.InView || upcoming.Selected) && !residentMaterialParts.Contains(upcoming.Index))
+                            prepared.Schedule(materialBindings[upcoming.Index]);
+                    }
+                }
                 while (true)
                 {
                     try
                     {
-                        var material = await service!.AcquireMaterialAsync(source, binding.Material, binding.Primitive, token, ahead: ahead);
+                        var material = await prepared.TakeAsync(binding);
                         await BindPartMaterialAsync(source, binding, material, prepareGeometry: true, current, token);
                         residentMaterialParts.Add(row.Index);
                         promoted++;
@@ -311,6 +343,7 @@ public partial class AssetViewport
                     }
                     catch (ViewportGpuBudgetException)
                     {
+                        await prepared.DrainAsync();
                         if (residencyRetirements.Count > 0)
                         { await FlushMaterialRetirementsAsync(token); continue; }
                         var victim = ordered.LastOrDefault(candidate => rank[candidate.Index] > rank[row.Index] &&
@@ -323,8 +356,12 @@ public partial class AssetViewport
                         await FlushMaterialRetirementsAsync(token);
                     }
                 }
-                if (residencyRetirements.Count >= 64) await FlushMaterialRetirementsAsync(token);
-                else if ((materialResidencyCursor & 7) == 0) await Dispatcher.Yield(DispatcherPriority.Background);
+                if (residencyRetirements.Count >= 128) await FlushMaterialRetirementsAsync(token);
+                else if (batchClock.ElapsedMilliseconds - lastYieldMs >= 12)
+                {
+                    await Dispatcher.Yield(DispatcherPriority.Background);
+                    lastYieldMs = batchClock.ElapsedMilliseconds;
+                }
             }
             await FlushMaterialRetirementsAsync(token);
             CheckMaterialGeneration(current, token);
@@ -412,10 +449,12 @@ public partial class AssetViewport
                 previousDepthMsaa ??= RenderView.MSAA;
                 if (RenderView.MSAA == HelixToolkit.SharpDX.MSAALevel.Disable) RenderView.MSAA = HelixToolkit.SharpDX.MSAALevel.Two;
             }
+            using var timing = AssetLoadDiagnostics.Measure("MaterialNodeReplacement");
             var model = new SurfaceInstancingModel(material.TechniqueName)
             {
                 Geometry = geometry?.Geometry ?? old.Model.Geometry, Material = material.Material, IsTransparent = material.IsTransparent,
                 Instances = old.Model.Instances, InstanceParamArray = old.Model.InstanceParamArray, InstanceIdentifiers = old.Model.InstanceIdentifiers,
+                Visibility = old.Model.Visibility, FillMode = old.Model.FillMode,
                 OctreeManager = new InstancingModel3DOctreeManager(), CullMode = old.Model.CullMode, IsHitTestVisible = true
             };
             RenderView.Items.Remove(old.Model); old.Model.Dispose();
@@ -426,7 +465,9 @@ public partial class AssetViewport
             if (old.MaterialLease is not null) residencyRetirements.Add(old.MaterialLease);
             if (geometry is not null && old.GeometryLease is not null) residencyRetirements.Add(old.GeometryLease);
             var updated = old with { Model = model, MaterialLease = material, GeometryLease = geometry ?? old.GeometryLease };
-            parts[binding.Index] = updated; ApplyInstances(updated); RenderView.Items.Add(model);
+            // Visibility, inspection mode and per-instance tint already belong
+            // to the current part. Changing its pass does not change the instances.
+            parts[binding.Index] = updated; RenderView.Items.Add(model);
         }
         catch { material.Dispose(); geometry?.Dispose(); throw; }
     }

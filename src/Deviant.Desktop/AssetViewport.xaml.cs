@@ -97,10 +97,13 @@ public partial class AssetViewport : UserControl, IAsyncDisposable
     public string? SelectedOccurrenceKey => selection;
     public int RenderedOccurrenceCount => occurrences.Count;
     public int RenderedPartCount => parts.Sum(x => x.Occurrences.Count);
-    public int VisibleOccurrenceCount => occurrences.Keys.Count(visibility.IsVisible);
+    // Material uploads update progress repeatedly without changing the object set.
+    private int? visibleOccurrences, visibleMeshes;
+    private void InvalidateVisibleCounts() => visibleOccurrences = visibleMeshes = null;
+    public int VisibleOccurrenceCount => visibleOccurrences ??= occurrences.Keys.Count(visibility.IsVisible);
     public int VisiblePartCount => parts.Sum(part => part.Occurrences.Count(row => visibility.IsVisible(row.Key)));
     public bool HasVisibleGeometry => parts.Any(part => part.Model.Visibility == Visibility.Visible);
-    public int VisibleMeshCount => parts.Where(part => part.Occurrences.Any(row => visibility.IsVisible(row.Key)))
+    public int VisibleMeshCount => visibleMeshes ??= parts.Where(part => part.Occurrences.Any(row => visibility.IsVisible(row.Key)))
         .Select(part => part.GeometryKey ?? part.PrimitiveKey).Distinct(StringComparer.Ordinal).Count();
     public bool IsHiddenAnimationRunning => hiddenTimer.IsEnabled;
     public bool ShowHidden
@@ -111,6 +114,7 @@ public partial class AssetViewport : UserControl, IAsyncDisposable
             Dispatcher.VerifyAccess();
             if (visibility.ShowHidden == value) return;
             visibility.ShowHidden = value;
+            InvalidateVisibleCounts();
             foreach (var part in parts) ApplyInstances(part);
             MarkMaterialResidencyDirty();
             UpdateVisibleStatus(); RefreshHiddenAnimation(); RenderView.InvalidateRender();
@@ -181,6 +185,7 @@ public partial class AssetViewport : UserControl, IAsyncDisposable
                 if (occurrences.TryAdd(occurrence.Key, occurrence))
                 {
                     visibility.Add(occurrence.Key, occurrence.SourceVisible);
+                    InvalidateVisibleCounts();
                     if (isolatedObjects is not null && !isolatedObjects.Contains(occurrence.Key) &&
                         visibility.SetManualVisibility(occurrence.Key, false))
                     {
@@ -231,6 +236,7 @@ public partial class AssetViewport : UserControl, IAsyncDisposable
                         var part = new Part(model, job.Rows, keys, job.Primitive.Key, job.Mesh.Key, job.Submesh, geometry, partMaterial);
                         ApplyInstances(part);
                         parts.Add(part);
+                        visibleMeshes = null;
                         RenderView.Items.Add(model);
                         if (--pendingMaterialUses[job.Material] == 0)
                         { pendingMaterialUses.Remove(job.Material); leases.Remove(job.Material); job.Material.Dispose(); }
@@ -428,6 +434,7 @@ public partial class AssetViewport : UserControl, IAsyncDisposable
         if (!occurrences.ContainsKey(occurrenceKey)) return;
         bool changed = visibility.SetManualVisibility(occurrenceKey, visible);
         if (!changed) return;
+        InvalidateVisibleCounts();
         if (isolatedObjects is not null)
         {
             if (visible) isolatedObjects.Add(occurrenceKey);
@@ -691,6 +698,7 @@ public partial class AssetViewport : UserControl, IAsyncDisposable
             changed = true;
         }
         if (!changed) { UpdateInteractionButtons(); return; }
+        InvalidateVisibleCounts();
         foreach (var part in parts) ApplyInstances(part);
         UpdateVisibleStatus(); RefreshHiddenAnimation(); RenderView.InvalidateRender();
         MarkMaterialResidencyDirty(); UpdateInteractionButtons();
@@ -719,6 +727,7 @@ public partial class AssetViewport : UserControl, IAsyncDisposable
         ClearPoseGeometry();
         hiddenTimer.Stop();
         foreach (var part in parts) { RenderView.Items.Remove(part.Model); part.Model.Dispose(); }
+        InvalidateVisibleCounts();
         parts.Clear(); loadedGeometryKeys.Clear(); instanceKeys.Clear(); occurrences.Clear(); visibility.Clear(); manuallyHiddenCount = 0; isolatedObjects = null; rendererIssues.Clear(); selection = null; meshSelections.Clear();
         UpdateInteractionButtons();
         for (int i = leases.Count - 1; i >= 0; i--) leases[i].Dispose();

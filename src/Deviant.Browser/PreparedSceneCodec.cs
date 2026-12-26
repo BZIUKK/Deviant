@@ -159,8 +159,12 @@ public static class PreparedSceneCodec
         FileStream? file = null;
         try
         {
-            file = new FileStream(path, FileMode.Open, FileAccess.Read, FileShare.Read, 128 * 1024,
-                FileOptions.Asynchronous | FileOptions.SequentialScan);
+            // Capacity inspection seeks over every vertex stream. A sequential
+            // read-ahead buffer here repeatedly fetches the skipped arrays.
+            file = checkViewerCapacity
+                ? new FileStream(path, FileMode.Open, FileAccess.Read, FileShare.Read, 4096, FileOptions.RandomAccess)
+                : new FileStream(path, FileMode.Open, FileAccess.Read, FileShare.Read, 128 * 1024,
+                    FileOptions.Asynchronous | FileOptions.SequentialScan);
             if (file.Length is < 48 or > MaximumFileBytes) return false;
             using var reader = new BinaryReader(file, System.Text.Encoding.UTF8, true);
             if (reader.ReadUInt32() != Magic || reader.ReadInt32() != FormatVersion) return false;
@@ -168,17 +172,23 @@ public static class PreparedSceneCodec
             if (metadataBytes is < 1 or > MaximumMetadataBytes || metadataBytes > file.Length - 44) return false;
             using var scratch = budget?.Reserve(checked(metadataBytes * 4L + 128 * 1024), "prepared scene validation");
             file.Position = sizeof(uint) + sizeof(int);
-            var manifest = ReadJson<Manifest>(reader);
+            Manifest manifest;
+            using (AssetLoadDiagnostics.Measure("SceneManifestRead"))
+                manifest = ReadJson<Manifest>(reader);
             if (manifest.Key != key || manifest.Revision != revision || manifest.OwnedBytes is < 1 or > MaximumOwnedBytes ||
                 manifest.MeshCount is < 0 or > NativeModelSession.MaximumLargeSelections ||
                 manifest.Textures is null || manifest.Textures.Any(row => !row.ValidMetadata()) || !MaterialsComplete(manifest)) return false;
             long viewerBytes = 0;
-            if ((manifest.RequiredMaterialKeys is null || checkViewerCapacity) &&
-                !InspectGeometry(reader, manifest, budget, token, out viewerBytes)) return false;
+            if (manifest.RequiredMaterialKeys is null || checkViewerCapacity)
+            {
+                using var inspection = AssetLoadDiagnostics.Measure("SceneCapacityCheck");
+                if (!InspectGeometry(reader, manifest, budget, token, out viewerBytes)) return false;
+            }
             // Preflight the vertex and index arrays before hashing the entire texture payload.
             if (checkViewerCapacity && budget is not null &&
                 manifest.OwnedBytes > budget.MaximumBytes - budget.UsedBytes + scratch!.Bytes - viewerBytes)
                 throw new ArchiveException("AssetMemoryLimit", "The prepared scene needs more memory for its geometry.");
+            using var digestTiming = AssetLoadDiagnostics.Measure("SceneDigest", requestedBytes: file.Length);
             file.Position = 0;
             using var hash = IncrementalHash.CreateHash(HashAlgorithmName.SHA256);
             var buffer = new byte[128 * 1024];
@@ -436,11 +446,12 @@ public static class PreparedSceneCodec
         for (int index = 0; index < manifest.MeshCount; index++)
         {
             token.ThrowIfCancellationRequested();
-            long at = reader.BaseStream.Position;
             int length = Count(reader, MaximumMetadataBytes);
             using var scratch = budget?.Reserve(checked(length * 4L + 128 * 1024), "prepared material references");
-            reader.BaseStream.Position = at;
-            var mesh = ReadJson<RenderMesh>(reader);
+            var bytes = reader.ReadBytes(length);
+            if (bytes.Length != length) return false;
+            var mesh = JsonSerializer.Deserialize<RenderMesh>(bytes, json);
+            if (mesh is null) return false;
             if (mesh.MaterialsByPrimitive?.Values.Any(identity => !available.Contains(identity.Key)) == true) return false;
             int primitives = Count(reader, 65_536);
             for (int primitive = 0; primitive < primitives; primitive++)

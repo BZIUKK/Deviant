@@ -225,6 +225,7 @@ public sealed class ArchiveSourceSession : IDisposable
             maximumExtentCount is < 1 or > SourceExtentVerifier.MaximumLargeExtentCount)
             throw new ArgumentOutOfRangeException(nameof(maximumBytes));
         if (extents.Count is < 1 || extents.Count > maximumExtentCount) throw new ArgumentException("Source extent count is invalid.", nameof(extents));
+        using var timing = AssetLoadDiagnostics.Measure("ArchiveRangeBatch");
         await ValidateIndexAsync(token).ConfigureAwait(false);
         long total = 0;
         var consumedPackages = new HashSet<uint>();
@@ -237,29 +238,40 @@ public sealed class ArchiveSourceSession : IDisposable
                 throw new ArgumentException("Source extent is invalid.", nameof(extents));
             total = checked(total + extent.Length);
             if (total > maximumBytes) throw new ArgumentException("Source verification exceeds its byte limit.", nameof(extents));
-            consumedPackages.Add(volume.Package);
-            EnsureCurrent(volume.Package);
+            // Read-only sharing on Windows keeps the same index and volume handles
+            // pinned for the batch. Recheck their paths before publishing the result.
+            bool batch = OperatingSystem.IsWindows() && volume.Stamp.Reliable && snapshot.IndexStamp.Reliable;
+            if (consumedPackages.Add(volume.Package) || !batch) EnsureCurrent(volume.Package);
             var key = new RangeKey(volume.Package, extent.Offset, extent.Length, digest.ToUpperInvariant());
             if (!volume.Stamp.Reliable)
                 await VerifyCoreAsync(volume.Package, extent, token).ConfigureAwait(false);
             else
             {
-                var check = verified.GetOrAdd(key, _ => new(() => RunProducerAsync(() => VerifyCoreAsync(volume.Package, extent, lifetime.Token)), LazyThreadSafetyMode.ExecutionAndPublication));
+                var check = verified.GetOrAdd(key, _ => new(() => RunProducerAsync(() =>
+                    VerifyCoreAsync(volume.Package, extent, lifetime.Token, batch)), LazyThreadSafetyMode.ExecutionAndPublication));
                 AssetLoadDiagnostics.Cache("VerifiedRange", extent.RelativeSource + ":" + extent.Offset, check.IsValueCreated);
-                await check.Value.WaitAsync(token).ConfigureAwait(false);
+                try { await check.Value.WaitAsync(token).ConfigureAwait(false); }
+                catch
+                {
+                    if (check.Value.IsFaulted || check.Value.IsCanceled)
+                        verified.TryRemove(new KeyValuePair<RangeKey, Lazy<Task>>(key, check));
+                    throw;
+                }
             }
-            EnsureCurrent(volume.Package);
+            if (!batch) EnsureCurrent(volume.Package);
         }
-        foreach (var package in consumedPackages) EnsureCurrent(package);
+        token.ThrowIfCancellationRequested();
+        EnsurePackagesCurrent(consumedPackages);
     }
 
-    private async Task VerifyCoreAsync(uint package, SourceExtent extent, CancellationToken token)
+    private async Task VerifyCoreAsync(uint package, SourceExtent extent, CancellationToken token, bool batch = false)
     {
         await io.WaitAsync(token).ConfigureAwait(false);
         try
         {
             using var scratch = reserve?.Invoke(128 * 1024, "archive range verification");
-            var pin = GetVolume(package); EnsureCurrent(package);
+            var pin = GetVolume(package);
+            if (!batch) EnsureCurrent(package);
             using var timing = AssetLoadDiagnostics.Measure("VerificationRead", relativeSource: extent.RelativeSource, offset: extent.Offset, requestedBytes: extent.Length);
             using var hash = IncrementalHash.CreateHash(HashAlgorithmName.SHA256);
             var buffer = new byte[128 * 1024];
@@ -270,7 +282,7 @@ public sealed class ArchiveSourceSession : IDisposable
                 hash.AppendData(buffer, 0, count); read += count;
             }
             if (!StringComparer.OrdinalIgnoreCase.Equals(Convert.ToHexString(hash.GetHashAndReset()), extent.PayloadSha256)) throw Changed();
-            EnsureCurrent(package);
+            if (!batch) EnsureCurrent(package);
         }
         finally { io.Release(); }
     }

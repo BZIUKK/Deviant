@@ -154,6 +154,7 @@ public partial class AssetViewport
             foreach (var row in incoming)
             {
                 if (!occurrences.ContainsKey(row.Key)) visibility.Add(row.Key, row.SourceVisible);
+                InvalidateVisibleCounts();
                 occurrences[row.Key] = row;
             }
             foreach (var update in staged)
@@ -162,6 +163,7 @@ public partial class AssetViewport
                 streamedInstanceAllocations[update.Part.Model] = update.Allocation;
                 leases.Add(update.Allocation); update.Allocation.Committed = true;
                 parts[update.Index] = update.Part;
+                visibleMeshes = null;
                 for (int index = 0; index < update.Part.Occurrences.Count; index++)
                     instanceKeys[update.Part.Identifiers[index]] = update.Part.Occurrences[index].Key;
                 ApplyInstances(update.Part);

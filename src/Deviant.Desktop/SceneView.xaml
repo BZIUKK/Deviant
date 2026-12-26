@@ -41,8 +41,9 @@
     <Button x:Name="LoadAllButton" Content="Load all instances" Click="LoadAll_Click" IsEnabled="False"/>
     <CheckBox x:Name="ShowHidden" Content="Show hidden" VerticalAlignment="Center" Margin="8,0" Checked="ShowHidden_Changed" Unchecked="ShowHidden_Changed"/>
     <Button x:Name="OpenModelButton" Content="Open model" Click="OpenModel_Click" IsEnabled="False"/>
-    <TextBlock x:Name="RenderStatus" VerticalAlignment="Center" Margin="8,0,0,0" TextWrapping="Wrap"/>
    </WrapPanel>
+   <TextBlock x:Name="RenderStatus" VerticalAlignment="Center" Margin="0,4,0,0"
+              TextTrimming="CharacterEllipsis" ToolTip="{Binding Text, RelativeSource={RelativeSource Self}}"/>
   </StackPanel>
   <TextBlock x:Name="Status" DockPanel.Dock="Bottom" TextWrapping="Wrap" Margin="0,6,0,0"/>
   <Grid>
