@@ -26,7 +26,8 @@ public partial class SceneView
     public bool IsLoading => exportActive || queryActive || automaticDiscoveryActive || batchDiscoveryActive || sectionLoadingActive || renderLoadingActive || scenePipelineActive || regionsLoadingActive || IsStreamingSceneMaterials;
 
     private static bool IsMaterialActivityStage(string? stage) => stage is
-        "Materials streaming" or "Materials paused" or "Materials incomplete" or "Visible materials limited by GPU memory";
+        "Materials streaming" or "Materials paused" or "Materials incomplete" or "Visible materials limited by GPU memory" or
+        "Reduced texture detail (GPU limit)";
 
     private string SettledActivityStage()
     {
@@ -34,6 +35,7 @@ public partial class SceneView
         if (SceneViewport?.MaterialStreamingPaused == true) return "Materials paused";
         if (SceneViewport?.BudgetDeferredMaterialPartCount > 0) return "Visible materials limited by GPU memory";
         if (HasIncompleteRenderedMaterials) return "Materials incomplete";
+        if (SceneViewport?.ReducedMaterialPartCount > 0) return "Reduced texture detail (GPU limit)";
         return "Ready";
     }
 

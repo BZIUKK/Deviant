@@ -14,6 +14,22 @@ public partial class AssetViewport
         private readonly Dictionary<int, Task<AssetViewportService.MaterialLease>> pending = [];
         private readonly HashSet<ResourceIdentity> preparing = [];
         private bool sequential;
+        private SceneMipReader? mipReader;
+        public void ScheduleMips(MaterialBinding binding)
+        {
+            if (binding.Material is not { } material || binding.TargetEdge == 0 ||
+                source.MemoryBudget.MaximumBytes - source.MemoryBudget.UsedBytes < 192L * 1024 * 1024) return;
+            mipReader ??= source.OpenSceneMips();
+            foreach (int slot in material.Asset.SurfaceGraph?.TextureSlots ?? []) ScheduleTexture(slot);
+            foreach (var slot in material.Asset.Bindings)
+                if (slot.Role == MaterialTextureRole.Normal) ScheduleTexture(slot.SlotOrdinal);
+            void ScheduleTexture(int slot)
+            {
+                if (material.TexturesBySlot.TryGetValue(slot, out var texture) &&
+                    AssetViewportService.CanReduce(texture, binding.TargetEdge))
+                    _ = mipReader.ReadAsync(texture, binding.TargetEdge, token);
+            }
+        }
 
         public bool CanSchedule => !sequential && pending.Count < 4 &&
             source.MemoryBudget.MaximumBytes - source.MemoryBudget.UsedBytes >= 128L * 1024 * 1024 &&
@@ -32,6 +48,9 @@ public partial class AssetViewport
         public async Task<AssetViewportService.MaterialLease> TakeAsync(MaterialBinding binding)
         {
             using var wait = AssetLoadDiagnostics.Measure("MaterialForegroundWait");
+            if (binding.TargetEdge > 0)
+                return await service.AcquireMaterialAsync(source, binding.Material, binding.Primitive, token,
+                    mipReader: mipReader ??= source.OpenSceneMips(), maximumEdge: binding.TargetEdge);
             if (!pending.Remove(binding.Index, out var task)) return await AcquireAsync(binding);
             preparing.Remove(binding.Material!.Asset.Identity);
             return await task;
@@ -53,7 +72,11 @@ public partial class AssetViewport
         public async ValueTask DisposeAsync()
         {
             try { await DrainAsync(); }
-            finally { await Ahead.DisposeAsync(); }
+            finally
+            {
+                try { await Ahead.DisposeAsync(); }
+                finally { if (mipReader is not null) await mipReader.DisposeAsync(); }
+            }
         }
     }
 }

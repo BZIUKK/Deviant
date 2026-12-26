@@ -189,7 +189,7 @@ internal sealed class SceneMetadataLeaseCache : IDisposable
 internal sealed class SceneMetadataUse(NativeContainerLease owner, IDisposable lifetime) : IDisposable
 {
     private IDisposable? current = lifetime;
-    private NativeContainerLease Owner
+    internal NativeContainerLease Owner
     { get { ObjectDisposedException.ThrowIf(current is null, this); return owner; } }
     internal NativeObjectDirectoryDocument Directory => Owner.Directory;
     internal IReadOnlyList<SourceExtent> SourceExtents => Owner.SourceExtents;

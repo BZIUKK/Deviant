@@ -25,6 +25,19 @@ public sealed partial class NativeTextureDecoder
     public static NativeTexturePreviewPlan PlanPreview(NativeTextureSource metadataSource, int maximumPreviewDimension,
         CancellationToken token = default) => SelectPreview(metadataSource, maximumPreviewDimension, token).Plan;
 
+    internal static int? SmallestPreviewEdge(NativeTextureSource source, CancellationToken token)
+    {
+        var record = source.Metadata;
+        if (record.SizeGroupSelector == 2) return null;
+        // Converted descriptors omit the packed tail from direct selection.
+        // Asking for an unavailable dimension there returns the base image.
+        if (record.PostSelectorBoolean)
+            return record.LodDescriptors.Take(Math.Max(1, record.References.Count - 1))
+                .Min(level => Math.Max((int)level.Width, level.Height));
+        var smallest = PlanPreview(source, 1, token);
+        return Math.Max(smallest.Width, smallest.Height);
+    }
+
     public long EstimatePreviewWorkingSetBytes(NativeTextureSource source, int maximumPreviewDimension,
         CancellationToken token = default)
         => EstimatePreviewPlanBytes(PlanPreview(source, maximumPreviewDimension, token));

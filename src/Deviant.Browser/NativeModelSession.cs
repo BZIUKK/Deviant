@@ -387,7 +387,7 @@ public sealed partial class NativeModelSession
         static bool Finite(Vector3 value) => float.IsFinite(value.X) && float.IsFinite(value.Y) && float.IsFinite(value.Z);
     }
 
-    private async Task<RenderTexture> ReadSurfaceAsync(NativeContainerLease container, ResourceIdentity catalog,
+    internal async Task<RenderTexture> ReadSurfaceAsync(NativeContainerLease container, ResourceIdentity catalog,
         ResourceIdentity identity, List<IDisposable> retained, List<SourceExtent> extents, int maximumPreviewDimension,
         CancellationToken token)
     {
@@ -461,7 +461,11 @@ public sealed partial class NativeModelSession
                         pixels.SourceFormatName, pixels.SourcePayloadSha256, pixels.Subresource,
                         identity, source.Revision, pixels.DisplayTransform);
                 var texture = new RenderTexture(identity, surface, pixels.RgbaSha256, source.SelectedIdentity, catalog)
-                { PreviewWasResized = pixels.PreviewWasResized, Sampling = TextureFileTextSamplingReader.Read(source.Metadata) };
+                {
+                    PreviewWasResized = pixels.PreviewWasResized,
+                    Sampling = TextureFileTextSamplingReader.Read(source.Metadata),
+                    SmallestNativeEdge = NativeTextureDecoder.SmallestPreviewEdge(source, token)
+                };
                 retained.Add(sharedLease);
                 sharedLease = null!;
                 return texture;

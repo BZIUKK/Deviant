@@ -791,6 +791,8 @@ public partial class SceneView
             !SceneViewport.IsStreamingMaterials && SceneViewport.BudgetDeferredMaterialPartCount > 0
                 ? " · Visible materials limited by GPU memory" :
             awaiting > 0 ? $" · {awaiting:N0} visible parts awaiting materials" : "";
+        if (!SceneViewport.IsStreamingMaterials && SceneViewport.ReducedMaterialPartCount > 0)
+            materialStatus += $" · {SceneViewport.ReducedMaterialPartCount:N0} parts at lower texture detail (GPU limit)";
         if (HasIncompleteRenderedMaterials) materialStatus += " · Materials incomplete";
         RenderStatus.Text = $"{SceneViewport.VisibleOccurrenceCount:N0} objects · {SceneViewport.VisibleMeshCount:N0} meshes" + materialStatus;
     }

@@ -47,6 +47,7 @@ public sealed record RenderTexture(ResourceIdentity NativeIdentity, TextureSurfa
     ResourceIdentity? SourceIdentity = null, ResourceIdentity? CatalogIdentity = null)
 {
     public bool PreviewWasResized { get; init; }
+    public int? SmallestNativeEdge { get; init; }
     public NativeTextureSamplingProfile? Sampling { get; init; }
 }
 
@@ -146,6 +147,11 @@ public sealed class RenderAssetSnapshot : IDisposable
     public RenderCoverage Coverage { get; }
     public IReadOnlyList<SourceExtent> SourceExtents { get; }
     public AssetMemoryBudget MemoryBudget { get; }
+    internal NativeModelSession? MipSource { get; set; }
+    internal bool AllowLargeMipSources { get; set; }
+    public bool SupportsSceneMips => MipSource is not null;
+    public SceneMipReader OpenSceneMips() => new(this,
+        MipSource ?? throw new InvalidOperationException("No scene texture source is available."), AllowLargeMipSources);
 
     public IDisposable AcquireLease()
     {

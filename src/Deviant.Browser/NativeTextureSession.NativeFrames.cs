@@ -88,6 +88,18 @@ public sealed partial class NativeTextureSession
         companion.EnsureUnchanged();
     }
 
+    internal async Task<NativeTexturePreviewPlan> PlanSceneMipAsync(RenderTexture texture, NativeContainerLease companion,
+        int maximumEdge, CancellationToken token)
+    {
+        var metadata = await ReadNativeMetadataAsync(texture.NativeIdentity, texture.CatalogIdentity!, companion, token)
+            .ConfigureAwait(false) ?? throw new ArchiveException("TextureMetadataUnavailable", "Texture metadata is unavailable.");
+        var source = CreateMetadataSource(texture.NativeIdentity, texture.CatalogIdentity!, companion, metadata);
+        if (source.SelectedIdentity != texture.SourceIdentity ||
+            TextureFileTextSamplingReader.Read(source.Metadata) != texture.Sampling)
+            throw new ArchiveException("TextureSourceMismatch", "The scene texture binding changed.");
+        return NativeTextureDecoder.PlanPreview(source, maximumEdge, token);
+    }
+
     private async Task<NativeTextureMetadataPlan?>
         ReadNativeMetadataAsync(ResourceIdentity nativeTextureIdentity, ResourceIdentity catalogIdentity,
             NativeContainerLease companion, CancellationToken token)

@@ -29,6 +29,7 @@ public sealed partial class AssetViewportService : IDisposable
     private readonly Dictionary<string, MaterialEntry> materials = [];
     private readonly SharedTexturePool<TextureEntry> textures = new();
     private long gpuBytes;
+    internal long TextureBytes { get; private set; }
     private bool disposed;
     private readonly DefaultEffectsManager effects;
     private readonly byte[] normalPixelBytecode;
@@ -178,7 +179,13 @@ public sealed partial class AssetViewportService : IDisposable
         if (bytes < 0 || bytes > limit - gpuBytes)
             throw new ViewportGpuBudgetException(category, bytes, gpuBytes, limit);
         gpuBytes = checked(gpuBytes + bytes);
-        return new ActionLease(() => gpuBytes -= bytes);
+        bool texture = category is "texture buffers" or "cube mip buffers";
+        if (texture) TextureBytes += bytes;
+        return new ActionLease(() =>
+        {
+            gpuBytes -= bytes;
+            if (texture) TextureBytes -= bytes;
+        });
     }
 
     internal async Task<GeometryLease> AcquireGeometryAsync(RenderAssetSnapshot snapshot, RenderMesh mesh,
@@ -241,7 +248,8 @@ public sealed partial class AssetViewportService : IDisposable
     }
 
     internal async Task<MaterialLease> AcquireMaterialAsync(RenderAssetSnapshot snapshot, RenderMaterial? source,
-        MeshPrimitive primitive, CancellationToken token, bool deferred = false, TextureReadAhead? ahead = null)
+        MeshPrimitive primitive, CancellationToken token, bool deferred = false, TextureReadAhead? ahead = null,
+        SceneMipReader? mipReader = null, int maximumEdge = 0)
     {
         using var timing = AssetLoadDiagnostics.Measure("ViewportMaterial", source?.Asset.Identity.Key);
         dispatcher.VerifyAccess();
@@ -273,12 +281,37 @@ public sealed partial class AssetViewportService : IDisposable
             $"{snapshot.Revision}/{source?.Asset.Identity.Key ?? "neutral"}/{string.Join(',', inputs.Order())}" +
             $"/normal-uv/{string.Join(',', primitiveNormalUvSets.Order())}/normals/{normalsAvailable}/tbn/{normalFrameAvailable}" +
             $"/samplers/{string.Join(';', source?.TexturesBySlot.OrderBy(pair => pair.Key).Select(pair => $"{pair.Key}:{pair.Value.Sampling?.RawWord}:{pair.Value.Surface.MipIndex}:{pair.Value.RgbaSha256}") ?? [])}/state/{state.Key}/deferred/{deferred}";
+        if (maximumEdge > 0) key += $"/preview-edge/{maximumEdge}";
         bool materialHit = materials.TryGetValue(key, out var cached);
         AssetLoadDiagnostics.Cache("MaterialCache", key, materialHit);
         if (materialHit) { TrackMaterialShaderUse(snapshot, cached!.GraphTechnique); cached.References++; return new(this, key, cached); }
         TextureLease? texture = null;
         GraphTechniqueLease? graphTechnique = null;
         var graphTextures = new List<TextureLease>();
+        int reduced = 0, resized = 0;
+        async Task<TextureLease> UploadAsync(RenderTexture original, bool normalMap)
+        {
+            SceneMip? mip = null;
+            if (mipReader is not null && CanReduce(original, maximumEdge))
+            {
+                try { mip = await mipReader.ReadAsync(original, maximumEdge, token); }
+                catch (IOException error) when (error is Deviant.Core.ArchiveException
+                    { Code: "AssetMemoryLimit" or "TextureMetadataUnavailable" or "NativeContainerLimit" } ||
+                    error is TextureFormatException { Code: "UnsupportedNativeMipPayload" or "NativeTextureDecodeBudget" })
+                {
+                    // The original verified texture remains usable if its optional
+                    // level is unavailable. GPU admission still applies to it.
+                    WorkflowDiagnostics.Failure("Viewport.SceneMip", error, original.NativeIdentity.Key, partial: true);
+                }
+                token.ThrowIfCancellationRequested();
+                if (mip is not null)
+                {
+                    reduced++;
+                    if (mip.Texture.PreviewWasResized) resized++;
+                }
+            }
+            return await AcquireTextureAsync(snapshot, mip?.Texture ?? original, normalMap, token, ahead, mip);
+        }
         try
         {
             var diagnostics = new List<string>();
@@ -306,7 +339,7 @@ public sealed partial class AssetViewportService : IDisposable
                 if (graphTechnique is not null)
                 {
                     foreach (int slot in graphTechnique.TextureSlots)
-                        graphTextures.Add(await AcquireTextureAsync(snapshot, source.TexturesBySlot[slot], normalMap: false, token, ahead));
+                        graphTextures.Add(await UploadAsync(source.TexturesBySlot[slot], normalMap: false));
                 }
             }
             if (unavailableReason is not null)
@@ -317,7 +350,7 @@ public sealed partial class AssetViewportService : IDisposable
             var availableNormalUvSets = primitiveNormalUvSets.Where(index => graphTechnique?.IsSurfaceGraph != true || index < 4).ToHashSet();
             var normalTexture = unavailableReason is null && !deferred
                 ? ViewportMaterials.FindUsableNormalTexture(source, availableNormalUvSets, normalFrameAvailable) : null;
-            if (normalTexture is not null) texture = await AcquireTextureAsync(snapshot, normalTexture, normalMap: true, token, ahead);
+            if (normalTexture is not null) texture = await UploadAsync(normalTexture, normalMap: true);
             var prepared = ViewportMaterials.Create(unavailableReason is null && !deferred ? source : null, surface =>
             {
                 if (!ReferenceEquals(surface, normalTexture) || texture is null)
@@ -349,7 +382,7 @@ public sealed partial class AssetViewportService : IDisposable
                 return new(this, key, cached);
             }
             var entry = new MaterialEntry(material, texture, graphTextures, graphTechnique, uvSet, prepared.NormalMapped, diagnostics)
-            { UnavailableReason = unavailableReason };
+            { UnavailableReason = unavailableReason, ReducedTextures = reduced, ResizedTextures = resized };
             materials.Add(key, entry);
             return new(this, key, entry);
         }
@@ -360,15 +393,21 @@ public sealed partial class AssetViewportService : IDisposable
         }
     }
 
+    internal static bool CanReduce(RenderTexture texture, int maximumEdge) =>
+        maximumEdge > 0 && texture.SourceIdentity is not null && texture.CatalogIdentity is not null &&
+        texture.NativeIdentity.MemberPath is not null && texture.Surface.Revision is not null &&
+        !texture.Surface.SourceIsHdr && texture.Surface.EncodedDds?.Info.IsCubeMap != true &&
+        Math.Max(texture.Surface.Width, texture.Surface.Height) > maximumEdge;
+
     private async Task<TextureLease> AcquireTextureAsync(RenderAssetSnapshot snapshot, RenderTexture source,
-        bool normalMap, CancellationToken token, TextureReadAhead? ahead)
+        bool normalMap, CancellationToken token, TextureReadAhead? ahead, SceneMip? mip)
     {
         if (source.Surface.EncodedDds is { Info.IsCubeMap: true } cube)
         {
             if (normalMap) throw new InvalidDataException("A cube cannot be used as a tangent-space normal map.");
             return AcquireCubeTexture(snapshot, cube, token);
         }
-        if (source.Surface.PixelSource is null) return AcquireTexture(snapshot, source, normalMap);
+        if (source.Surface.PixelSource is null) return AcquireTexture(snapshot, source, normalMap, mip);
         var surface = source.Surface;
         if (surface.IsHdr || surface.DisplayTransform is not null)
             throw new InvalidDataException("The material requires an RGBA8 texture.");
@@ -382,7 +421,7 @@ public sealed partial class AssetViewportService : IDisposable
         RawTextureLoader? loader = null;
         try
         {
-            held = snapshot.AcquireLease();
+            held = mip?.AcquireLease() ?? snapshot.AcquireLease();
             using (AssetLoadDiagnostics.Measure("ScenePixelWait", key.RgbaSha256, requestedBytes: surface.PixelSource.ByteLength))
                 loader = await RawTextureLoader.CreateBackedAsync(surface, srgb, snapshot.MemoryBudget, token, ahead?.Take(key));
             token.ThrowIfCancellationRequested();
@@ -401,7 +440,7 @@ public sealed partial class AssetViewportService : IDisposable
         finally { loader?.Dispose(); held?.Dispose(); gpu?.Dispose(); }
     }
 
-    private TextureLease AcquireTexture(RenderAssetSnapshot snapshot, RenderTexture source, bool normalMap)
+    private TextureLease AcquireTexture(RenderAssetSnapshot snapshot, RenderTexture source, bool normalMap, SceneMip? mip)
     {
         var s = source.Surface;
         bool srgb = !normalMap && s.IsSrgb;
@@ -415,7 +454,7 @@ public sealed partial class AssetViewportService : IDisposable
                 RawTextureLoader? loader = null;
                 try
                 {
-                    sourceLease = snapshot.AcquireLease();
+                    sourceLease = mip?.AcquireLease() ?? snapshot.AcquireLease();
                     loader = RawTextureLoader.CreateEncoded2D(encoded, snapshot.Revision, srgb, snapshot.MemoryBudget);
                     var model = new TextureModel(Guid.NewGuid(), loader);
                     return new TextureEntry(model, loader, null, gpu, sourceLease);
@@ -440,7 +479,7 @@ public sealed partial class AssetViewportService : IDisposable
                 if (MemoryMarshal.TryGetArray(s.Rgba8, out var segment) && segment.Array is { } array &&
                     segment.Offset == 0 && segment.Count == array.Length)
                 {
-                    sourceLease = snapshot.AcquireLease();
+                    sourceLease = mip?.AcquireLease() ?? snapshot.AcquireLease();
                     pixels = array;
                 }
                 else
@@ -457,7 +496,7 @@ public sealed partial class AssetViewportService : IDisposable
         }));
     }
 
-    private static long RgbaUploadBytes(int width, int height)
+    internal static long RgbaUploadBytes(int width, int height)
     {
         long total = 0;
         while (true)
@@ -679,6 +718,8 @@ public sealed partial class AssetViewportService : IDisposable
         public GraphTechniqueLease? GraphTechnique { get; } = graphTechnique;
         public IReadOnlyList<string> Diagnostics { get; } = diagnostics;
         internal string? UnavailableReason { get; init; }
+        internal int ReducedTextures { get; init; }
+        internal int ResizedTextures { get; init; }
         public int UvSet { get; } = uvSet; public bool NormalMapped { get; } = normalMapped; public int References = 1;
     }
     internal sealed class TextureEntry(TextureModel texture, RawTextureLoader loader, IDisposable? cpu, IDisposable gpu,
@@ -702,6 +743,8 @@ public sealed partial class AssetViewportService : IDisposable
         public string TechniqueName => entry.GraphTechnique?.TechniqueName ?? DefaultRenderTechniqueNames.InstancingMesh;
         public IReadOnlyList<string> Diagnostics => entry.Diagnostics;
         internal bool IsUnavailable => entry.UnavailableReason is not null;
+        internal int ReducedTextures => entry.ReducedTextures;
+        internal int ResizedTextures => entry.ResizedTextures;
         public bool SurfaceMapped => entry.GraphTechnique?.IsSurfaceGraph == true;
         public bool IsTransparent => entry.GraphTechnique?.IsTransparent ?? false;
         public bool RequiresSceneDepth => entry.GraphTechnique?.RequiresSceneDepth == true;

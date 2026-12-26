@@ -129,7 +129,8 @@ public partial class AssetViewport
         {
             long limit = service.GpuLimitBytes;
             if (limit < service.GpuBytes && limit < lastMaterialLimit ||
-                budgetDeferredMaterialParts > 0 && limit - lastMaterialLimit >= 16L * 1024 * 1024)
+                (budgetDeferredMaterialParts > 0 || ReducedMaterialPartCount > 0) &&
+                limit - lastMaterialLimit >= 16L * 1024 * 1024)
             {
                 lastMaterialLimit = limit;
                 MarkMaterialResidencyDirty();
@@ -169,6 +170,7 @@ public partial class AssetViewport
         Interlocked.Exchange(ref materialFramesPending, 0);
         materialResidencyPaused = false;
         visibleMaterialParts = residentVisibleMaterialParts = budgetDeferredMaterialParts = 0;
+        ReducedMaterialPartCount = ResizedMaterialPartCount = 0;
         MaterialResidencyChanged?.Invoke(this, EventArgs.Empty);
     }
 
@@ -304,6 +306,7 @@ public partial class AssetViewport
                 orderMemory ??= source.MemoryBudget.Reserve(checked(parts.Count * 64L + 4096), "visible material order");
                 materialOrder ??= new MaterialPartRank[materialBindings.Length];
                 OrderMaterials(frame, materialOrder);
+                PlanSceneMips(source, materialOrder, service!.GpuLimitBytes);
                 materialCursorGeneration = priorityGeneration;
                 materialResidencyCursor = 0;
                 cursorFrame = frame;
@@ -353,12 +356,18 @@ public partial class AssetViewport
                 { Volatile.Write(ref materialResidencyDirty, 1); break; }
                 var row = ordered[materialResidencyCursor++];
                 if (!row.InView && !row.Selected) continue;
-                if (residentMaterialParts.Contains(row.Index)) continue;
                 var binding = materialBindings[row.Index];
+                if (binding.Material is null || residentMaterialParts.Contains(row.Index) &&
+                    binding.ResidentEdge == binding.TargetEdge) continue;
                 while (!ahead.Full && nextRead < Math.Min(ordered.Length, materialResidencyCursor + 12))
                 {
                     var upcoming = ordered[nextRead++];
-                    if ((upcoming.InView || upcoming.Selected) && !residentMaterialParts.Contains(upcoming.Index) &&
+                    if ((upcoming.InView || upcoming.Selected) && materialBindings[upcoming.Index].TargetEdge > 0 &&
+                        (!residentMaterialParts.Contains(upcoming.Index) ||
+                         materialBindings[upcoming.Index].ResidentEdge != materialBindings[upcoming.Index].TargetEdge))
+                        prepared.ScheduleMips(materialBindings[upcoming.Index]);
+                    if ((upcoming.InView || upcoming.Selected) && materialBindings[upcoming.Index].TargetEdge == 0 &&
+                        !residentMaterialParts.Contains(upcoming.Index) &&
                         materialBindings[upcoming.Index].Material is { } candidate)
                         ahead.Schedule(candidate);
                 }
@@ -367,7 +376,8 @@ public partial class AssetViewport
                     for (int i = materialResidencyCursor - 1; i < Math.Min(ordered.Length, materialResidencyCursor + 5) && prepared.CanSchedule; i++)
                     {
                         var upcoming = ordered[i];
-                        if ((upcoming.InView || upcoming.Selected) && !residentMaterialParts.Contains(upcoming.Index))
+                        if ((upcoming.InView || upcoming.Selected) && materialBindings[upcoming.Index].TargetEdge == 0 &&
+                            !residentMaterialParts.Contains(upcoming.Index))
                             prepared.Schedule(materialBindings[upcoming.Index]);
                     }
                 }
@@ -377,6 +387,7 @@ public partial class AssetViewport
                     {
                         var material = await prepared.TakeAsync(binding);
                         await BindPartMaterialAsync(source, binding, material, prepareGeometry: true, current, token);
+                        binding.ResidentEdge = binding.TargetEdge;
                         residentMaterialParts.Add(row.Index);
                         promoted++;
                         foreach (var diagnostic in material.Diagnostics)
@@ -392,6 +403,9 @@ public partial class AssetViewport
                         await prepared.DrainAsync();
                         if (residencyRetirements.Count > 0)
                         { await FlushMaterialRetirementsAsync(token); continue; }
+                        // Keep an existing lower-resolution material during a failed upgrade.
+                        if (residentMaterialParts.Contains(row.Index) && binding.ResidentEdge > 0 &&
+                            (binding.TargetEdge == 0 || binding.TargetEdge > binding.ResidentEdge)) break;
                         int victim = ordered.Length - 1;
                         while (victim >= materialResidencyCursor &&
                             (!residentMaterialParts.Contains(ordered[victim].Index) ||
@@ -420,6 +434,10 @@ public partial class AssetViewport
             if (Volatile.Read(ref materialResidencyDirty) != 0) RenderView.InvalidateRender();
             residentVisibleMaterialParts = ordered.Count(row => (row.InView || row.Selected) &&
                 materialBindings[row.Index].Material is not null && residentMaterialParts.Contains(row.Index));
+            ReducedMaterialPartCount = ordered.Count(row => (row.InView || row.Selected) &&
+                parts[row.Index].MaterialLease is { ReducedTextures: > 0 });
+            ResizedMaterialPartCount = ordered.Count(row => (row.InView || row.Selected) &&
+                parts[row.Index].MaterialLease is { ResizedTextures: > 0 });
             if (materialResidencyCursor >= ordered.Length && Volatile.Read(ref materialResidencyDirty) == 0 &&
                 visibleMaterialParts == residentVisibleMaterialParts)
             {
@@ -507,6 +525,9 @@ public partial class AssetViewport
                 Visibility = old.Model.Visibility, FillMode = old.Model.FillMode,
                 OctreeManager = new InstancingModel3DOctreeManager(), CullMode = old.Model.CullMode, IsHitTestVisible = true
             };
+            // Rebinding an already displayed material must preserve its draw
+            // order, including equal-depth surfaces and transparent layers.
+            int previous = binding.WasResident ? RenderView.Items.IndexOf(old.Model) : -1;
             RenderView.Items.Remove(old.Model); old.Model.Dispose();
             if (streamedInstanceAllocations.Remove(old.Model, out var allocation))
             { allocation.Model = model; streamedInstanceAllocations.Add(model, allocation); }
@@ -517,7 +538,10 @@ public partial class AssetViewport
             var updated = old with { Model = model, MaterialLease = material, GeometryLease = geometry ?? old.GeometryLease };
             // Visibility, inspection mode and per-instance tint already belong
             // to the current part. Changing its pass does not change the instances.
-            parts[binding.Index] = updated; RenderView.Items.Add(model);
+            parts[binding.Index] = updated;
+            if (previous >= 0) RenderView.Items.Insert(previous, model);
+            else RenderView.Items.Add(model);
+            binding.WasResident |= prepareGeometry;
         }
         catch { material.Dispose(); geometry?.Dispose(); throw; }
     }
@@ -542,7 +566,12 @@ public partial class AssetViewport
     }
 
     private sealed record MaterialBinding(int Index, RenderMesh Mesh, MeshPrimitive Primitive, RenderMaterial? Material, int Group)
-    { public AssetViewportService.MaterialLease? Placeholder { get; set; } }
+    {
+        public AssetViewportService.MaterialLease? Placeholder { get; set; }
+        public int ResidentEdge { get; set; }
+        public int TargetEdge { get; set; }
+        public bool WasResident { get; set; }
+    }
     private readonly record struct MaterialPartRank(int Index, bool Selected, bool InView, float Distance)
         : IComparable<MaterialPartRank>
     {

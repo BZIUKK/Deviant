@@ -325,7 +325,7 @@ public static class PreparedSceneCodec
                         file.Position = checked(offset + length);
                     }
                     textures[index] = new(row.Identity, row.RestoreBacking(pixels), row.RgbaSha256, row.SourceIdentity, row.CatalogIdentity)
-                        { PreviewWasResized = row.Resized, Sampling = row.Sampling };
+                        { PreviewWasResized = row.Resized, Sampling = row.Sampling, SmallestNativeEdge = row.SmallestNativeEdge };
                     continue;
                 }
                 byte[] bytes;
@@ -559,7 +559,7 @@ public static class PreparedSceneCodec
         int Width, int Height, bool SourceIsHdr, bool IsSrgb, int Mip, TextureStorageFormat Format, string FormatName,
         string PayloadSha256, TextureSubresourceSelection Subresource, ResourceIdentity? SurfaceIdentity,
         SourceRevision? SurfaceRevision, TextureDisplayTransform? DisplayTransform, TextureEncodingKind EncodingKind,
-        string BlobSha256, TextureSubresourceSelection? EncodedSelection)
+        string BlobSha256, TextureSubresourceSelection? EncodedSelection, int? SmallestNativeEdge = null)
     {
         public static TextureRow From(RenderTexture texture)
         { var surface = texture.Surface; return new(texture.NativeIdentity, texture.RgbaSha256, texture.SourceIdentity,
@@ -567,10 +567,11 @@ public static class PreparedSceneCodec
             surface.IsSrgb, surface.MipIndex, surface.SourceFormat, surface.SourceFormatName, surface.SourcePayloadSha256,
             surface.Subresource, surface.Identity, surface.Revision, surface.DisplayTransform,
             Encoding(surface),
-            surface.EncodedDds?.ContentSha256 ?? texture.RgbaSha256, surface.EncodedDdsSelection); }
+            surface.EncodedDds?.ContentSha256 ?? texture.RgbaSha256, surface.EncodedDdsSelection, texture.SmallestNativeEdge); }
         public bool ValidMetadata() => Width is >= 1 and <= DdsTextureReader.MaximumDimension &&
             Height is >= 1 and <= DdsTextureReader.MaximumDimension && (long)Width * Height <= DdsTextureReader.MaximumPixelCount &&
-            Mip >= 0 && IsDigest(RgbaSha256) && IsDigest(BlobSha256) && IsDigest(PayloadSha256) &&
+            Mip >= 0 && (SmallestNativeEdge is null or >= 1 and <= DdsTextureReader.MaximumDimension) &&
+            IsDigest(RgbaSha256) && IsDigest(BlobSha256) && IsDigest(PayloadSha256) &&
             Subresource is not null && Subresource.MipIndex == Mip && Enum.IsDefined(Format) && !string.IsNullOrWhiteSpace(FormatName) &&
             Enum.IsDefined(EncodingKind) && (EncodingKind is TextureEncodingKind.Rgba8 or TextureEncodingKind.BackedRgba8
                 ? BlobSha256 == RgbaSha256 && EncodedSelection is null
@@ -587,6 +588,6 @@ public static class PreparedSceneCodec
                     PayloadSha256, Subresource, SurfaceIdentity, SurfaceRevision, EncodedSelection)
                 : TextureSurface.RestoreRgba8(Width, Height, bytes, SourceIsHdr, IsSrgb, Mip, Format, FormatName,
                     PayloadSha256, Subresource, SurfaceIdentity, SurfaceRevision, DisplayTransform), RgbaSha256, SourceIdentity, CatalogIdentity)
-            { PreviewWasResized = Resized, Sampling = Sampling };
+            { PreviewWasResized = Resized, Sampling = Sampling, SmallestNativeEdge = SmallestNativeEdge };
     }
 }

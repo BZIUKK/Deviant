@@ -76,7 +76,13 @@ public sealed class SceneRenderSession : IAsyncDisposable
         ObjectDisposedException.ThrowIf(disposed, this);
         using var linked = CancellationTokenSource.CreateLinkedTokenSource(token, lifetime.Token);
         await loadGate.WaitAsync(linked.Token).ConfigureAwait(false);
-        try { return await Task.Run(() => LoadCoreAsync(request, progress, linked.Token, geometryReady), linked.Token).ConfigureAwait(false); }
+        try
+        {
+            var scene = await Task.Run(() => LoadCoreAsync(request, progress, linked.Token, geometryReady), linked.Token).ConfigureAwait(false);
+            scene.MipSource = models;
+            scene.AllowLargeMipSources = request.AllowLargeData;
+            return scene;
+        }
         finally { loadGate.Release(); }
     }
 
