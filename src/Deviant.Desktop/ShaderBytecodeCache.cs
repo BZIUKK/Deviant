@@ -129,6 +129,10 @@ public sealed partial class ShaderBytecodeCache(CacheManager? diskCache = null, 
                 }
                 else
                 {
+                    // Cache admission and file opens can block synchronously even
+                    // when the subsequent stream operations are asynchronous.
+                    await Task.CompletedTask.ConfigureAwait(ConfigureAwaitOptions.ForceYielding);
+                    linked.Token.ThrowIfCancellationRequested();
                     byte[]? compiled = null;
                     // Compiler failures can carry the same native code as an optional cache write.
                     Exception? compileFailure = null;
@@ -146,13 +150,14 @@ public sealed partial class ShaderBytecodeCache(CacheManager? diskCache = null, 
                                 try { _ = await ReadAsync(path, key, cancellation).ConfigureAwait(false); return true; }
                                 catch (Exception error) when (error is IOException or InvalidDataException or UnauthorizedAccessException or ArgumentException)
                                 { return false; }
-                            }, linked.Token).ConfigureAwait(false);
+                            }, linked.Token, skipBusyStorage: true).ConfigureAwait(false);
                         bytes = await ReadAsync(file.Path, key, linked.Token).ConfigureAwait(false);
                         AssetLoadDiagnostics.Cache("ShaderBytecodeDiskCache", key, !produced);
                     }
-                    catch (IOException error) when (!ReferenceEquals(error, compileFailure) && OptionalDiskCapacity(error))
+                    catch (IOException error) when (!ReferenceEquals(error, compileFailure) && OptionalStorageUnavailable(error))
                     {
                         linked.Token.ThrowIfCancellationRequested();
+                        AssetLoadDiagnostics.Cache("ShaderBytecodeDiskFallback", key, false);
                         bytes = compiled ?? await Compile(linked.Token).ConfigureAwait(false);
                     }
                 }
@@ -212,8 +217,8 @@ public sealed partial class ShaderBytecodeCache(CacheManager? diskCache = null, 
         await stream.WriteAsync(header, token).ConfigureAwait(false); await stream.WriteAsync(bytes, token).ConfigureAwait(false);
         await stream.FlushAsync(token).ConfigureAwait(false);
     }
-    private static bool OptionalDiskCapacity(IOException error) =>
-        error.Data["ErrorCode"] is "CacheStorageLimit" || (error.HResult & 0xffff) is 112 or 39;
+    private static bool OptionalStorageUnavailable(IOException error) =>
+        error.Data["ErrorCode"] is "CacheStorageLimit" or "CacheStorageBusy" || (error.HResult & 0xffff) is 112 or 39;
 
     private static async Task<byte[]> ReadAsync(string path, string key, CancellationToken token)
     {

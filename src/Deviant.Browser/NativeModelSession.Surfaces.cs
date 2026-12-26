@@ -151,7 +151,7 @@ public sealed partial class NativeModelSession
                     prepared = await PreparedTexturePixelSource.StoreAsync(surfaceDiskCache, preparationKey!, resident,
                         rgbaSha256, MemoryBudget, resize, token).ConfigureAwait(false);
                 }
-                catch (IOException error) when (error.Data["ErrorCode"] is "CacheStorageLimit" ||
+                catch (IOException error) when (error.Data["ErrorCode"] is "CacheStorageLimit" or "CacheStorageBusy" ||
                     ((error.HResult & 0xffff) is 112 or 39))
                 {
                     token.ThrowIfCancellationRequested();

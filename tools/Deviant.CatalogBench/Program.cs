@@ -7,6 +7,12 @@ using Deviant.Assets;
 using Deviant.Core;
 using Microsoft.Data.Sqlite;
 
+if (args is ["--check-cache-admission"])
+{
+    await CacheAdmissionChecks.RunAsync();
+    return 0;
+}
+
 if (args is ["--check-texture-pages"])
 {
     await TexturePageChecks.RunAsync();

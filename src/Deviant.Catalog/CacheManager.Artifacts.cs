@@ -54,7 +54,14 @@ public sealed partial class CacheManager
     /// <summary>Produces a prepared artifact through a readable, seekable stream admitted by the shared storage budget.</summary>
     public Task<CacheLease> AcquirePreparedOutputAsync(string category, string key, string extension,
         Func<Stream, CancellationToken, Task> producer, Func<string, CancellationToken, Task<bool>> validator,
-        CancellationToken token = default)
+        CancellationToken token = default) =>
+        AcquirePreparedOutputAsync(category, key, extension, producer, validator, token, skipBusyStorage: false);
+
+    /// <summary>Optional producers may request a short admission wait on a cache miss.
+    /// A busy root reports CacheStorageBusy before production. Writes always use the full storage policy.</summary>
+    public Task<CacheLease> AcquirePreparedOutputAsync(string category, string key, string extension,
+        Func<Stream, CancellationToken, Task> producer, Func<string, CancellationToken, Task<bool>> validator,
+        CancellationToken token, bool skipBusyStorage)
     {
         ValidateCategory(category);
         ArgumentException.ThrowIfNullOrEmpty(key);
@@ -64,7 +71,7 @@ public sealed partial class CacheManager
         ArgumentNullException.ThrowIfNull(producer);
         ArgumentNullException.ThrowIfNull(validator);
         return AcquireCoreAsync("prepared-v1/" + category + "/" + key, null, token,
-            extension.ToLowerInvariant(), validator, Path.Combine("prepared-v1", category), producer);
+            extension.ToLowerInvariant(), validator, Path.Combine("prepared-v1", category), producer, skipBusyStorage);
     }
 
     /// <summary>Acquires a preview whose output is admitted before disk growth.</summary>
@@ -110,7 +117,8 @@ public sealed partial class CacheManager
 
     private async Task<CacheLease> AcquireCoreAsync(string key, Func<string, CancellationToken, Task>? producer,
         CancellationToken token, string extension, Func<string, CancellationToken, Task<bool>>? validate,
-        string subdirectory = "previews-v1", Func<Stream, CancellationToken, Task>? outputProducer = null)
+        string subdirectory = "previews-v1", Func<Stream, CancellationToken, Task>? outputProducer = null,
+        bool skipBusyStorage = false)
     {
         if (outputProducer is null) ArgumentNullException.ThrowIfNull(producer);
         ArgumentNullException.ThrowIfNull(key);
@@ -185,7 +193,12 @@ public sealed partial class CacheManager
             if (outputProducer is null) temp = path + "." + Guid.NewGuid().ToString("N") + ".tmp";
             else
             {
-                EnsureOutputStorageEnabled(location);
+                // On a miss a renderer may choose to compile in memory instead
+                // of queueing behind unrelated cache growth. All real writes
+                // still require normal admission and publication checks.
+                var storage = CacheStorageBudget.ForRoot(location);
+                if ((skipBusyStorage ? storage.ReadLimit(TimeSpan.FromMilliseconds(25)) : storage.Limit) == 0)
+                    throw OutputStorageDisabled();
                 var directory = Path.Combine(location, "artifact-staging-v1");
                 await operation.WaitAsync(token).ConfigureAwait(false);
                 try
@@ -231,11 +244,10 @@ public sealed partial class CacheManager
                         var size = new FileInfo(temp).Length;
                         if (outputProducer is not null)
                         {
-                            EnsureOutputStorageEnabled(location);
                             lock (leaseGate)
                                 if (leases.ContainsKey(path)) throw new IOException("A cached artifact changed while in use.");
-                            // Production already paid for these bytes. Adoption is
-                            // a same-root rename, with no copy or extra reservation.
+                            // PublishAdmittedFile rechecks the current limit under the
+                            // same mutex as the rename. Don't wait for it twice.
                             storage.PublishAdmittedFile(temp, path); adopted = true;
                             File.SetLastWriteTimeUtc(path, DateTime.UtcNow);
                             lock (leaseGate) RemoveObservedFile(temp);

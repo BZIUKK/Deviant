@@ -107,9 +107,13 @@ internal sealed class CacheStorageBudget
         }
     }
 
-    internal long Limit
+    internal long Limit => ReadLimit(TimeSpan.FromSeconds(2));
+
+    internal long ReadLimit(TimeSpan timeout)
     {
-        get { Enter(); try { ReapProcesses(); return EffectiveLimit(); } finally { mutex.ReleaseMutex(); } }
+        Enter(timeout);
+        try { ReapProcesses(); return EffectiveLimit(); }
+        finally { mutex.ReleaseMutex(); }
     }
 
     internal long TransientBytes
@@ -297,11 +301,16 @@ internal sealed class CacheStorageBudget
         return epoch;
     }
 
-    private void Enter()
+    private void Enter(TimeSpan? timeout = null)
     {
         try
         {
-            if (!mutex.WaitOne(TimeSpan.FromSeconds(2))) throw new IOException("Cache storage is busy. Retry the operation.");
+            if (!mutex.WaitOne(timeout ?? TimeSpan.FromSeconds(2)))
+            {
+                var error = new IOException("Cache storage is busy. Retry the operation.");
+                error.Data["ErrorCode"] = "CacheStorageBusy";
+                throw error;
+            }
         }
         catch (AbandonedMutexException)
         {

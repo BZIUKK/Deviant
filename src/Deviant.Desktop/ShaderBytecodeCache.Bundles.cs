@@ -51,6 +51,8 @@ public sealed partial class ShaderBytecodeCache
                 using var scratch = budget.Reserve(MaximumBundleFileBytes, "shader bundle validation");
                 var records = retained.OrderBy(shader => shader.Key, StringComparer.Ordinal)
                     .Select(shader => new BundleRecord(shader.Key, shader.Bytes)).ToArray();
+                await Task.CompletedTask.ConfigureAwait(ConfigureAwaitOptions.ForceYielding);
+                linked.Token.ThrowIfCancellationRequested();
                 try
                 {
                     await using var file = await bundleDiskCache.AcquirePreparedOutputAsync("shader-bundles", bundleKey, ".shbundle",
@@ -64,10 +66,10 @@ public sealed partial class ShaderBytecodeCache
                                     .Zip(records).All(pair => pair.First.Key == pair.Second.Key && pair.First.Bytes.AsSpan().SequenceEqual(pair.Second.Bytes));
                             }
                             catch (Exception error) when (InvalidBundle(error)) { return false; }
-                        }, linked.Token).ConfigureAwait(false);
+                        }, linked.Token, skipBusyStorage: true).ConfigureAwait(false);
                     return true;
                 }
-                catch (IOException error) when (OptionalDiskCapacity(error))
+                catch (IOException error) when (OptionalStorageUnavailable(error))
                 {
                     linked.Token.ThrowIfCancellationRequested();
                     return false;
@@ -95,6 +97,8 @@ public sealed partial class ShaderBytecodeCache
             try
             {
                 using var timing = AssetLoadDiagnostics.Measure("ShaderBundleRestore", bundleKey);
+                await Task.CompletedTask.ConfigureAwait(ConfigureAwaitOptions.ForceYielding);
+                linked.Token.ThrowIfCancellationRequested();
                 using var scratch = budget.Reserve(MaximumBundleFileBytes, "shader bundle read");
                 BundleRecord[]? records = null;
                 await using var file = await bundleDiskCache.TryAcquirePreparedAsync("shader-bundles", bundleKey, ".shbundle",
@@ -132,6 +136,11 @@ public sealed partial class ShaderBytecodeCache
                     staged.Clear(); return true;
                 }
                 finally { foreach (var entry in staged) entry.Memory.Dispose(); }
+            }
+            catch (IOException error) when (OptionalStorageUnavailable(error))
+            {
+                linked.Token.ThrowIfCancellationRequested();
+                return false;
             }
             finally { operation.Release(); }
         }

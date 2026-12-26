@@ -206,7 +206,7 @@ public sealed class SceneRenderSession : IAsyncDisposable
                     sourceSession.Session.EnsureCurrent(); return true;
                 }, token).ConfigureAwait(false);
         }
-        catch (IOException error) when (error.Data["ErrorCode"] is "CacheStorageLimit" || (error.HResult & 0xffff) is 112 or 39)
+        catch (IOException error) when (error.Data["ErrorCode"] is "CacheStorageLimit" or "CacheStorageBusy" || (error.HResult & 0xffff) is 112 or 39)
         {
             token.ThrowIfCancellationRequested();
             AssetLoadDiagnostics.Cache("PreparedSceneStorage", key, false);
