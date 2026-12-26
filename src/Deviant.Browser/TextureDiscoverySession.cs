@@ -30,9 +30,8 @@ public sealed partial class TextureDiscoverySession : ITextureDiscoveryCatalog
     private readonly CacheManager? cache;
     private readonly TextureDiscoverySessionOptions options;
     private readonly ArchiveResourceResolver resolver;
-    private readonly Dictionary<long, ResourceRecord> resources;
+    private readonly TextureBaseline baseline;
     private readonly Dictionary<ResourceIdentity, TextureDiscoveryEntry> entries = [];
-    private readonly Dictionary<ResourceIdentity, TextureDiscoveryEntry> projectionBaseline = [];
     private readonly Dictionary<ResourceIdentity, HashSet<ResourceIdentity>> supportingCatalogs = [];
     private readonly Dictionary<ResourceIdentity, List<Binding>> metadataBindings = [];
     private readonly object gate = new();
@@ -59,6 +58,7 @@ public sealed partial class TextureDiscoverySession : ITextureDiscoveryCatalog
     private readonly object projectionStoreGate = new();
     private volatile bool projectionReady;
     private readonly TaskCompletionSource initialProjection = new(TaskCreationOptions.RunContinuationsAsynchronously);
+    private readonly Task? initialPage;
     private TextureDiscoveryQuery? projectionPageKey;
     private long projectionPageGeneration;
     private string ProjectionProfile => FeatureStore.TextureProjectionSchema + "/" + NameIndexVersion;
@@ -69,7 +69,7 @@ public sealed partial class TextureDiscoverySession : ITextureDiscoveryCatalog
     private int updatePending;
 
     public TextureDiscoverySession(TextureCatalogSession catalogs, NativeTextureSession native,
-        AliasStore aliases, CacheManager? cache = null, TextureDiscoverySessionOptions? options = null)
+        AliasStore aliases, CacheManager? cache = null, TextureDiscoverySessionOptions? options = null, Task? initialPage = null)
     {
         this.catalogs = catalogs ?? throw new ArgumentNullException(nameof(catalogs));
         this.native = native ?? throw new ArgumentNullException(nameof(native));
@@ -77,28 +77,19 @@ public sealed partial class TextureDiscoverySession : ITextureDiscoveryCatalog
         this.cache = cache;
         cache?.RegisterProtectedDirectory(aliases.LibraryRoot);
         this.options = options ?? new();
+        this.initialPage = initialPage;
         if (this.options.MaximumContainers < 1) throw new ArgumentOutOfRangeException(nameof(options));
         if (native.Snapshot != catalogs.Snapshot || native.Revision != catalogs.Revision)
             throw new ArgumentException("Texture sessions must use the same archive revision.", nameof(native));
+        using var setup = AssetLoadDiagnostics.Measure("TextureBrowser.Create");
         resolver = new(Snapshot);
-        resources = Snapshot.Records.ToDictionary(row => row.Ordinal);
         containerRows = Snapshot.Records.Where(row => row.Type == 29 && row.Validity == ResourceValidity.Valid)
             .OrderBy(row => row.Ordinal).ToArray();
         foreach (var identity in this.options.PriorityContainers ?? [])
             if (identity.IndexContentId != Snapshot.IndexContentId || identity.MemberPath is not null ||
                 !containerRows.Any(row => row.Ordinal == identity.Ordinal))
                 throw new ArgumentException("Priority containers must belong to this archive.", nameof(options));
-        var fallback = TextureNamePolicy.CreateFallbackFactory(Snapshot.IndexContentId);
-        foreach (var row in Snapshot.Records.Where(row => row.Validity == ResourceValidity.Valid && row.Type is (2229 or 2230)))
-        {
-            var identity = new ResourceIdentity(Snapshot.IndexContentId, row.Ordinal);
-            var decision = fallback(identity.Ordinal, row.Type, row.Id);
-            var search = $"{decision.Label}\n\n{identity.Key}\n0x{row.Id:X8}\n{row.Id.ToString(CultureInfo.InvariantCulture)}\n";
-            var baseline = new TextureDiscoveryEntry(identity, row.Id, row.Type, decision.Label, decision.Kind,
-                null, null, null, null, null, null, null, [], [], [], [], [], [], decision.ExportStem, search)
-                { Kind = row.Type == 2230 ? TextureKind.LodBuffer : TextureKind.Image };
-            entries.Add(identity, baseline); projectionBaseline.Add(identity, baseline);
-        }
+        baseline = new(Snapshot);
         enrichmentCancellation = CancellationTokenSource.CreateLinkedTokenSource(lifetime.Token);
         catalogs.Updated += CatalogUpdated;
         enrichment = Task.Run(EnrichAsync);
@@ -150,6 +141,7 @@ public sealed partial class TextureDiscoverySession : ITextureDiscoveryCatalog
             }
             lock (gate)
             {
+                token.ThrowIfCancellationRequested();
                 var all = entries.Values.ToArray();
                 return new(all.Where(entry => entry.Width.HasValue && entry.Height.HasValue)
                     .Select(entry => new TextureDimensionOption(entry.Width!.Value, entry.Height!.Value)).Distinct()
@@ -185,23 +177,25 @@ public sealed partial class TextureDiscoverySession : ITextureDiscoveryCatalog
             lock (gate)
             {
                 var all = entries.Values.ToArray();
+                long lighting = all.LongCount(entry => entry.Kind == TextureKind.Lighting);
+                long lod = baseline.LodCount;
                 var progress = catalogs.Progress;
                 var remaining = blockers.Concat(catalogs.Diagnostics.Select(item => item.Code + ": " + item.Message)).Distinct().ToArray();
-                return new(all.LongLength, metadataInspected,
+                return new(baseline.Count, metadataInspected,
                     all.LongCount(entry => entry.NameKind is TextureNameKind.OriginalName or TextureNameKind.OriginalPath),
                     all.LongCount(entry => entry.NameKind == TextureNameKind.VerifiedOwnerRole),
                     all.LongCount(entry => entry.NameKind == TextureNameKind.InferredDescription),
-                    all.LongCount(entry => entry.NameKind == TextureNameKind.Fallback),
-                    all.LongCount(entry => aliases.Get(entry.Identity) is not null),
+                    baseline.Count - all.LongCount(entry => entry.NameKind != TextureNameKind.Fallback),
+                    CaptureTextureAliases(CancellationToken.None).Count,
                     all.LongCount(entry => entry.ConflictLines.Count > 0), containersInspected, containerRows.LongLength,
                     !enrichmentComplete || progress.DiscoveryIncomplete || remaining.Length > 0,
                     ["COM_CONT v6 typed catalog references", "DC_INFO v3 / DC_DATA v22 and v23 object directories",
                         "FILETEXT v24 dimensions and resource pairs", "IBLLIGHT v13 stored context and native texture pairs",
                         "SHADCUST v91 ordered native texture slots"], remaining)
                 {
-                    Images = all.LongCount(entry => entry.Kind == TextureKind.Image),
-                    LightingImages = all.LongCount(entry => entry.Kind == TextureKind.Lighting),
-                    LodBuffers = all.LongCount(entry => entry.Kind == TextureKind.LodBuffer),
+                    Images = baseline.Count - lighting - lod,
+                    LightingImages = lighting,
+                    LodBuffers = lod,
                     MetadataRecords = all.SelectMany(entry => entry.MetadataIdentities).Distinct().LongCount()
                 };
             }
@@ -385,7 +379,7 @@ public sealed partial class TextureDiscoverySession : ITextureDiscoveryCatalog
             token.ThrowIfCancellationRequested();
             var index = SourceIdentity.OpenPinned(Snapshot.IndexPath); handles.Add(index);
             SourceIdentity.EnsureUnchanged(revisions, index, Snapshot.IndexPath, Snapshot.IndexStamp);
-            var packages = sources.Select(source => resources[source.Ordinal].Package).Distinct().ToHashSet();
+            var packages = sources.Select(source => Snapshot.RequireRecord(source.Ordinal).Package).Distinct().ToHashSet();
             foreach (var volume in Snapshot.Volumes.Where(volume => packages.Contains(volume.Package)))
             {
                 token.ThrowIfCancellationRequested();
@@ -402,7 +396,7 @@ public sealed partial class TextureDiscoverySession : ITextureDiscoveryCatalog
 
     private (int Index, uint Type, uint Id) ValidateOwner(ResourceIdentity owner)
     {
-        if (owner.IndexContentId != Snapshot.IndexContentId || !resources.TryGetValue(owner.Ordinal, out var row) || row.Type != 29 ||
+        if (owner.IndexContentId != Snapshot.IndexContentId || Snapshot.FindRecord(owner.Ordinal) is not { } row || row.Type != 29 ||
             row.Validity != ResourceValidity.Valid || owner.MemberPath is null || owner.MemberPath.Length > 128)
             throw new ArchiveException("InvalidTextureOwner", "Select a native object from this archive.");
         var parts = owner.MemberPath.Split('/');
@@ -440,7 +434,7 @@ public sealed partial class TextureDiscoverySession : ITextureDiscoveryCatalog
         TextureDiscoveryEntry[]? captured = null, IReadOnlyList<TextureCatalogGroup>? capturedGroups = null)
     {
         TextureDiscoveryEntry[] all;
-        lock (gate) all = captured ?? entries.Values.ToArray();
+        lock (gate) all = captured ?? SnapshotEntries(token);
         var groups = capturedGroups ?? catalogs.Groups;
         if (query.CatalogKey is not null && !groups.Any(group => group.CatalogIdentity.Key == query.CatalogKey))
             throw new ArchiveException("UnknownTextureCatalog", "The selected texture catalog is unavailable.");
@@ -490,11 +484,13 @@ public sealed partial class TextureDiscoverySession : ITextureDiscoveryCatalog
     public async Task<TextureDiscoveryEntry?> GetDetailsAsync(ResourceIdentity identity, CancellationToken token = default)
     {
         ObjectDisposedException.ThrowIf(disposed, this);
+        token.ThrowIfCancellationRequested();
+        if (!baseline.Contains(identity)) return null;
         using var own = CancellationTokenSource.CreateLinkedTokenSource(token, lifetime.Token);
         await detailsGate.WaitAsync(own.Token).ConfigureAwait(false);
         try
         {
-            lock (projectionStoreGate)
+            if (projectionReady) lock (projectionStoreGate)
                 if (projectionReady && features is { } store)
                 {
                     RepairProjectedPage(store, [identity], own.Token);
@@ -518,7 +514,7 @@ public sealed partial class TextureDiscoverySession : ITextureDiscoveryCatalog
                 ResourceIdentity[] memberships;
                 lock (gate)
                 {
-                    entry = entries.GetValueOrDefault(identity);
+                    entry = GetOrCreateEntry(identity);
                     memberships = supportingCatalogs.TryGetValue(identity, out var owners) ? owners.ToArray() : [];
                 }
                 if (entry is null) return null;
@@ -534,7 +530,7 @@ public sealed partial class TextureDiscoverySession : ITextureDiscoveryCatalog
                     if (source.Any(item => item.Revision != Revision)) throw new ArchiveException("SourceChanged", "The texture context belongs to another revision.");
                     foreach (var range in source.GroupBy(item => item.PhysicalExtent))
                     {
-                        var row = resources[source.Key.Ordinal];
+                        var row = Snapshot.RequireRecord(source.Key.Ordinal);
                         var extent = range.Key ?? throw new ArchiveException("TextureEvidenceExtent", "The texture evidence has no source range.");
                         var relative = extent.Offset - row.Offset;
                         var maximumEvidenceBytes = row.Type == 29 ? NativeContainerLease.MaximumLargeStoredBytes : MaximumBytes;
@@ -596,7 +592,7 @@ public sealed partial class TextureDiscoverySession : ITextureDiscoveryCatalog
     public async Task SetAliasAsync(ResourceIdentity identity, string? alias, CancellationToken token = default)
     {
         ObjectDisposedException.ThrowIf(disposed, this);
-        lock (gate) if (!entries.ContainsKey(identity)) throw new ArgumentException("Select a texture from this archive.", nameof(identity));
+        if (!baseline.Contains(identity)) throw new ArgumentException("Select a texture from this archive.", nameof(identity));
         using var own = CancellationTokenSource.CreateLinkedTokenSource(token, lifetime.Token);
         await aliases.SetAsync(identity, alias, own.Token).ConfigureAwait(false);
         lock (projectionStoreGate)
@@ -620,7 +616,7 @@ public sealed partial class TextureDiscoverySession : ITextureDiscoveryCatalog
             var parts = key.Split(':');
             if (parts.Length != 3 || parts[0] != Snapshot.IndexContentId || parts[2].Length != 0 ||
                 !long.TryParse(parts[1], NumberStyles.None, CultureInfo.InvariantCulture, out var ordinal) ||
-                !resources.TryGetValue(ordinal, out var row) || row.Type != 3 || row.Validity != ResourceValidity.Valid)
+                Snapshot.FindRecord(ordinal) is not { } row || row.Type != 3 || row.Validity != ResourceValidity.Valid)
                 throw new ArchiveException("TextureCatalogSourceMismatch", "A cached texture catalog does not belong to this workspace.");
             yield return new(Snapshot.IndexContentId, ordinal);
         }
@@ -688,12 +684,10 @@ public sealed partial class TextureDiscoverySession : ITextureDiscoveryCatalog
             foreach (var binding in value.Bindings)
             {
                 token.ThrowIfCancellationRequested();
-                bool knownTexture;
-                lock (gate) knownTexture = binding is not null && entries.ContainsKey(binding.Texture);
-                if (binding is null || !knownTexture || binding.Width is < 1 or > 16384 || binding.Height is < 1 or > 16384 ||
+                if (binding is null || !baseline.Contains(binding.Texture) || binding.Width is < 1 or > 16384 || binding.Height is < 1 or > 16384 ||
                     binding.MetadataIdentity.IndexContentId != identity.IndexContentId || binding.MetadataIdentity.Ordinal != identity.Ordinal ||
                     binding.Catalog.IndexContentId != identity.IndexContentId || binding.Catalog.MemberPath is not null ||
-                    !resources.TryGetValue(binding.Catalog.Ordinal, out var catalog) || catalog.Type != 3 ||
+                    Snapshot.FindRecord(binding.Catalog.Ordinal) is not { } catalog || catalog.Type != 3 ||
                     binding.ArchiveEvidence is null || binding.Evidence.Revision != Revision || binding.Evidence.Source != identity ||
                     binding.Evidence.SourceSha256 != hash || binding.Evidence.PhysicalExtent != extent) return null;
             }
@@ -720,38 +714,41 @@ public sealed partial class TextureDiscoverySession : ITextureDiscoveryCatalog
         {
             if (features is null && cache is not null && cache.LimitBytes > 0)
             {
-                try { features = FeatureStore.Open(Snapshot, cache.Location); }
+                try
+                {
+                    using var open = AssetLoadDiagnostics.Measure("TextureBrowser.Restore.Open");
+                    features = FeatureStore.Open(Snapshot, cache.Location);
+                }
                 catch (Exception exception) when (exception is IOException or UnauthorizedAccessException or SqliteException)
                 { lock (gate) blockers.Add("Metadata cache: " + exception.Message); }
             }
             if (features is { } projectionStore && MetadataCacheSourcePolicy.CanReuseStampHead(Snapshot))
             {
                 var diagnosticKey = TextureDiagnosticKey();
+                // No reader uses this store until projectionReady is published.
+                // Seeding a large database must not lock out in-memory selections.
+                if (projectionStore.CaptureTextureProjectionGeneration(ProjectionProfile, token) == 0)
+                    initialProjection.TrySetResult();
+                using (TextureDiagnostic("TextureBrowser.Restore.Baseline", diagnosticKey))
+                    projectionStore.InitializeTextureProjections(ProjectionProfile, baseline, token);
                 using var waitDiagnostic = TextureDiagnostic("TextureBrowser.Restore.InitializeWait", diagnosticKey);
                 lock (projectionStoreGate)
                 {
                     waitDiagnostic?.Dispose();
                     using var holdDiagnostic = TextureDiagnostic("TextureBrowser.Restore.InitializeHold", diagnosticKey);
-                    // Empty caches can serve the in-memory baseline while the
-                    // first generation is built. Existing caches use the pinned page.
-                    if (projectionStore.CaptureTextureProjectionGeneration(ProjectionProfile, token) == 0)
-                        initialProjection.TrySetResult();
-                    using (TextureDiagnostic("TextureBrowser.Restore.Baseline", diagnosticKey))
-                        projectionStore.InitializeTextureProjections(ProjectionProfile, projectionBaseline.Values.ToArray(), token);
                     using (TextureDiagnostic("TextureBrowser.Restore.Aliases", diagnosticKey))
                     {
-                        var savedAliases = aliases.ReadAll(Snapshot.IndexContentId);
-                        var active = new Dictionary<ResourceIdentity, string>();
-                        if (savedAliases.Count != 0)
-                            foreach (var identity in projectionBaseline.Keys)
-                                if (savedAliases.TryGetValue(identity.Key, out var value)) active.Add(identity, value);
-                        projectionStore.ReplaceTextureProjectionAliases(ProjectionProfile, active, token);
+                        projectionStore.ReplaceTextureProjectionAliases(ProjectionProfile, CaptureTextureAliases(token), token);
                     }
-                    using (TextureDiagnostic("TextureBrowser.Restore.Indexes", diagnosticKey))
-                        projectionStore.PrepareTextureProjectionIndexes(ProjectionProfile, token);
+                    // Initialization and alias publication commit the historical
+                    // index used by browse leases. Current-only readers refresh
+                    // their own projection before use.
                     projectionReady = true;
                     initialProjection.TrySetResult();
                 }
+                // The published index is sufficient for browsing. Release the store
+                // lock before waiting so selection, navigation and cancellation work.
+                if (initialPage is not null) await initialPage.WaitAsync(token).ConfigureAwait(false);
                 foreach (var request in projectionStore.LoadTextureProjectionOwnerRebuilds(ProjectionProfile, token))
                     if (CanRebuildTextureOwner(request.Identity)) lock (gate) projectionRebuildOwners.Add(request.Identity);
                 foreach (var checkpoint in projectionStore.LoadTextureProjectionOwners(ProjectionProfile, token))
@@ -852,7 +849,7 @@ public sealed partial class TextureDiscoverySession : ITextureDiscoveryCatalog
                 var priorities = (options.PriorityContainers ?? []).Select((identity, index) => (identity.Ordinal, index))
                     .DistinctBy(item => item.Ordinal).ToDictionary(item => item.Ordinal, item => item.index);
                 var candidateRows = catalogPassComplete ? containerRows.AsEnumerable() : memberships.Keys
-                    .Select(identity => resources.GetValueOrDefault(identity.Ordinal)).OfType<ResourceRecord>()
+                    .Select(identity => Snapshot.FindRecord(identity.Ordinal)).OfType<ResourceRecord>()
                     .Where(row => row.Type == 29 && row.Validity == ResourceValidity.Valid);
                 var ordered = candidateRows.OrderBy(row => priorities.GetValueOrDefault(row.Ordinal, int.MaxValue))
                     .ThenByDescending(row => memberships.ContainsKey(new(Snapshot.IndexContentId, row.Ordinal))).ThenBy(row => row.Ordinal);
@@ -975,7 +972,7 @@ public sealed partial class TextureDiscoverySession : ITextureDiscoveryCatalog
         {
             token.ThrowIfCancellationRequested();
             if (binding is null || binding.Texture is null || binding.Texture.IndexContentId != Snapshot.IndexContentId ||
-                binding.Texture.MemberPath is not null || !entries.ContainsKey(binding.Texture) ||
+                binding.Texture.MemberPath is not null || !baseline.Contains(binding.Texture) ||
                 binding.MetadataIdentity is null || binding.MetadataIdentity.IndexContentId != Snapshot.IndexContentId ||
                 binding.MetadataIdentity.Ordinal != sourceIdentity.Ordinal ||
                 binding.MetadataIdentity.MemberPath != "filetext/" + binding.Evidence?.DecodedExtent?.Offset.ToString(CultureInfo.InvariantCulture) ||
@@ -1084,7 +1081,7 @@ public sealed partial class TextureDiscoverySession : ITextureDiscoveryCatalog
                     foreach (var reference in metadata.References.Where(item => item.Resolution.Status == ReferenceStatus.Unique && item.Resolution.Candidates.Count == 1))
                     {
                         var target = reference.Resolution.Candidates[0];
-                        if (!entries.ContainsKey(target)) continue;
+                        if (!baseline.Contains(target)) continue;
                         var width = (int)metadata.Mip0Width; var height = (int)metadata.Mip0Height;
                         if (reference.Sequence > 0 && reference.Sequence - 1 < metadata.LodDescriptors.Count)
                         { width = metadata.LodDescriptors[reference.Sequence - 1].Width; height = metadata.LodDescriptors[reference.Sequence - 1].Height; }
@@ -1219,7 +1216,7 @@ public sealed partial class TextureDiscoverySession : ITextureDiscoveryCatalog
             foreach (var diagnostic in derived.Diagnostics) blockers.Add(diagnostic);
             foreach (var group in derived.Bindings.GroupBy(binding => binding.Texture))
             {
-                if (!entries.TryGetValue(group.Key, out var prior)) continue;
+                if (GetOrCreateEntry(group.Key) is not { } prior) continue;
                 var currentBindings = group.ToArray();
                 if (!metadataBindings.TryGetValue(group.Key, out var accumulated))
                 { metadataBindings.Add(group.Key, accumulated = []); metadataInspected++; }
@@ -1237,7 +1234,7 @@ public sealed partial class TextureDiscoverySession : ITextureDiscoveryCatalog
                         .Concat(owner.ExtraEvidence)
                         .Concat(currentBindings.Where(binding => binding.NativeId == owner.NativeId).SelectMany(binding =>
                             new[] { binding.Evidence, binding.DirectoryEvidence }.Concat(binding.ArchiveEvidence))).Distinct().ToArray();
-                    ownerLinks.Add(new(owner.Identity, owner.Label, owner.Kind, resources.ContainsKey(owner.Identity.Ordinal), true, evidence, owner.Role));
+                    ownerLinks.Add(new(owner.Identity, owner.Label, owner.Kind, Snapshot.FindRecord(owner.Identity.Ordinal) is not null, true, evidence, owner.Role));
                     if (owner.Role == "Lighting" && owner.UniquePathTarget && !string.IsNullOrWhiteSpace(owner.Path))
                         names.Add(new(owner.Path, TextureNameKind.OriginalPath, evidence, owner.Identity, "Lighting"));
                     else if (owner.Role == "Lighting")
@@ -1253,7 +1250,7 @@ public sealed partial class TextureDiscoverySession : ITextureDiscoveryCatalog
                     if (!supportingCatalogs.TryGetValue(group.Key, out var set)) supportingCatalogs.Add(group.Key, set = []);
                     set.Add(binding.Catalog);
                     foreach (var other in derived.Bindings.Where(item => item.NativeId == binding.NativeId && item.Texture != group.Key))
-                        related.Add(new(other.Texture, $"0x{resources[other.Texture.Ordinal].Id:X8} · {other.Width} x {other.Height}",
+                        related.Add(new(other.Texture, $"0x{Snapshot.RequireRecord(other.Texture.Ordinal).Id:X8} · {other.Width} x {other.Height}",
                             TextureRelationshipKind.RelatedTexture, true, true, [other.Evidence]));
                 }
                 var contexts = prior.MetadataContexts.Count > 0 ? prior.MetadataContexts.ToList() :
@@ -1277,7 +1274,7 @@ public sealed partial class TextureDiscoverySession : ITextureDiscoveryCatalog
                 var advanced = prior.AdvancedLines.Concat(bindings.Select(binding => $"FILETEXT: {binding.MetadataIdentity.MemberPath}; native texture 0x{binding.NativeId:X8}"))
                     .Concat(linkedOwners.Where(owner => !string.IsNullOrEmpty(owner.Path)).Select(owner => "Stored source DDS path in lighting record: " + owner.Path))
                     .Concat(derived.Diagnostics).Distinct().ToArray();
-                entries[group.Key] = BuildEntry(resources[group.Key.Ordinal], names.Distinct().ToArray(), MergeLinks(ownerLinks),
+                entries[group.Key] = BuildEntry(Snapshot.RequireRecord(group.Key.Ordinal), names.Distinct().ToArray(), MergeLinks(ownerLinks),
                     related.DistinctBy(link => (link.Identity, link.Kind)).ToArray(), conflicts.Distinct().ToArray(), advanced,
                     selected?.Width, selected?.Height, selected?.Format) with
                 {
@@ -1285,7 +1282,7 @@ public sealed partial class TextureDiscoverySession : ITextureDiscoveryCatalog
                     MetadataIdentities = prior.MetadataIdentities.Concat(bindings.Select(binding => binding.MetadataIdentity)).Distinct().ToArray(),
                     MetadataContexts = contexts.ToArray(),
                     CatalogKeys = prior.CatalogKeys.Concat(contexts.SelectMany(context => context.CatalogIdentities).Select(catalog => catalog.Key)).Distinct(StringComparer.Ordinal).ToArray(),
-                    Kind = resources[group.Key.Ordinal].Type == 2230 ? TextureKind.LodBuffer :
+                    Kind = Snapshot.RequireRecord(group.Key.Ordinal).Type == 2230 ? TextureKind.LodBuffer :
                         ownerLinks.Any(owner => owner.Verified && owner.Role == "Lighting") || bindings.Any(binding => binding.IsCubeMap)
                             ? TextureKind.Lighting : TextureKind.Image
                 };
@@ -1325,7 +1322,7 @@ public sealed partial class TextureDiscoverySession : ITextureDiscoveryCatalog
 
     private async Task<NativeTexturePayload> ReadPayloadAsync(ResourceIdentity identity, CancellationToken token)
     {
-        var row = resources[identity.Ordinal];
+        var row = Snapshot.RequireRecord(identity.Ordinal);
         if (identity.IndexContentId != Snapshot.IndexContentId || identity.MemberPath is not null || row.Validity != ResourceValidity.Valid || row.StoredSize is < 1 or > MaximumBytes)
             throw new ArchiveException("TextureResourceLimit", "The texture context exceeds the supported resource limit.");
         var bytes = await resolver.ReadAsync(identity, 0, checked((int)row.StoredSize), token).ConfigureAwait(false);
@@ -1396,7 +1393,7 @@ public sealed partial class TextureDiscoverySession : ITextureDiscoveryCatalog
         {
             token.ThrowIfCancellationRequested();
             if (member.IndexContentId != Snapshot.IndexContentId || member.MemberPath is not null ||
-                !resources.TryGetValue(member.Ordinal, out var row) || row.Validity != ResourceValidity.Valid || row.Type is not (2229 or 2230))
+                Snapshot.FindRecord(member.Ordinal) is not { } row || row.Validity != ResourceValidity.Valid || row.Type is not (2229 or 2230))
                 throw new ArchiveException("SourceChanged", "A texture catalog member no longer matches its source.");
         }
         lock (projectionStoreGate)
@@ -1442,7 +1439,7 @@ public sealed partial class TextureDiscoverySession : ITextureDiscoveryCatalog
 
     private bool ValidProjectionCheckpoint(TextureProjectionOwnerCheckpoint checkpoint) =>
         checkpoint.Revision == Revision && checkpoint.Identity.IndexContentId == Snapshot.IndexContentId && checkpoint.Identity.MemberPath is null &&
-        resources.TryGetValue(checkpoint.Identity.Ordinal, out var row) && row.Type == 29 && row.Validity == ResourceValidity.Valid &&
+        Snapshot.FindRecord(checkpoint.Identity.Ordinal) is { } row && row.Type == 29 && row.Validity == ResourceValidity.Valid &&
         checkpoint.StoredSize == row.StoredSize && checkpoint.AlternativeSize == row.AlternativeSize &&
         checkpoint.MetadataExtent.RelativeSource == row.VolumeName && checkpoint.MetadataExtent.Offset == row.Offset &&
         checkpoint.MetadataExtent.Length > 0 && checkpoint.MetadataExtent.Length <= row.StoredSize &&
@@ -1450,7 +1447,7 @@ public sealed partial class TextureDiscoverySession : ITextureDiscoveryCatalog
 
     // Called under projectionStoreGate. Only compact proofs for the returned page are read; source repair runs in enrichment.
     private bool CanRebuildTextureOwner(ResourceIdentity identity) => identity.IndexContentId == Snapshot.IndexContentId &&
-        identity.MemberPath is null && resources.TryGetValue(identity.Ordinal, out var row) &&
+        identity.MemberPath is null && Snapshot.FindRecord(identity.Ordinal) is { } row &&
         row.Type == 29 && row.Validity == ResourceValidity.Valid;
 
     private bool RepairProjectedPage(FeatureStore store, IReadOnlyList<ResourceIdentity> identities, CancellationToken token,
@@ -1460,15 +1457,16 @@ public sealed partial class TextureDiscoverySession : ITextureDiscoveryCatalog
         var checkpoints = new Dictionary<ResourceIdentity, TextureProjectionOwnerCheckpoint>();
         bool Valid(TextureEvidence evidence)
         {
-            if (evidence.Source.MemberPath is null && resources.TryGetValue(evidence.Source.Ordinal, out var row) && row.Type == 29 &&
+            if (evidence.Source.MemberPath is null && Snapshot.FindRecord(evidence.Source.Ordinal) is { } row && row.Type == 29 &&
                 !checkpoints.ContainsKey(evidence.Source))
             {
                 var checkpoint = store.LoadTextureProjectionOwner(ProjectionProfile, evidence.Source, token);
                 if (checkpoint is not null && ValidProjectionCheckpoint(checkpoint)) checkpoints[evidence.Source] = checkpoint;
             }
-            return ValidProjectionEvidence(evidence, checkpoints);
+            return ValidProjectionEvidence(evidence, checkpoints.GetValueOrDefault(evidence.Source));
         }
-        var quarantine = store.QuarantineTextureProjectionEvidence(ProjectionProfile, projectionBaseline, identities,
+        var fallbacks = identities.Distinct().Where(baseline.Contains).ToDictionary(key => key, baseline.Create);
+        var quarantine = store.QuarantineTextureProjectionEvidence(ProjectionProfile, fallbacks, identities,
             Valid, token, damagedDetailEvidence, validationGeneration, CanRebuildTextureOwner);
         if (quarantine.InvalidRows.Count == 0) return false;
         var diagnosticKey = TextureDiagnosticKey();
@@ -1479,12 +1477,12 @@ public sealed partial class TextureDiscoverySession : ITextureDiscoveryCatalog
             using var holdDiagnostic = TextureDiagnostic("TextureBrowser.Browse.QuarantineApplyHold", diagnosticKey);
             foreach (var key in quarantine.InvalidRows)
             {
-                entries[key] = projectionBaseline[key];
+                entries[key] = fallbacks[key];
                 if (metadataBindings.Remove(key)) metadataInspected--;
                 supportingCatalogs.Remove(key);
             }
             foreach (var identity in quarantine.SupportingOwners.Where(identity => identity.IndexContentId == Snapshot.IndexContentId &&
-                resources.TryGetValue(identity.Ordinal, out var row) && row.Type == 29 && row.Validity == ResourceValidity.Valid))
+                Snapshot.FindRecord(identity.Ordinal) is { } row && row.Type == 29 && row.Validity == ResourceValidity.Valid))
             {
                 // Keep valid checkpoints and their other rows visible; only schedule source rereading in enrichment.
                 projectionRebuildOwners.Add(identity);
@@ -1498,18 +1496,17 @@ public sealed partial class TextureDiscoverySession : ITextureDiscoveryCatalog
         return true;
     }
 
-    private bool ValidProjectionEvidence(TextureEvidence evidence,
-        IReadOnlyDictionary<ResourceIdentity, TextureProjectionOwnerCheckpoint> checkpoints)
+    private bool ValidProjectionEvidence(TextureEvidence evidence, TextureProjectionOwnerCheckpoint? checkpoint)
     {
         if (evidence.Revision != Revision || evidence.Source.IndexContentId != Snapshot.IndexContentId || evidence.Source.MemberPath is not null ||
-            !resources.TryGetValue(evidence.Source.Ordinal, out var row) || row.Validity != ResourceValidity.Valid ||
+            Snapshot.FindRecord(evidence.Source.Ordinal) is not { } row || row.Validity != ResourceValidity.Valid ||
             evidence.PhysicalExtent is not { } extent || extent.RelativeSource != row.VolumeName || extent.Offset < row.Offset ||
             extent.Length < 1 || extent.Offset - row.Offset > row.StoredSize - extent.Length ||
             extent.PayloadSha256 is not { Length: 64 } digest || !digest.All(Uri.IsHexDigit) || evidence.SourceSha256 != digest) return false;
         if (row.Type == 3)
             return evidence.Reader == nameof(TextureCatalogMembershipReader) && evidence.ReaderVersion == "catalog-membership-v1" &&
                 evidence.DecodedExtent is null && extent.Length == 9 && extent.Offset - row.Offset >= 20 && (extent.Offset - row.Offset - 20) % 9 == 0;
-        if (row.Type != 29 || !checkpoints.TryGetValue(evidence.Source, out var checkpoint) || checkpoint.MetadataExtent != extent ||
+        if (row.Type != 29 || checkpoint is null || checkpoint.Identity != evidence.Source || checkpoint.MetadataExtent != extent ||
             evidence.DecodedExtent is not { } decoded || decoded.Container != evidence.Source || decoded.Offset < 0 || decoded.Length < 0 ||
             decoded.Offset > 2L * NativeContainerLease.MaximumLargeStoredBytes - decoded.Length) return false;
         return evidence.Reader switch
@@ -1615,7 +1612,8 @@ public sealed partial class TextureDiscoverySession : ITextureDiscoveryCatalog
                 using (TextureDiagnostic("TextureBrowser.Restore.Proof", diagnosticKey))
                     if (RepairProjectedPage(store, [key], token)) continue;
                 bool needsEvidence;
-                lock (gate) needsEvidence = entries.TryGetValue(key, out var current) && current.MetadataIdentities.Count == 0;
+                lock (gate) needsEvidence = baseline.Contains(key) &&
+                    (!entries.TryGetValue(key, out var current) || current.MetadataIdentities.Count == 0);
                 if (!needsEvidence) continue;
                 long generation = store.CaptureTextureProjectionGeneration(ProjectionProfile, token);
                 TextureDiscoveryEntry? previous;

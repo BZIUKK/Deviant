@@ -776,6 +776,8 @@ public sealed partial class FeatureStore
         { RefreshTextureHistory(profile, transaction); return false; }
         using var pending = TextureCommand("SELECT 1 FROM texture_projection_current_dirty WHERE revision=$revision AND profile=$profile LIMIT 1", profile, transaction);
         if (pending.ExecuteScalar() is null) return true;
+        // Keep the dirty keys as the outer loop. A reordered join can scan
+        // every historical payload to refresh just one alias or repaired row.
         using var refresh = TextureCommand("""
             DELETE FROM texture_projection_current AS c WHERE c.revision=$revision AND c.profile=$profile
                 AND c.identity IN(SELECT identity FROM texture_projection_current_dirty WHERE revision=$revision AND profile=$profile)
@@ -787,9 +789,10 @@ public sealed partial class FeatureStore
                 CASE WHEN p.name_kind IN(0,1) THEN 0 WHEN p.name_kind=2 THEN 1 WHEN p.name_kind=3 THEN 2 WHEN a.alias IS NOT NULL THEN 3 ELSE 4 END,
                 CASE WHEN a.alias IS NULL THEN p.sort_key ELSE deviant_natural(a.alias) END,
                 deviant_texture_fold(p.search||char(10)||COALESCE(a.alias,''))
-            FROM texture_projection_rows p JOIN texture_projection_current_dirty d ON d.revision=p.revision AND d.profile=p.profile AND d.identity=p.identity
+            FROM texture_projection_current_dirty d CROSS JOIN texture_projection_rows p
+                ON p.revision=d.revision AND p.profile=d.profile AND p.identity=d.identity
             LEFT JOIN texture_projection_aliases a ON a.revision=p.revision AND a.profile=p.profile AND a.identity=p.identity
-            WHERE p.revision=$revision AND p.profile=$profile AND p.generation=(SELECT MAX(v.generation) FROM texture_projection_rows v
+            WHERE d.revision=$revision AND d.profile=$profile AND p.generation=(SELECT MAX(v.generation) FROM texture_projection_rows v
                 WHERE v.revision=p.revision AND v.profile=p.profile AND v.identity=p.identity AND v.generation<=$generation)
             ON CONFLICT(revision,profile,identity) DO UPDATE SET generation=excluded.generation,ordinal=excluded.ordinal,
                 name_kind=excluded.name_kind,kind=excluded.kind,label=excluded.label,sort_key=excluded.sort_key,search=excluded.search,
@@ -866,7 +869,7 @@ public sealed partial class FeatureStore
                 p.width,p.height,p.format,p.context_key,p.context_label,p.has_owner,p.has_conflict,p.has_metadata,a.alias,
                 CASE WHEN p.name_kind IN(0,1) THEN 0 WHEN p.name_kind=2 THEN 1 WHEN p.name_kind=3 THEN 2 WHEN a.alias IS NOT NULL THEN 3 ELSE 4 END,
                 CASE WHEN a.alias IS NULL THEN p.sort_key ELSE deviant_natural(a.alias) END,deviant_texture_fold(p.search||char(10)||COALESCE(a.alias,'')),p.generation
-            FROM timeline t JOIN texture_projection_rows p ON p.revision=t.revision AND p.profile=t.profile
+            FROM timeline t CROSS JOIN texture_projection_rows p ON p.revision=t.revision AND p.profile=t.profile
                 AND p.identity=t.identity AND p.generation=t.data_generation
             LEFT JOIN texture_projection_alias_versions a ON a.revision=p.revision AND a.profile=p.profile AND a.identity=p.identity
                 AND a.generation=(SELECT MAX(v.generation) FROM texture_projection_alias_versions v WHERE v.revision=p.revision
@@ -1094,7 +1097,8 @@ public sealed partial class FeatureStore
         string index = "";
         if (trigram) index = " NOT INDEXED";
         else if (projection != "COUNT(*)") index = " INDEXED BY " + indexPrefix +
-            (!query.SortByName ? "ordinal" : !query.NamedFirst ? "name" :
+            (!current && query.Kind == TextureKindFilter.Lighting ? "kind_named" :
+                !query.SortByName ? "ordinal" : !query.NamedFirst ? "name" :
                 query.Kind != TextureKindFilter.All ? "kind_named" :
                 !query.IncludeLodBuffers ? "visible_named" : "named");
         string sql = "SELECT " + projection + " FROM " + table + " p" + index +

@@ -77,11 +77,22 @@ public partial class AudioWindow
         if (!ReferenceEquals(owner, session) || closingInProgress) return;
         var catalogs = textureCatalogs ?? throw new InvalidOperationException("Texture catalogs are unavailable.");
         var textureOwner = textureNative ?? throw new InvalidOperationException("Textures are unavailable.");
+        // Foreground page publication takes priority over scanning unrelated catalogs.
+        using var pause = ownerQuery ? null : catalogs.PauseBackgroundDiscovery();
         textureDependencyPause?.Dispose(); textureDependencyPause = null;
+        var firstPage = !ownerQuery && textureDiscovery is null && textureDiscoveryCreation is null
+            ? new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously) : null;
+        try { await AttachTextureBrowserAsync(owner, catalogs, textureOwner, token, ownerQuery, firstPage?.Task); }
+        finally { firstPage?.TrySetResult(); }
+    }
+
+    private async Task AttachTextureBrowserAsync(AudioExplorerSession owner, TextureCatalogSession catalogs,
+        NativeTextureSession textureOwner, CancellationToken token, bool ownerQuery, Task? firstPage)
+    {
         if (textureDiscovery is null)
         {
             var discoveryOptions = TextureDiscoveryOptions;
-            var creation = textureDiscoveryCreation ??= Task.Run(() => new TextureDiscoverySession(catalogs, textureOwner, aliases, cache, discoveryOptions));
+            var creation = textureDiscoveryCreation ??= Task.Run(() => new TextureDiscoverySession(catalogs, textureOwner, aliases, cache, discoveryOptions, firstPage));
             TextureDiscoverySession created;
             try { created = await creation; }
             catch

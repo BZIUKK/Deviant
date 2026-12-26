@@ -27,7 +27,8 @@ public sealed partial class FeatureStore
                 PRIMARY KEY(revision,profile,facet,key_value,qualifier)) WITHOUT ROWID;
             """;
         command.ExecuteNonQuery();
-        foreach (var column in new[] { (Name: "cursor_ordinal", Type: "INTEGER NOT NULL DEFAULT -1"),
+        foreach (var column in new[] { (Name: "metadata_count", Type: "INTEGER"),
+            (Name: "cursor_ordinal", Type: "INTEGER NOT NULL DEFAULT -1"),
             (Name: "cursor_identity", Type: "TEXT NOT NULL DEFAULT ''"), (Name: "seed_complete", Type: "INTEGER NOT NULL DEFAULT 0") })
         {
             command.CommandText = "SELECT COUNT(*) FROM pragma_table_info('texture_browse_summary_state') WHERE name=$name";
@@ -39,6 +40,21 @@ public sealed partial class FeatureStore
             }
             command.Parameters.Clear();
         }
+        // Facet 5 has one row per distinct metadata record. Changes in the
+        // reference count alone must not change the number of records.
+        command.CommandText = """
+            CREATE TRIGGER IF NOT EXISTS texture_metadata_added AFTER INSERT ON texture_browse_summary_values
+            WHEN new.facet=5 BEGIN
+                UPDATE texture_browse_summary_state SET metadata_count=metadata_count+1
+                WHERE revision=new.revision AND profile=new.profile;
+            END;
+            CREATE TRIGGER IF NOT EXISTS texture_metadata_removed AFTER DELETE ON texture_browse_summary_values
+            WHEN old.facet=5 BEGIN
+                UPDATE texture_browse_summary_state SET metadata_count=metadata_count-1
+                WHERE revision=old.revision AND profile=old.profile;
+            END;
+            """;
+        command.ExecuteNonQuery();
         foreach (string table in new[] { "texture_projection_rows", "texture_projection_links", "texture_projection_aliases" })
         foreach (string action in new[] { "INSERT", "UPDATE", "DELETE" })
         {
@@ -74,6 +90,15 @@ public sealed partial class FeatureStore
                     throw new ArchiveException("TextureSummaryVersionUnsupported", "The texture summary uses a newer cache version.");
             using (var state = TextureCommand("INSERT OR IGNORE INTO texture_browse_summary_state(revision,profile,version) VALUES($revision,$profile,1)", profile, transaction))
                 state.ExecuteNonQuery();
+            // Seed legacy summaries once in the background. Readers can use the
+            // previous exact count query until this transaction commits.
+            using (var seedCount = TextureCommand("""
+                UPDATE texture_browse_summary_state SET metadata_count=(
+                    SELECT COUNT(*) FROM texture_browse_summary_values
+                    WHERE revision=$revision AND profile=$profile AND facet=5)
+                WHERE revision=$revision AND profile=$profile AND metadata_count IS NULL
+                """, profile, transaction))
+                seedCount.ExecuteNonQuery();
             long cursorOrdinal; string cursorIdentity; bool seededAll;
             using (var state = TextureCommand("SELECT cursor_ordinal,cursor_identity,seed_complete FROM texture_browse_summary_state WHERE revision=$revision AND profile=$profile", profile, transaction))
             using (var row = state.ExecuteReader())
@@ -194,21 +219,25 @@ public sealed partial class FeatureStore
     {
         using (var schema = read.CreateCommand())
         {
-            schema.Transaction = transaction; schema.CommandText = "SELECT 1 FROM pragma_table_info('texture_browse_summary_state') WHERE name='seed_complete'";
+            schema.Transaction = transaction; schema.CommandText = "SELECT 1 FROM pragma_table_info('texture_browse_summary_state') WHERE name='metadata_count'";
             if (schema.ExecuteScalar() is null) return null;
         }
+        long metadata;
         using (var ready = ReadTextureCommand(read, transaction, """
-            SELECT 1 FROM texture_browse_summary_state s JOIN texture_projection_heads h ON h.revision=s.revision AND h.profile=s.profile
+            SELECT COALESCE(s.metadata_count,(SELECT COUNT(*) FROM texture_browse_summary_values
+                WHERE revision=$revision AND profile=$profile AND facet=5))
+            FROM texture_browse_summary_state s JOIN texture_projection_heads h ON h.revision=s.revision AND h.profile=s.profile
             WHERE s.revision=$revision AND s.profile=$profile AND s.version=1 AND s.seed_complete=1 AND h.generation=$generation
                 AND NOT EXISTS(SELECT 1 FROM texture_browse_summary_dirty d WHERE d.revision=s.revision AND d.profile=s.profile)
             """, revision, pin.Profile))
         {
             ready.Parameters.AddWithValue("$generation", pin.Generation);
-            if (ready.ExecuteScalar() is null) return null;
+            if (ready.ExecuteScalar() is not long count) return null;
+            metadata = count;
         }
         var counts = new Dictionary<string, long>(StringComparer.Ordinal);
         var dimensions = new List<TextureDimensionOption>(); var formats = new List<string>();
-        var roles = new List<string>(); var contexts = new List<TextureContextOption>(); long metadata;
+        var roles = new List<string>(); var contexts = new List<TextureContextOption>();
         using (var values = ReadTextureCommand(read, transaction, "SELECT facet,key_value,qualifier,reference_count FROM texture_browse_summary_values " +
             "WHERE revision=$revision AND profile=$profile AND facet<5 ORDER BY facet,key_value,qualifier", revision, pin.Profile))
         using (var rows = values.ExecuteReader())
@@ -226,8 +255,6 @@ public sealed partial class FeatureStore
                 }
             }
         }
-        using (var count = ReadTextureCommand(read, transaction, "SELECT COUNT(*) FROM texture_browse_summary_values " +
-            "WHERE revision=$revision AND profile=$profile AND facet=5", revision, pin.Profile)) metadata = Convert.ToInt64(count.ExecuteScalar());
         token.ThrowIfCancellationRequested();
         AssetLoadDiagnostics.Counters("TextureBrowser.Store.PreparedSummaryRead", pin.Profile,
             new Dictionary<string, long> { ["Generation"] = pin.Generation });

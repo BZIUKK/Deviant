@@ -411,7 +411,8 @@ public partial class TextureExplorerView : UserControl, IAsyncDisposable
                         Rows.ItemsSource = page.Entries.Select(item => new TextureExplorerCard(item)).ToArray();
                         offset = page.Offset; total = page.Total;
                         Previous.IsEnabled = offset > 0; Next.IsEnabled = offset + page.Entries.Count < total;
-                        Page.Text = $"{offset + 1:N0}–{offset + page.Entries.Count:N0} of {total:N0}"; Status.Text = $"{total:N0} images";
+                        Page.Text = $"{offset + 1:N0}–{offset + page.Entries.Count:N0} of {total:N0}";
+                        Status.Text = ResultCountText(null);
                     }
                     finally { updating = false; }
                 }
@@ -867,7 +868,7 @@ public partial class TextureExplorerView : UserControl, IAsyncDisposable
     public void Resume()
     {
         if (native is null || disposed) return;
-        if (!suspended && CurrentPreviewState == TexturePreviewState.Ready) return;
+        if (!suspended && !cancelled) return;
         suspended = false; cancelled = false; retryCount = 0;
         queryTask = Track(RefreshOptionsAndPageAsync(true)); QueueSelection();
     }

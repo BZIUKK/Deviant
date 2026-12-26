@@ -32,9 +32,11 @@ public sealed partial class TextureDiscoverySession
         FeatureStore.TextureBrowseReadLease? lease = null;
         try
         {
-            await source.Session.ValidateIndexAsync(own.Token).ConfigureAwait(false);
+            using (AssetLoadDiagnostics.Measure("TextureBrowser.Open.Validate"))
+                await source.Session.ValidateIndexAsync(own.Token).ConfigureAwait(false);
             if (!projectionReady && cache is { LimitBytes: > 0 })
-                await initialProjection.Task.WaitAsync(own.Token).ConfigureAwait(false);
+                using (AssetLoadDiagnostics.Measure("TextureBrowser.Open.Wait"))
+                    await initialProjection.Task.WaitAsync(own.Token).ConfigureAwait(false);
             EnsureBrowseSourceCurrent(source.Session, own.Token);
             var store = projectionReady ? Volatile.Read(ref features) : null;
             if (query.CatalogKey is { } requested)
@@ -52,10 +54,12 @@ public sealed partial class TextureDiscoverySession
             AssetLoadDiagnostics.Counters("TextureBrowser.Browse.BackendSnapshot", Snapshot.IndexContentId,
                 new Dictionary<string, long> { ["ProjectionReady"] = projectionReady ? 1 : 0 });
             if (store is not null)
-                lease = store.AcquireTextureBrowseReadLease(ProjectionProfile, Revision, token: own.Token,
-                    evidenceValidator: ValidBrowseEvidence, rebindUnpublished: true);
-            TextureBrowseResponse? memory = null;
-            if (lease is null)
+                using (AssetLoadDiagnostics.Measure("TextureBrowser.Open.Lease"))
+                    lease = store.AcquireTextureBrowseReadLease(ProjectionProfile, Revision, token: own.Token,
+                        evidenceValidator: ValidBrowseEvidence, rebindUnpublished: true);
+            TextureBrowseResponse? memory = lease is null && catalogs.Groups.Count == 0
+                ? InitialTexturePage(query, own.Token) : null;
+            if (lease is null && memory is null)
             {
                 // Snapshot immutable rows under the gate. Filtering, sorting
                 // and coverage scans must not hold the UI's progress lock.
@@ -103,16 +107,15 @@ public sealed partial class TextureDiscoverySession
         var parts = key.Split(':');
         if (parts.Length != 3 || parts[0] != Revision.IndexContentId || parts[2].Length != 0 ||
             !long.TryParse(parts[1], System.Globalization.NumberStyles.None, System.Globalization.CultureInfo.InvariantCulture, out var ordinal) ||
-            !resources.TryGetValue(ordinal, out var row) || row.Type != 3 || row.Validity != ResourceValidity.Valid)
+            Snapshot.FindRecord(ordinal) is not { } row || row.Type != 3 || row.Validity != ResourceValidity.Valid)
             throw new ArchiveException("UnknownTextureCatalog", "The selected texture catalog is unavailable.");
         return new(Revision.IndexContentId, ordinal);
     }
 
     private bool ValidBrowseEvidence(TextureEvidence evidence, TextureProjectionOwnerCheckpoint? checkpoint)
     {
-        var checkpoints = new Dictionary<ResourceIdentity, TextureProjectionOwnerCheckpoint>();
-        if (checkpoint is not null && ValidProjectionCheckpoint(checkpoint)) checkpoints[checkpoint.Identity] = checkpoint;
-        return ValidProjectionEvidence(evidence, checkpoints);
+        return ValidProjectionEvidence(evidence,
+            checkpoint is not null && ValidProjectionCheckpoint(checkpoint) ? checkpoint : null);
     }
 
     private void EnsureBrowseSourceCurrent(ArchiveSourceSession source, CancellationToken token)
@@ -190,8 +193,12 @@ public sealed partial class TextureDiscoverySession
                 if (identity is not null && lease is null)
                 {
                     int index = -1;
-                    for (int i = 0; i < memory!.Page.Entries.Count; i++)
+                    if (memory!.Page.Entries is InitialTextureRows initial) index = initial.Locate(identity);
+                    else for (int i = 0; i < memory.Page.Entries.Count; i++)
+                    {
+                        own.Token.ThrowIfCancellationRequested();
                         if (memory.Page.Entries[i].Identity == identity) { index = i; break; }
+                    }
                     if (index < 0) return null;
                     query = query with { Offset = index / query.Limit * query.Limit };
                 }
@@ -199,8 +206,15 @@ public sealed partial class TextureDiscoverySession
                 if (lease is null)
                 {
                     var captured = memory!;
-                    result = captured with { Page = new(captured.Page.Entries.Skip(checked((int)Math.Min(query.Offset, int.MaxValue)))
-                        .Take(query.Limit).ToArray(), captured.Page.Total, query.Offset) };
+                    var rows = captured.Page.Entries;
+                    int first = (int)Math.Min(query.Offset, rows.Count);
+                    var page = new TextureDiscoveryEntry[Math.Min(query.Limit, rows.Count - first)];
+                    for (int i = 0; i < page.Length; i++)
+                    {
+                        own.Token.ThrowIfCancellationRequested();
+                        page[i] = rows[first + i];
+                    }
+                    result = captured with { Page = new(page, captured.Page.Total, query.Offset) };
                 }
                 else
                 {

@@ -1,6 +1,7 @@
 using Deviant.Assets;
 using Deviant.Core;
 using Microsoft.Data.Sqlite;
+using System.Security.Cryptography;
 using System.Text.Json;
 
 namespace Deviant.Catalog;
@@ -130,52 +131,107 @@ public sealed partial class FeatureStore
         AssetLoadDiagnostics.Counters("TextureBrowser.Store.BrowseSnapshot", pin.Profile,
             new Dictionary<string, long> { ["Generation"] = pin.Generation });
         cancellation.ThrowIfCancellationRequested();
+        TextureBrowseSummary summary;
+        using (AssetLoadDiagnostics.Measure("TextureBrowser.Store.Summary", pin.Profile))
+            summary = ReadTextureBrowseSummary(pin, read, transaction, cancellation);
         long total;
-        using (var count = TextureFilter(pin.Profile, pin.Generation, query, "COUNT(*)", false, transaction, read))
-            total = Convert.ToInt64(count.ExecuteScalar());
-        var entries = new List<TextureDiscoveryEntry>();
-        using (var page = TextureFilter(pin.Profile, pin.Generation, query, TexturePageColumns(false), false, transaction, read))
+        using (AssetLoadDiagnostics.Measure("TextureBrowser.Store.MatchedCount", pin.Profile))
         {
-            page.CommandText += " ORDER BY " + TextureOrder(query) + " LIMIT $limit OFFSET $offset";
+            if (string.IsNullOrWhiteSpace(query.Search) && query is { Width: null, Height: null, Format: null,
+                VerifiedRole: null, HasVerifiedOwner: null, ContextKey: null, CatalogKey: null })
+            {
+                var coverage = summary.Coverage;
+                total = query.Kind switch
+                {
+                    TextureKindFilter.Images => coverage.Images,
+                    TextureKindFilter.All => coverage.Resources - (query.IncludeLodBuffers ? 0 : coverage.LodBuffers),
+                    _ => coverage.Lighting
+                };
+            }
+            else
+            {
+                using var count = TextureFilter(pin.Profile, pin.Generation, query, "COUNT(*)", false, transaction, read);
+                total = Convert.ToInt64(count.ExecuteScalar());
+            }
+        }
+        var entries = new List<TextureDiscoveryEntry>();
+        var checkpoints = new Dictionary<ResourceIdentity, TextureProjectionOwnerCheckpoint?>();
+        var invalid = new List<ResourceIdentity>();
+        bool Valid(TextureEvidence evidence)
+        {
+            if (!checkpoints.TryGetValue(evidence.Source, out var checkpoint))
+            {
+                using var owner = ReadTextureCommand(read, transaction,
+                    "SELECT payload FROM texture_projection_owners WHERE revision=$revision AND profile=$profile AND identity=$identity", revision, pin.Profile);
+                owner.Parameters.AddWithValue("$identity", evidence.Source.Key);
+                if (owner.ExecuteScalar() is string json && json.Length <= 16 * 1024)
+                {
+                    try { checkpoint = JsonSerializer.Deserialize<TextureProjectionOwnerCheckpoint>(json); }
+                    catch (JsonException) { checkpoint = null; }
+                }
+                checkpoints[evidence.Source] = checkpoint;
+            }
+            return evidenceValidator!(evidence, checkpoint);
+        }
+
+        // Limit the indexed identity scan before reading row payloads and proofs.
+        // Alias-only versions keep the original data generation.
+        // Use only the covering index to find a page of sparse lighting records.
+        // Joining the full history row before LIMIT reads unrelated metadata.
+        using (AssetLoadDiagnostics.Measure("TextureBrowser.Store.PageRead", pin.Profile))
+        using (var page = TextureFilter(pin.Profile, pin.Generation, query, "p.row_id", false, transaction, read))
+        {
+            string order = TextureOrder(query);
+            page.CommandText = "WITH page AS MATERIALIZED (" + page.CommandText + " ORDER BY " + order +
+                " LIMIT $limit OFFSET $offset) SELECT p.ordinal,p.identity,p.alias,r.thin,r.label,r.name_kind,r.search," +
+                "(SELECT json_group_array(m.catalog) FROM texture_projection_catalog_members m WHERE " + TextureDirectMembership + ")," +
+                "e.sha256,n.evidence_sha256,n.sha256,CASE WHEN length(n.payload)<=$maximum THEN n.payload END," +
+                "(e.identity IS NOT NULL OR r.has_metadata=1 OR r.has_owner=1 OR r.name_kind!=4) " +
+                "FROM page CROSS JOIN texture_projection_history_index p ON p.row_id=page.row_id " +
+                "LEFT JOIN texture_projection_rows r ON r.revision=p.revision AND r.profile=p.profile AND r.identity=p.identity AND r.generation=" + HistoricalTextureDataGeneration + " " +
+                "LEFT JOIN texture_projection_name_proofs n ON n.revision=r.revision AND n.profile=r.profile AND n.identity=r.identity AND n.generation=r.generation " +
+                "LEFT JOIN texture_projection_evidence e ON e.revision=r.revision AND e.profile=r.profile AND e.identity=r.identity AND e.generation=r.generation " +
+                "ORDER BY " + order;
+            page.Parameters.AddWithValue("$maximum", MaximumTextureNameProofBytes);
             page.Parameters.AddWithValue("$limit", query.Limit); page.Parameters.AddWithValue("$offset", query.Offset);
             using var rows = page.ExecuteReader();
             while (rows.Read())
             {
                 cancellation.ThrowIfCancellationRequested();
-                var entry = JsonSerializer.Deserialize<TextureDiscoveryEntry>(rows.GetString(0))!;
+                var identity = new ResourceIdentity(pin.Revision.IndexContentId, rows.GetInt64(0));
+                string key = rows.GetString(1);
+                if (rows.IsDBNull(3)) { invalid.Add(identity); continue; }
+                string json = rows.GetString(3);
+                TextureDiscoveryEntry? entry;
+                try { entry = JsonSerializer.Deserialize<TextureDiscoveryEntry>(json); }
+                catch (JsonException) { entry = null; }
+                if (entry is null || entry.Identity != identity || key != identity.Key ||
+                    entry.Label != rows.GetString(4) || (int)entry.NameKind != rows.GetInt32(5) || entry.SearchText != rows.GetString(6) ||
+                    rows.GetBoolean(12) && !CheckProof())
+                {
+                    invalid.Add(identity);
+                    continue;
+                }
                 entries.Add(entry with
                 {
-                    Alias = rows.IsDBNull(1) ? null : rows.GetString(1),
-                    CatalogKeys = entry.CatalogKeys.Concat(JsonSerializer.Deserialize<string[]>(rows.GetString(2)) ?? [])
+                    Alias = rows.IsDBNull(2) ? null : rows.GetString(2),
+                    CatalogKeys = entry.CatalogKeys.Concat(JsonSerializer.Deserialize<string[]>(rows.GetString(7)) ?? [])
                         .Distinct(StringComparer.Ordinal).Order(StringComparer.Ordinal).ToArray()
                 });
-            }
-        }
-        if (entries.Count > 0)
-        {
-            var checkpoints = new Dictionary<ResourceIdentity, TextureProjectionOwnerCheckpoint?>();
-            bool Valid(TextureEvidence evidence)
-            {
-                if (!checkpoints.TryGetValue(evidence.Source, out var checkpoint))
+                bool CheckProof()
                 {
-                    using var owner = ReadTextureCommand(read, transaction,
-                        "SELECT payload FROM texture_projection_owners WHERE revision=$revision AND profile=$profile AND identity=$identity", revision, pin.Profile);
-                    owner.Parameters.AddWithValue("$identity", evidence.Source.Key);
-                    if (owner.ExecuteScalar() is string json && json.Length <= 16 * 1024)
-                    {
-                        try { checkpoint = JsonSerializer.Deserialize<TextureProjectionOwnerCheckpoint>(json); }
-                        catch (JsonException) { checkpoint = null; }
-                    }
-                    checkpoints[evidence.Source] = checkpoint;
+                    if (rows.IsDBNull(8) || rows.IsDBNull(9) || rows.IsDBNull(10) || rows.IsDBNull(11) ||
+                        rows.GetString(8) != rows.GetString(9) || json.Length > MaximumTextureEvidenceBytes) return false;
+                    var bytes = (byte[])rows.GetValue(11);
+                    if (!StringComparer.OrdinalIgnoreCase.Equals(Convert.ToHexString(SHA256.HashData(bytes)), rows.GetString(10))) return false;
+                    if (bytes.AsSpan().StartsWith(TextureNameProofHeader))
+                        return ValidCompactTextureNameProof(bytes, entry!, evidenceValidator is null ? null : Valid, json);
+                    return ValidTextureNameProof(bytes, json, key, rows.GetString(4), rows.GetInt32(5), rows.GetString(6),
+                        evidenceValidator is null ? null : Valid);
                 }
-                return evidenceValidator!(evidence, checkpoint);
             }
-            var invalid = InvalidTextureProjectionRows(pin.Profile, pin.Generation, entries.Select(entry => entry.Identity).ToArray(),
-                evidenceValidator is null ? null : Valid, false, cancellation, read, transaction);
-            if (invalid.Count > 0) throw new TextureBrowseEvidenceException(entries.Where(entry => invalid.Contains(entry.Identity.Key))
-                .Select(entry => entry.Identity).ToArray(), pin.Generation);
         }
-        var summary = ReadTextureBrowseSummary(pin, read, transaction, cancellation);
+        if (invalid.Count > 0) throw new TextureBrowseEvidenceException(invalid, pin.Generation);
         return new(pin, new(entries, total, query.Offset), summary.Options, summary.Coverage);
     }
 

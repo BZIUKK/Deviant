@@ -181,6 +181,15 @@ public partial class TextureExplorerView
         Page.Text = "0"; Status.Text = message; Empty.Visibility = Visibility.Visible;
     }
 
+    private string ResultCountText(TextureBrowseResponse? response)
+    {
+        var kind = queryState.Query.Kind;
+        if (kind == TextureKindFilter.All) return $"{total:N0} texture records";
+        if (response?.Coverage is { TexturesWithMetadata: 0, Resources: > 0 })
+            return kind == TextureKindFilter.Images ? $"{total:N0} image candidates" : "Lighting classification pending";
+        return kind == TextureKindFilter.Lighting ? $"{total:N0} lighting textures" : $"{total:N0} images";
+    }
+
     private void PublishBrowseResult(TextureDiscoveryPage result, TextureBrowseResponse? response, long version,
         bool preserveSelection, string diagnosticKey)
     {
@@ -211,7 +220,7 @@ public partial class TextureExplorerView
         { nativeThumbnails.Remove(identity); thumbnailBindings.Remove(identity); thumbnailVersions.Remove(identity); }
         Previous.IsEnabled = offset > 0; Next.IsEnabled = offset + cards.Length < total;
         Page.Text = total == 0 ? "0" : $"{offset + 1:N0}–{offset + cards.Length:N0} of {total:N0}";
-        Status.Text = $"{total:N0} images";
+        Status.Text = ResultCountText(response);
         publishedQueryVersion = version;
         PublishedBrowseResponse = response;
         AssetLoadDiagnostics.Counters("TextureBrowser.Ui.Published", diagnosticKey, new Dictionary<string, long>

@@ -29,7 +29,7 @@ public sealed partial class FeatureStore
     }
 
     private static bool ValidCompactTextureNameProof(byte[] payload, TextureDiscoveryEntry thin,
-        Func<TextureEvidence, bool>? validEvidence)
+        Func<TextureEvidence, bool>? validEvidence, string? storedJson = null)
     {
         try
         {
@@ -46,8 +46,10 @@ public sealed partial class FeatureStore
             }
             var proof = JsonSerializer.Deserialize<CompactTextureNameProof>(output.GetBuffer().AsSpan(0, checked((int)output.Length)));
             if (proof is null || proof.Sources is null) return false;
-            var thinBytes = JsonSerializer.SerializeToUtf8Bytes(thin with { Alias = null });
-            return proof.ThinSha256 == Convert.ToHexString(SHA256.HashData(thinBytes)) &&
+            bool exact = storedJson is not null && thin.Alias is null &&
+                proof.ThinSha256 == Convert.ToHexString(SHA256.HashData(System.Text.Encoding.UTF8.GetBytes(storedJson)));
+            return (exact || proof.ThinSha256 == Convert.ToHexString(SHA256.HashData(
+                JsonSerializer.SerializeToUtf8Bytes(thin with { Alias = null })))) &&
                 (validEvidence is null || proof.Sources.All(validEvidence));
         }
         catch (Exception error) when (error is InvalidDataException or IOException or JsonException or ArgumentException or OverflowException)
