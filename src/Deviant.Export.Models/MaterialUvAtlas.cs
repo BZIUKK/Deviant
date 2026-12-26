@@ -50,6 +50,24 @@ public static class MaterialUvAtlas
             seams[index * 2] = index & 0xffff; seams[index * 2 + 1] = index >> 16;
         }
         var indices = separateFaces ? Enumerable.Range(0, primitive.Indices.Count).Select(i => (uint)i).ToArray() : primitive.Indices.ToArray();
+        // xatlas ignores zero-length edges and emits no chart for those corners.
+        // Compact only its working indices. Keep every source triangle in the FBX.
+        int count = 0;
+        for (int i = 0; i < indices.Length; i += 3)
+        {
+            if ((i & 1023) == 0) token.ThrowIfCancellationRequested();
+            if (Collapsed(i)) continue;
+            for (int j = 0; j < 3; j++) indices[count++] = indices[i + j];
+        }
+        if (count == 0) throw new InvalidDataException("The mesh has no faces with three distinct positions.");
+
+        bool Collapsed(int i)
+        {
+            var a = primitive.Positions[(int)primitive.Indices[i]];
+            var b = primitive.Positions[(int)primitive.Indices[i + 1]];
+            var c = primitive.Positions[(int)primitive.Indices[i + 2]];
+            return a == b || a == c || b == c;
+        }
         var positionsPin = GCHandle.Alloc(positions, GCHandleType.Pinned);
         var indicesPin = GCHandle.Alloc(indices, GCHandleType.Pinned);
         var seamsPin = GCHandle.Alloc(seams, GCHandleType.Pinned);
@@ -59,7 +77,7 @@ public static class MaterialUvAtlas
         {
             var input = new NativeInput { Positions = positionsPin.AddrOfPinnedObject(), VertexCount = (ulong)inputVertices,
                 Normals = IntPtr.Zero, NormalCount = 0, SourceUvs = seamsPin.AddrOfPinnedObject(), SourceUvCount = (ulong)inputVertices,
-                Indices = indicesPin.AddrOfPinnedObject(), CornerCount = (ulong)indices.Length };
+                Indices = indicesPin.AddrOfPinnedObject(), CornerCount = (ulong)count };
             var options = new NativeOptions { Resolution = (uint)resolution, Padding = 4, MemoryLimit = (ulong)nativeMemoryLimit };
             var error = new byte[1024];
             int status = GenerateNative(in input, in options, progress, IntPtr.Zero, out result, error, (ulong)error.Length);
@@ -71,19 +89,26 @@ public static class MaterialUvAtlas
             }
             if (result == IntPtr.Zero) throw new InvalidDataException("The atlas returned no result.");
             var output = Marshal.PtrToStructure<NativeResult>(result);
-            if (output.CornerCount != (ulong)indices.Length || output.Width is < 1 or > 16384 ||
+            if (output.CornerCount != (ulong)count || output.Width is < 1 or > 16384 ||
                 output.Height is < 1 or > 16384 || output.Coordinates == IntPtr.Zero)
                 throw new InvalidDataException("The atlas result does not match the selected mesh.");
-            var flat = new float[checked(indices.Length * 2)]; Marshal.Copy(output.Coordinates, flat, 0, flat.Length);
+            var flat = new float[checked(count * 2)]; Marshal.Copy(output.Coordinates, flat, 0, flat.Length);
             var corners = new Vector2[indices.Length];
-            for (int corner = 0; corner < corners.Length; corner++)
+            int next = 0;
+            for (int corner = 0; corner < corners.Length; corner += 3)
             {
                 if ((corner & 1023) == 0) token.ThrowIfCancellationRequested();
-                var uv = new Vector2(flat[corner * 2], flat[corner * 2 + 1]);
-                if (!float.IsFinite(uv.X) || !float.IsFinite(uv.Y) || uv.X < 0 || uv.X > 1 || uv.Y < 0 || uv.Y > 1)
-                    throw new InvalidDataException("The atlas returned invalid normalized coordinates.");
-                corners[corner] = uv;
+                // Three identical UVs have zero raster area and cannot overwrite a valid chart.
+                if (count != indices.Length && Collapsed(corner)) continue;
+                for (int j = 0; j < 3; j++)
+                {
+                    var uv = new Vector2(flat[next++], flat[next++]);
+                    if (!float.IsFinite(uv.X) || !float.IsFinite(uv.Y) || uv.X < 0 || uv.X > 1 || uv.Y < 0 || uv.Y > 1)
+                        throw new InvalidDataException("The atlas returned invalid normalized coordinates.");
+                    corners[corner + j] = uv;
+                }
             }
+            if (next != flat.Length) throw new InvalidDataException("The atlas did not cover every noncollapsed corner.");
             return new(checked((int)output.Width), checked((int)output.Height), Array.AsReadOnly(corners));
         }
         catch (DllNotFoundException error) { throw new InvalidDataException("The UV atlas library is unavailable.", error); }

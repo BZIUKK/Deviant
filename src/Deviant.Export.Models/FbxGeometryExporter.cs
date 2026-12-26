@@ -139,17 +139,18 @@ public sealed partial class FbxGeometryExporter
         using var reservation = input.ReserveMemory(checked(EstimatePlanningBytes(asset, allMaterialInputs, options.MediaPackaging) + skinBytes + animationBytes),
             options.MediaPackaging == FbxMediaPackaging.Embedded ? "FBX binary document and writer buffer" : "FBX export plan and writer buffer");
         cancellationToken.ThrowIfCancellationRequested();
-        ValidateMaterialInputs(materialInputs, options, cancellationToken, asset.Primitives);
+        var primitivesByKey = asset.Primitives.ToDictionary(primitive => primitive.Key, StringComparer.Ordinal);
+        ValidateMaterialInputs(materialInputs, options, cancellationToken, primitivesByKey);
         var scopedMaterials = input.MaterialsBySubmesh;
-        var submeshKeys = asset.Primitives.SelectMany(primitive => primitive.Submeshes).Select(submesh => submesh.Key).ToHashSet(StringComparer.Ordinal);
-        if (scopedMaterials.Keys.Any(key => !submeshKeys.Contains(key)))
+        var submeshesByKey = asset.Primitives.SelectMany(primitive => primitive.Submeshes)
+            .Where(submesh => scopedMaterials.ContainsKey(submesh.Key)).ToDictionary(submesh => submesh.Key, StringComparer.Ordinal);
+        if (scopedMaterials.Keys.Any(key => !submeshesByKey.ContainsKey(key)))
             throw new ArgumentException("A scoped material belongs to an unavailable submesh.", nameof(input));
-        ValidateMaterialInputBounds(scopedMaterials.Values.ToArray(), options, asset.Primitives);
         foreach (var scoped in scopedMaterials.Values)
-            ValidateMaterialInputs([scoped], options, cancellationToken, asset.Primitives);
+            ValidateMaterialInputs([scoped], options, cancellationToken, primitivesByKey);
         foreach (var pair in scopedMaterials)
         {
-            var submesh = asset.Primitives.SelectMany(p => p.Submeshes).Single(s => s.Key == pair.Key);
+            var submesh = submeshesByKey[pair.Key];
             if (!pair.Value.SubmeshReferences.Any(join => submesh.Materials.Contains(join.Reference) &&
                 join.Resolution.Status == ReferenceStatus.Unique && join.Resolution.Candidates.SequenceEqual([pair.Value.Material.Identity])))
                 throw new ArgumentException("The scoped material has no unique source reference from its submesh.", nameof(input));
@@ -442,7 +443,7 @@ public sealed partial class FbxGeometryExporter
 
     private static void ValidateMaterialInputs(
         IReadOnlyList<FbxMaterialExportInput> inputs, FbxGeometryExportOptions options, CancellationToken token,
-        IReadOnlyList<MeshPrimitive> primitives)
+        IReadOnlyDictionary<string, MeshPrimitive> primitives)
     {
         using var timing = AssetLoadDiagnostics.Measure("FbxMaterialValidation");
         if (inputs.Count > options.MaximumMaterials)
@@ -625,10 +626,9 @@ public sealed partial class FbxGeometryExporter
     }
 
     private static void ValidateMaterialMaps(FbxMaterialExportInput input,
-        IReadOnlyList<MeshPrimitive> primitives, FbxGeometryExportOptions options)
+        IReadOnlyDictionary<string, MeshPrimitive> primitives, FbxGeometryExportOptions options)
     {
         var material = input.Material;
-        var primitiveKeys = primitives.Select(primitive => primitive.Key).ToHashSet(StringComparer.Ordinal);
         var sourceTextures = input.Textures.ToDictionary(texture => texture.SlotOrdinal);
         var sampledSources = input.GraphSources.ToDictionary(source => source.SlotOrdinal);
         var rolesByPrimitive = new HashSet<(string PrimitiveKey, MaterialTextureRole Role)>();
@@ -683,13 +683,13 @@ public sealed partial class FbxGeometryExporter
                 throw Error("MaterialMapTypeUnsupported", "The supplied material map type is not supported by this exporter.",
                     [new("MaterialMapTypeUnsupported", material.Identity.Key, map.GetType().Name)]);
             if (map.PrimitiveKeys.Count is < 1 || map.PrimitiveKeys.Count > options.MaximumSubmeshes ||
-                map.PrimitiveKeys.Any(key => string.IsNullOrWhiteSpace(key) || key.Length > 4096 || !primitiveKeys.Contains(key)) ||
+                map.PrimitiveKeys.Any(key => string.IsNullOrWhiteSpace(key) || key.Length > 4096 || !primitives.ContainsKey(key)) ||
                 map.PrimitiveKeys.Distinct(StringComparer.Ordinal).Count() != map.PrimitiveKeys.Count)
                 throw Error("BakedMaterialMapPrimitiveScopeInvalid", "A baked map must name unique existing primitives within the configured bound.",
                     [new("BakedMaterialMapPrimitiveScopeInvalid", material.Identity.Key, $"{map.Role} map has an invalid primitive scope.")]);
             if (map.PolygonCornerCoordinates is { } cornerUvs)
             {
-                var primitive = map.PrimitiveKeys.Count == 1 ? primitives.Single(item => item.Key == map.PrimitiveKeys[0]) : null;
+                var primitive = map.PrimitiveKeys.Count == 1 ? primitives[map.PrimitiveKeys[0]] : null;
                 if (primitive is null || map.TextureCoordinateSet != (primitive.TextureCoordinates?.Count ?? 0) ||
                     cornerUvs.Count != primitive.Indices.Count || cornerUvs.Any(uv => !Finite(uv) || uv.X < 0 || uv.Y < 0 || uv.X > 1 || uv.Y > 1))
                     throw Error("BakedCornerUvInvalid", "An atlas requires one normalized UV per polygon corner and one appended UV set.",
@@ -1072,7 +1072,7 @@ public sealed partial class FbxGeometryExporter
                             $"Requested {totalEncodedBytes}; limit is {options.MaximumMediaBytes}.")]);
                 if (!videos.TryGetValue(result.Sha256, out var video))
                 {
-                    video = new(nextId++, "FbxVideo_" + result.Sha256[..20], relativePath, stagedPath, result);
+                    video = new(nextId++, "FbxVideo_" + result.Sha256[..20], relativePath, stagedPath, result, stagedMap.OpenEmbeddedContent);
                     videos.Add(result.Sha256, video);
                 }
                 var materialProperty = map.Role == MaterialTextureRole.Opacity ? "TransparentColor" : "DiffuseColor";
@@ -1142,6 +1142,7 @@ public sealed partial class FbxGeometryExporter
             throw Error("StagedMaterialMapLengthMismatch", "The staged PNG length differs from its pinned contract.",
                 [new("StagedMaterialMapLengthMismatch", IdentityText(map.MaterialIdentity),
                     $"Expected {map.Length}; found {source.Length}.")]);
+        using var verify = AssetLoadDiagnostics.Measure("FbxPngValidation", requestedBytes: map.Length);
         var png = await ReadStagedPngMetadataAsync(source, map.Length, token).ConfigureAwait(false);
         if (png.Width != map.PixelWidth || png.Height != map.PixelHeight || png.HasSrgb != map.EncodedSrgb)
             throw Error("StagedMaterialMapPngMetadataMismatch", "The staged PNG IHDR or sRGB marker does not match the supplied map metadata.",
@@ -1149,6 +1150,21 @@ public sealed partial class FbxGeometryExporter
                     $"PNG is {png.Width}x{png.Height}, sRGB={png.HasSrgb}; expected {map.PixelWidth}x{map.PixelHeight}, sRGB={map.EncodedSrgb}.")]);
 
         source.Position = 0;
+        if (packaging == FbxMediaPackaging.Embedded && map.OpenPreparedContent is not null &&
+            map.OpenEmbeddedContent is { } openEmbedded)
+        {
+            // Validate each supplied range, even if another map declares the same
+            // digest. The binary writer verifies it again while embedding the bytes.
+            var digest = Convert.ToHexString(await SHA256.HashDataAsync(source, token).ConfigureAwait(false)).ToLowerInvariant();
+            if (source.Position != map.Length || !StringComparer.OrdinalIgnoreCase.Equals(digest, map.PngSha256))
+                throw Error("StagedMaterialMapHashMismatch", "The prepared PNG differs from its pinned contract.",
+                    [new("StagedMaterialMapHashMismatch", IdentityText(map.MaterialIdentity), "The embedded PNG failed verification.")]);
+            await map.ValidateSources(token).ConfigureAwait(false);
+            var relative = $"textures/{digest}.png";
+            return new(sourcePath, relative, new TextureExportResult(relative, map.Length, digest, AssetExportFormat.Png,
+                map.DerivedDdsSha256, null, null, null, "RGBA8", false, false,
+                map.EncodedSrgb, map.EncodedSrgb, "RGBA8", "None; original encoded bytes copied exactly.", null), openEmbedded);
+        }
         var stagedPath = OutputSafety.ResolveOutputPath(stageRoot, temporaryName);
         var temporaryCreated = false;
         string? sha256 = null;
@@ -1294,7 +1310,7 @@ public sealed partial class FbxGeometryExporter
                 var readCount = (int)Math.Min((uint)scratch.Length, remaining);
                 var memory = scratch.AsMemory(0, readCount);
                 await stream.ReadExactlyAsync(memory, token).ConfigureAwait(false);
-                for (var index = 0; index < readCount; index++) crc = UpdatePngCrc32(crc, scratch[index]);
+                crc = UpdatePngCrc32(crc, memory.Span);
                 if (isSrgb) srgbIntent = scratch[0];
                 remaining -= (uint)readCount;
             }
@@ -1338,10 +1354,37 @@ public sealed partial class FbxGeometryExporter
         return ~crc;
     }
 
-    private static uint UpdatePngCrc32(uint crc, byte value)
+    private static readonly uint[] PngCrcTable = CreatePngCrcTable();
+
+    private static uint[] CreatePngCrcTable()
     {
-        crc ^= value;
-        for (var bit = 0; bit < 8; bit++) crc = (crc >> 1) ^ ((crc & 1) == 0 ? 0 : 0xEDB88320u);
+        var table = new uint[8 * 256];
+        for (uint value = 0; value < 256; value++)
+        {
+            var crc = value;
+            for (var slice = 0; slice < 8; slice++)
+            {
+                for (var bit = 0; bit < 8; bit++) crc = (crc >> 1) ^ ((crc & 1) == 0 ? 0 : 0xEDB88320u);
+                table[slice * 256 + value] = crc;
+            }
+        }
+        return table;
+    }
+
+    private static uint UpdatePngCrc32(uint crc, byte value) => (crc >> 8) ^ PngCrcTable[(byte)(crc ^ value)];
+
+    private static uint UpdatePngCrc32(uint crc, ReadOnlySpan<byte> bytes)
+    {
+        var table = PngCrcTable;
+        while (bytes.Length >= 8)
+        {
+            uint first = crc ^ BinaryPrimitives.ReadUInt32LittleEndian(bytes);
+            crc = table[1792 + (byte)first] ^ table[1536 + (byte)(first >> 8)] ^
+                table[1280 + (byte)(first >> 16)] ^ table[1024 + (byte)(first >> 24)] ^
+                table[768 + bytes[4]] ^ table[512 + bytes[5]] ^ table[256 + bytes[6]] ^ table[bytes[7]];
+            bytes = bytes[8..];
+        }
+        foreach (var value in bytes) crc = UpdatePngCrc32(crc, value);
         return crc;
     }
 
@@ -1614,9 +1657,12 @@ public sealed partial class FbxGeometryExporter
         foreach (var video in media.Videos)
         {
             token.ThrowIfCancellationRequested();
-            var info = new FileInfo(video.StagePath);
-            if (!info.Exists || info.Length != video.Export.Length)
-                throw new InvalidDataException("Staged PNG media changed before binary document planning.");
+            if (video.OpenEmbeddedContent is null)
+            {
+                var info = new FileInfo(video.StagePath);
+                if (!info.Exists || info.Length != video.Export.Length)
+                    throw new InvalidDataException("Staged PNG media changed before binary document planning.");
+            }
             objects.Add(new("Video", [FbxBinary7400Property.Int64(video.Id),
                 FbxBinary7400Property.String($"{video.Name}\0\u0001Video"), FbxBinary7400Property.String("Clip")],
             [
@@ -1625,7 +1671,7 @@ public sealed partial class FbxGeometryExporter
                 new("UseMipMap", [FbxBinary7400Property.Int32(0)]),
                 new("Filename", [FbxBinary7400Property.String(video.RelativePath)]),
                 new("RelativeFilename", [FbxBinary7400Property.String(video.RelativePath)]),
-                new("Content", [FbxBinary7400Property.RawFile(video.StagePath, video.Export.Length, video.Export.Sha256)])
+                new("Content", [FbxBinary7400Property.RawFile(video.StagePath, video.Export.Length, video.Export.Sha256, video.OpenEmbeddedContent)])
             ]));
         }
         foreach (var skin in plan.Skins) objects.AddRange(BuildBinarySkin(skin, token));
@@ -1657,6 +1703,14 @@ public sealed partial class FbxGeometryExporter
         connections.AddRange(BuildBinaryAnimationConnections(plan.Animation));
         roots.Add(new("Connections", children: connections));
         roots.Add(BuildBinaryTakes(plan.Animation));
+        if (FbxBinary7400Writer.RequiresWideOffsets(roots))
+        {
+            // Keep the header extension consistent with the file prefix and footer.
+            var header = roots[0];
+            roots[0] = new("FBXHeaderExtension", children: header.Children.Select(node =>
+                node.Name.AsSpan().SequenceEqual("FBXVersion"u8)
+                    ? new FbxBinary7400Node("FBXVersion", [FbxBinary7400Property.Int32(7500)]) : node).ToArray());
+        }
         return roots;
     }
 
@@ -2512,7 +2566,9 @@ public sealed partial class FbxGeometryExporter
             materialSlots = checked(materialSlots + material.Material.Bindings.Count + material.Textures.Count + material.GraphSources.Count + material.AllMaps.Count());
             foreach (var texture in material.Textures)
                 texturePixels = checked(texturePixels + (long)texture.Surface.Width * texture.Surface.Height);
-            foreach (var map in material.AllMaps)
+            // Staged PNGs are streamed one at a time. Their validation and copy
+            // buffers are reserved by StageMaterialMediaAsync, independent of area.
+            foreach (var map in material.BakedMaps)
                 texturePixels = checked(texturePixels + (long)map.Width * map.Height);
         }
         var estimate = checked(WriterScratchBytes + asset.Nodes.Count * 1024L + asset.Primitives.Count * 2048L +
@@ -2566,8 +2622,10 @@ public sealed partial class FbxGeometryExporter
             map.PrimitiveKeys.Contains(primitiveKey, StringComparer.Ordinal) &&
             map.Role == MaterialTextureRole.Opacity) == true;
     }
-    private sealed record FbxStagedTexture(string StagePath, string RelativePath, TextureExportResult Result);
-    private sealed record FbxVideoPlan(long Id, string Name, string RelativePath, string StagePath, TextureExportResult Export);
+    private sealed record FbxStagedTexture(string StagePath, string RelativePath, TextureExportResult Result,
+        Func<Stream>? OpenEmbeddedContent = null);
+    private sealed record FbxVideoPlan(long Id, string Name, string RelativePath, string StagePath, TextureExportResult Export,
+        Func<Stream>? OpenEmbeddedContent = null);
     private sealed record FbxTexturePlan(long Id, FbxMaterialPlan Material, MaterialTextureBinding? Binding,
         FbxMaterialTextureInput? Input, FbxMaterialMapInput? Map, FbxVideoPlan Video,
         string MaterialProperty, string TextureName)

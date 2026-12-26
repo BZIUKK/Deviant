@@ -20,6 +20,7 @@ public partial class AudioWindow
         var containers = new Dictionary<ResourceIdentity, NativeContainerLease>();
         var bakeCache = new MaterialBakeCache(cache);
         var preparationCache = new NativeModelExportPreparationCache(cache);
+        using var reuse = new NativeModelSession.SceneTextureReuse();
         var options = SceneFbxExportCoordinator.CreateOptions(overwrite: true);
         try
         {
@@ -33,10 +34,21 @@ public partial class AudioWindow
                         container = await NativeContainerLease.OpenMetadataAsync(owner.Snapshot, identity, source.MemoryBudget, ct, allowLargeData: true);
                         containers.Add(identity, container);
                     }
-                    return await models.CreateFbxMaterialInputsAsync(container, catalog, mesh, source.Materials, ct,
-                        options, bakeCache: bakeCache, preparationCache: preparationCache);
+                    try
+                    {
+                        return await models.CreateFbxMaterialInputsAsync(container, catalog, mesh, source.Materials, ct,
+                            options, bakeCache: bakeCache, preparationCache: preparationCache, reuse: reuse);
+                    }
+                    catch (Deviant.Core.ArchiveException error) when (error.Code == "AssetMemoryLimit")
+                    {
+                        reuse.Clear();
+                        ct.ThrowIfCancellationRequested();
+                        return await models.CreateFbxMaterialInputsAsync(container, catalog, mesh, source.Materials, ct,
+                            options, bakeCache: bakeCache, preparationCache: preparationCache);
+                    }
                 }, ct =>
                 {
+                    reuse.Clear();
                     ct.ThrowIfCancellationRequested(); pins.EnsureUnchanged();
                     if (!ReferenceEquals(owner, session)) throw new OperationCanceledException(ct);
                     foreach (var container in containers.Values) container.EnsureUnchanged();

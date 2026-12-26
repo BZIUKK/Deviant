@@ -1,5 +1,6 @@
 using System.Numerics;
 using System.Windows;
+using Deviant.Assets;
 using Deviant.Browser;
 using Deviant.Core;
 using Deviant.Export.Models;
@@ -12,6 +13,32 @@ public partial class SceneView
     private CancellationTokenSource? exportCancellation;
     private Task exportTask = Task.CompletedTask;
     private bool exportActive;
+    private const int NoticesPerPage = 10;
+    private IReadOnlyList<FbxGeometryExportLoss> exportNotices = [];
+    private int noticeStart;
+
+    private void ShowExportNotices(FbxGeometryExportReport? report)
+    {
+        exportNotices = report?.Losses ?? [];
+        ExportNoticesTab.Visibility = exportNotices.Count == 0 ? Visibility.Collapsed : Visibility.Visible;
+        ExportFileLabel.Text = report?.OutputFileName ?? "";
+        ShowNoticePage(0);
+    }
+
+    private void PreviousNotices_Click(object sender, RoutedEventArgs e) => ShowNoticePage(noticeStart - NoticesPerPage);
+    private void NextNotices_Click(object sender, RoutedEventArgs e) => ShowNoticePage(noticeStart + NoticesPerPage);
+
+    private void ShowNoticePage(int start)
+    {
+        noticeStart = Math.Clamp(start, 0, Math.Max(0, exportNotices.Count - 1) / NoticesPerPage * NoticesPerPage);
+        int end = Math.Min(noticeStart + NoticesPerPage, exportNotices.Count);
+        PreviousNotices.IsEnabled = noticeStart > 0;
+        NextNotices.IsEnabled = end < exportNotices.Count;
+        NoticesRange.Text = end == 0 ? "" : $"{noticeStart + 1:N0}–{end:N0} of {exportNotices.Count:N0}";
+        NoticeText.Text = string.Join("\n\n", exportNotices.Skip(noticeStart).Take(NoticesPerPage)
+            .Select(loss => $"{loss.Code}\n{loss.Subject}\n{loss.Detail}"));
+        NoticeText.ScrollToHome();
+    }
     public Func<RenderAssetSnapshot, SceneFbxExportRequest, string, IProgress<RenderLoadProgress>?, CancellationToken,
         Task<FbxGeometryExportReport>>? GeometryExportProvider { get; set; }
 
@@ -54,9 +81,27 @@ public partial class SceneView
                     var loader = RenderProvider ?? throw new InvalidOperationException("Scene loading is unavailable.");
                     if (!await ConfirmLargeDataAsync("Export all regions of this scene? This can take extra time and memory.", own.Token))
                         throw new OperationCanceledException(own.Token);
-                    full = await loader(new(loaded, branch, new(Vector3.Zero, Vector3.One), SceneRenderScope.Scene)
-                        { AllowLargeData = true }, progress, own.Token);
-                    source = full;
+                    own.Token.ThrowIfCancellationRequested();
+                    var request = new SceneRenderRequest(loaded, branch, new(Vector3.Zero, Vector3.One), SceneRenderScope.Scene)
+                        { AllowLargeData = true };
+                    // The export provider pins and verifies the source extents again before writing.
+                    // Provisional streaming slices and regional snapshots must never stand in for a whole scene.
+                    var reuse = !renderLoadingActive && !sectionLoadingActive && !regionsLoadingActive &&
+                        ReferenceEquals(current, renderSnapshot) && ReferenceEquals(section, loaded) &&
+                        lastSuccessfulSceneRenderRequest is { } last && ReferenceEquals(last.Section, loaded) &&
+                        last.Scope == request.Scope && last.BranchInstance == request.BranchInstance &&
+                        last.MaximumPreviewDimension == request.MaximumPreviewDimension && last.AllowLargeData &&
+                        current.Revision == session?.Revision && current.Revision == loaded.Result.Revision &&
+                        ReferenceEquals(current.MemoryBudget, lastSuccessfulRenderBudget) &&
+                        current.SourceExtents.Count > 0 && !current.HasIncompleteMaterials &&
+                        current.Coverage.OutsideOccurrences == 0 && current.Coverage.IncludedOccurrences == current.Occurrences.Count &&
+                        current.Coverage.TestedOccurrences == current.Occurrences.Count;
+                    AssetLoadDiagnostics.Cache("SceneExportResident", branch.Key, reuse);
+                    if (!reuse)
+                    {
+                        full = await loader(request, progress, own.Token);
+                        source = full;
+                    }
                 }
                 var choices = ResolveGeometryExportChoices(source, selected, entireLoadedScene, allRegions, includeHidden, SceneViewport.IsOccurrenceVisible);
                 var exportRequest = new SceneFbxExportRequest(choices, merge, placement, includeHidden)
@@ -70,8 +115,9 @@ public partial class SceneView
                     using var allowance = source.MemoryBudget.AllowLargeSceneLoad();
                     result = await provider(source, exportRequest, path, progress, own.Token);
                 }
-                RenderStatus.Text = $"Exported · {result.Losses.Count:N0} notices";
-                Advanced.Text = string.Join(Environment.NewLine, result.Losses.Select(loss => loss.Detail));
+                ShowExportNotices(result);
+                RenderStatus.Text = result.Losses.Count == 0 ? "Exported" :
+                    $"Exported · {result.Losses.Count:N0} notices in the Export tab";
                 return result;
             }
             finally { full?.Dispose(); }

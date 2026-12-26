@@ -28,9 +28,14 @@ internal sealed class FbxBinary7400Node
         PropertyBytes = (uint)propertyBytes;
 
         long size = checked(HeaderBytes + Name.Length + propertyBytes + NullRecordBytes);
+        long count = 1;
         foreach (var child in Children)
+        {
             size = checked(size + child.SerializedBytes);
+            count = checked(count + child.NodeCount);
+        }
         SerializedBytes = size;
+        NodeCount = count;
     }
 
     public byte[] Name { get; }
@@ -38,6 +43,9 @@ internal sealed class FbxBinary7400Node
     public IReadOnlyList<FbxBinary7400Node> Children { get; }
     public uint PropertyBytes { get; }
     public long SerializedBytes { get; }
+    public long NodeCount { get; }
+    // Version 7500 widens three fields in both the node header and its null record.
+    public long Size(bool wide) => wide ? checked(SerializedBytes + 24L * NodeCount) : SerializedBytes;
 }
 
 internal sealed class FbxBinary7400Property
@@ -109,7 +117,8 @@ internal sealed class FbxBinary7400Property
         });
     }
 
-    public static FbxBinary7400Property RawFile(string path, long expectedBytes, string expectedSha256)
+    public static FbxBinary7400Property RawFile(string path, long expectedBytes, string expectedSha256,
+        Func<Stream>? open = null)
     {
         ArgumentException.ThrowIfNullOrWhiteSpace(path);
         ArgumentException.ThrowIfNullOrWhiteSpace(expectedSha256);
@@ -118,7 +127,7 @@ internal sealed class FbxBinary7400Property
         return new((byte)'R', checked(sizeof(uint) + expectedBytes), (writer, token) =>
         {
             writer.Write((uint)expectedBytes);
-            using var input = new FileStream(path, FileMode.Open, FileAccess.Read, FileShare.Read,
+            using var input = open is not null ? open() : new FileStream(path, FileMode.Open, FileAccess.Read, FileShare.Read,
                 128 * 1024, FileOptions.SequentialScan);
             if (input.Length != expectedBytes)
                 throw new InvalidDataException("Staged embedded media changed length before serialization.");
@@ -166,7 +175,7 @@ internal static class FbxBinary7400Writer
     private const int NodeHeaderBytes = 13;
     private const int NullRecordBytes = 13;
     private const int FooterBytes = 128;
-    private const uint Version = 7400;
+    private const int WideRecordBytes = 25;
     private const long MaximumNodes = 2_000_000;
     private static readonly byte[] HeaderMagic = Encoding.ASCII.GetBytes("Kaydara FBX Binary  \0\x1a\0");
     private static readonly byte[] FooterFileIdKey = [0x18,0xb3,0x1a,0xea,0x86,0x24,0xfc,0xc3,0x8e,0xc9,0x80,0x23,0x97,0x25,0xc2,0xff];
@@ -179,6 +188,12 @@ internal static class FbxBinary7400Writer
     public static string FormatCreationTime(DateTimeOffset value) =>
         value.UtcDateTime.ToString("yyyy-MM-dd HH:mm:ss:fff", CultureInfo.InvariantCulture);
 
+    // Switch before the signed 32-bit boundary for older importers. Small files
+    // retain exactly the existing 7400 layout. Include the maximum footer padding.
+    internal static bool RequiresWideOffsets(IReadOnlyList<FbxBinary7400Node> roots) =>
+        checked(roots.Sum(root => root.SerializedBytes) + HeaderMagic.Length + sizeof(uint) +
+            NullRecordBytes + 16 + 16 + FooterBytes + FooterTrailer.Length) > int.MaxValue;
+
     public static void Write(Stream output, IReadOnlyList<FbxBinary7400Node> roots, string creationTime,
         long maximumBytes, CancellationToken cancellationToken)
     {
@@ -190,53 +205,65 @@ internal static class FbxBinary7400Writer
         if (maximumBytes <= 0) throw new ArgumentOutOfRangeException(nameof(maximumBytes));
         ValidateCreationTime(creationTime);
 
+        var wide = RequiresWideOffsets(roots);
+        uint version = wide ? 7500u : 7400u;
+        var recordBytes = wide ? WideRecordBytes : NullRecordBytes;
         long nodeCount = 0;
         long rootBytes = 0;
         foreach (var root in roots)
         {
-            rootBytes = checked(rootBytes + Measure(root, 0, ref nodeCount));
-            if (rootBytes > uint.MaxValue) throw new InvalidDataException("FBX root nodes exceed the 7400 offset limit.");
+            var measured = Measure(root, 0, ref nodeCount, wide);
+            if (measured != root.Size(wide)) throw new InvalidDataException("FBX node size changed during preflight.");
+            rootBytes = checked(rootBytes + measured);
         }
         if (nodeCount > MaximumNodes) throw new InvalidDataException("FBX binary document exceeds the node-count limit.");
-        var afterRootTerminator = checked(HeaderMagic.Length + sizeof(uint) + rootBytes + NullRecordBytes);
+        var afterRootTerminator = checked(HeaderMagic.Length + sizeof(uint) + rootBytes + recordBytes);
         var afterFooterMagic = checked(afterRootTerminator + 16);
         var alignment = 16 - afterFooterMagic % 16;
         var totalBytes = checked(afterFooterMagic + alignment + FooterBytes + FooterTrailer.Length);
-        if (totalBytes > maximumBytes || totalBytes > uint.MaxValue)
-            throw new InvalidDataException("FBX binary output exceeds the configured 7400 file-size limit.");
+        if (totalBytes > maximumBytes)
+            throw new InvalidDataException($"FBX binary output needs {totalBytes:N0} bytes. The configured limit is {maximumBytes:N0} bytes.");
 
         using var writer = new BinaryWriter(output, Encoding.UTF8, leaveOpen: true);
         writer.Write(HeaderMagic);
-        writer.Write(Version);
+        writer.Write(version);
         foreach (var root in roots)
         {
             cancellationToken.ThrowIfCancellationRequested();
-            WriteNode(writer, root, cancellationToken);
+            WriteNode(writer, root, wide, cancellationToken);
         }
-        WriteFooter(writer, creationTime);
+        WriteFooter(writer, creationTime, version, recordBytes);
         writer.Flush();
         if (output.Position != totalBytes)
             throw new InvalidDataException("FBX binary output size differed from its checked preflight length.");
     }
 
-    private static long Measure(FbxBinary7400Node node, int depth, ref long nodeCount)
+    private static long Measure(FbxBinary7400Node node, int depth, ref long nodeCount, bool wide)
     {
         if (depth > 64) throw new InvalidDataException("FBX binary document nesting exceeds the writer limit.");
         nodeCount = checked(nodeCount + 1);
-        long size = checked(NodeHeaderBytes + node.Name.Length + node.PropertyBytes + NullRecordBytes);
-        foreach (var child in node.Children) size = checked(size + Measure(child, depth + 1, ref nodeCount));
+        long size = checked((wide ? 2L * WideRecordBytes : NodeHeaderBytes + NullRecordBytes) + node.Name.Length + node.PropertyBytes);
+        foreach (var child in node.Children) size = checked(size + Measure(child, depth + 1, ref nodeCount, wide));
         return size;
     }
 
-    private static void WriteNode(BinaryWriter writer, FbxBinary7400Node node, CancellationToken token)
+    private static void WriteNode(BinaryWriter writer, FbxBinary7400Node node, bool wide, CancellationToken token)
     {
         token.ThrowIfCancellationRequested();
         var start = writer.BaseStream.Position;
-        var end = checked(start + node.SerializedBytes);
-        if (end > uint.MaxValue) throw new InvalidDataException("FBX node end offset exceeds the 7400 limit.");
-        writer.Write((uint)end);
-        writer.Write((uint)node.Properties.Count);
-        writer.Write(node.PropertyBytes);
+        var end = checked(start + node.Size(wide));
+        if (wide)
+        {
+            writer.Write((ulong)end);
+            writer.Write((ulong)node.Properties.Count);
+            writer.Write((ulong)node.PropertyBytes);
+        }
+        else
+        {
+            writer.Write(checked((uint)end));
+            writer.Write((uint)node.Properties.Count);
+            writer.Write(node.PropertyBytes);
+        }
         writer.Write((byte)node.Name.Length);
         writer.Write(node.Name);
         foreach (var property in node.Properties)
@@ -244,20 +271,20 @@ internal static class FbxBinary7400Writer
             token.ThrowIfCancellationRequested();
             property.Write(writer, token);
         }
-        foreach (var child in node.Children) WriteNode(writer, child, token);
-        WriteZeros(writer, NullRecordBytes);
+        foreach (var child in node.Children) WriteNode(writer, child, wide, token);
+        WriteZeros(writer, wide ? WideRecordBytes : NullRecordBytes);
         if (writer.BaseStream.Position != end)
             throw new InvalidDataException("FBX node ended at an offset different from its checked header.");
     }
 
-    private static void WriteFooter(BinaryWriter writer, string creationTime)
+    private static void WriteFooter(BinaryWriter writer, string creationTime, uint version, int recordBytes)
     {
-        WriteZeros(writer, NullRecordBytes);
+        WriteZeros(writer, recordBytes);
         writer.Write(CreateChainedMagic(creationTime, FooterMagicKey, footer: true));
         var alignment = 16 - (int)(writer.BaseStream.Position % 16);
         WriteZeros(writer, alignment);
         writer.Write(0u);
-        writer.Write(Version);
+        writer.Write(version);
         for (var index = 2; index < FooterBytes / sizeof(uint); index++) writer.Write(0u);
         writer.Write(FooterTrailer);
     }

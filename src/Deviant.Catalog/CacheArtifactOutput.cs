@@ -4,12 +4,14 @@ namespace Deviant.Catalog;
 public sealed class CacheArtifactOutput
 {
     private readonly string root;
+    private readonly Action<long, long, long, CancellationToken>? reclaim;
 
-    internal CacheArtifactOutput(string root, string path)
+    internal CacheArtifactOutput(string root, string path, Action<long, long, long, CancellationToken>? reclaim = null)
     {
         ArgumentException.ThrowIfNullOrWhiteSpace(root);
         ArgumentException.ThrowIfNullOrWhiteSpace(path);
         this.root = System.IO.Path.TrimEndingDirectorySeparator(System.IO.Path.GetFullPath(root));
+        this.reclaim = reclaim;
         Path = System.IO.Path.GetFullPath(path);
         var relative = System.IO.Path.GetRelativePath(this.root, Path);
         if (relative == "." || relative == ".." || System.IO.Path.IsPathRooted(relative)
@@ -44,12 +46,13 @@ public sealed class CacheArtifactOutput
         {
             file = new FileStream(Path, FileMode.CreateNew, FileAccess.ReadWrite, FileShare.None, 1, FileOptions.None);
             lease.Complete(file.Length);
-            return new GuardedArtifactStream(file, budget, Path);
+            return new GuardedArtifactStream(file, budget, Path, reclaim);
         }
         catch { file?.Dispose(); throw; }
     }
 
-    private sealed class GuardedArtifactStream(FileStream file, CacheStorageBudget budget, string path) : Stream
+    private sealed class GuardedArtifactStream(FileStream file, CacheStorageBudget budget, string path,
+        Action<long, long, long, CancellationToken>? reclaim) : Stream
     {
         private const int ChunkBytes = 128 * 1024;
         private readonly SemaphoreSlim gate = new(1, 1);
@@ -85,6 +88,24 @@ public sealed class CacheArtifactOutput
 
         private void EnsureOpen() => ObjectDisposedException.ThrowIf(disposed, this);
 
+        private ICacheStorageWriteLease Admit(long current, long requested, CancellationToken token)
+        {
+            CacheStorageBudget.ClearFailure();
+            var lease = budget.Acquire(path, current, requested);
+            if (lease is not null) return lease;
+            var failure = CacheStorageBudget.StorageFailure(new IOException("The artifact output could not grow."));
+            if (reclaim is null || failure.Data["LimitBytes"] is not long limit || limit <= 0 ||
+                failure.Data["UsedBytes"] is not long used || failure.Data["RequestedBytes"] is not long growth ||
+                requested > limit - Math.Min(128L * 1024 * 1024, limit / 8)) throw failure;
+            // A denied write has released the root mutex. Retry the same chunk once,
+            // without replaying the producer or bypassing cross-process admission.
+            reclaim(used, limit, growth, token);
+            token.ThrowIfCancellationRequested();
+            CacheStorageBudget.ClearFailure();
+            return budget.Acquire(path, current, requested)
+                ?? throw CacheStorageBudget.StorageFailure(new IOException("The artifact output could not grow."));
+        }
+
         // This method and SetLength hold the thread-affine budget lease only
         // around synchronous, unbuffered file I/O. No root mutex crosses await.
         private void WriteChunk(ReadOnlySpan<byte> buffer, CancellationToken token)
@@ -92,9 +113,7 @@ public sealed class CacheArtifactOutput
             token.ThrowIfCancellationRequested();
             var current = file.Length;
             var requested = Math.Max(current, checked(file.Position + buffer.Length));
-            CacheStorageBudget.ClearFailure();
-            using var lease = budget.Acquire(path, current, requested)
-                ?? throw CacheStorageBudget.StorageFailure(new IOException("The artifact output could not grow."));
+            using var lease = Admit(current, requested, token);
             try { token.ThrowIfCancellationRequested(); file.Write(buffer); }
             finally { lease.Complete(file.Length); }
         }
@@ -161,9 +180,7 @@ public sealed class CacheArtifactOutput
             try
             {
                 EnsureOpen();
-                CacheStorageBudget.ClearFailure();
-                using var lease = budget.Acquire(path, file.Length, value)
-                    ?? throw CacheStorageBudget.StorageFailure(new IOException("The artifact output could not grow."));
+                using var lease = Admit(file.Length, value, CancellationToken.None);
                 try { file.SetLength(value); }
                 finally { lease.Complete(file.Length); }
             }

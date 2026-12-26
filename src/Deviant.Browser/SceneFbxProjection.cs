@@ -27,6 +27,7 @@ public static class SceneFbxProjection
         var occurrences = snapshot.Occurrences.ToDictionary(row => row.Key, StringComparer.Ordinal);
         var projected = new List<MeshPrimitive>(); var sourceParts = new List<SceneFbxPart>();
         var nodes = new List<GeometryNode>(); var emitted = new HashSet<(string, string)>();
+        var nodeByOccurrence = new Dictionary<string, int>(StringComparer.Ordinal);
         var shared = new HashSet<string>(StringComparer.Ordinal);
         var preserveInstances = request.PreserveInstances && !request.Merge;
         CoordinateProfile? coordinates = null;
@@ -75,9 +76,12 @@ public static class SceneFbxProjection
             }
             if (keys.Count > 0)
             {
-                var existing = nodes.FindIndex(node => node.Key == nodeKey);
-                if (existing < 0) nodes.Add(new(nodeKey, null, new(IdentifierNamespace.Native, mesh.Identity.Key, mesh.Identity), keys,
-                    preserveInstances ? Transform(occurrence.World) : null));
+                if (!nodeByOccurrence.TryGetValue(occurrence.Key, out var existing))
+                {
+                    nodeByOccurrence.Add(occurrence.Key, nodes.Count);
+                    nodes.Add(new(nodeKey, null, new(IdentifierNamespace.Native, mesh.Identity.Key, mesh.Identity), keys,
+                        preserveInstances ? Transform(occurrence.World) : null));
+                }
                 else nodes[existing] = nodes[existing] with { PrimitiveKeys = nodes[existing].PrimitiveKeys.Concat(keys).ToArray() };
             }
         }
@@ -92,9 +96,8 @@ public static class SceneFbxProjection
             {
                 if (!byOccurrence.TryGetValue(occurrence.Key, out var row)) continue;
                 var parentKey = HierarchyKey(row.Key);
-                var occurrenceHash = Convert.ToHexString(SHA256.HashData(Encoding.UTF8.GetBytes(occurrence.Key))).ToLowerInvariant()[..16];
-                var modelNode = nodes.FindIndex(node => node.Key == $"{occurrence.Label} [{occurrenceHash}]");
-                if (modelNode >= 0) nodes[modelNode] = nodes[modelNode] with { ParentKey = parentKey };
+                if (nodeByOccurrence.TryGetValue(occurrence.Key, out var modelNode))
+                    nodes[modelNode] = nodes[modelNode] with { ParentKey = parentKey };
                 var visited = new HashSet<string>(StringComparer.Ordinal);
                 while (true)
                 {

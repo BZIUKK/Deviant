@@ -9,7 +9,7 @@ public sealed class SceneFbxExportCoordinator
 {
     public static FbxGeometryExportOptions CreateOptions(bool overwrite = false) =>
         new(Overwrite: overwrite, MaximumMediaBytes: 32L * 1024 * 1024 * 1024,
-            MediaPackaging: FbxMediaPackaging.Embedded);
+            MediaPackaging: FbxMediaPackaging.Embedded, MaximumBinaryBytes: 36L * 1024 * 1024 * 1024);
     public async Task<FbxGeometryExportReport> ExportAsync(RenderAssetSnapshot snapshot, SceneFbxExportRequest request,
         string sourceRoot, string destination,
         Func<RenderMesh, CancellationToken, Task<NativeModelFbxMaterialInputs>> prepareMaterials,
@@ -19,51 +19,58 @@ public sealed class SceneFbxExportCoordinator
         ArgumentNullException.ThrowIfNull(snapshot); ArgumentNullException.ThrowIfNull(request);
         options ??= CreateOptions(); using var sourceLease = snapshot.AcquireLease();
         await validateSources(token).ConfigureAwait(false);
-        var selectedOccurrences = request.Selection.Select(selection => selection.OccurrenceKey).ToHashSet(StringComparer.Ordinal);
+        var selectedOccurrences = request.Selection.ToLookup(selection => selection.OccurrenceKey, StringComparer.Ordinal);
         var selected = snapshot.Occurrences.Where(occurrence => selectedOccurrences.Contains(occurrence.Key) &&
             (request.IncludeHidden || occurrence.SourceVisible)).ToArray();
         long vertices = 0, indices = 0;
         var shared = new HashSet<(string Mesh, string Primitive, bool Mirrored)>();
         foreach (var occurrence in selected)
+        {
+            token.ThrowIfCancellationRequested();
+            var choices = selectedOccurrences[occurrence.Key];
             foreach (var primitive in snapshot.Meshes[occurrence.GeometryKey].Geometry.Primitives.Where(primitive =>
-                request.Selection.Any(selection => selection.OccurrenceKey == occurrence.Key &&
-                    (selection.PrimitiveKey is null || selection.PrimitiveKey == primitive.Key))))
+                choices.Any(selection => selection.PrimitiveKey is null || selection.PrimitiveKey == primitive.Key)))
             {
                 if (request.PreserveInstances && !request.Merge && !shared.Add((occurrence.GeometryKey, primitive.Key, occurrence.World.GetDeterminant() < 0))) continue;
                 vertices = checked(vertices + primitive.Positions.Count); indices = checked(indices + primitive.Indices.Count);
             }
+        }
         if (vertices > options.MaximumVertices || indices / 3 > options.MaximumTriangles)
             throw new ArchiveException("SceneExportLimit", $"The selection has {vertices:N0} vertices and {indices / 3:N0} triangles; the FBX limits are {options.MaximumVertices:N0} and {options.MaximumTriangles:N0}. Export smaller selections or regions.");
         using var geometryMemory = snapshot.MemoryBudget.Reserve(request.PreserveInstances && !request.Merge
             ? checked(indices * 4 + selected.Length * 4096L + 65536)
             : checked(vertices * 192 + indices * 32 + 65536), "scene export geometry");
         progress?.Report(new("Preparing geometry", 0, selected.Length, snapshot.MemoryBudget.UsedBytes));
-        var projection = SceneFbxProjection.Build(snapshot, request, token);
+        var projection = await Task.Run(() => SceneFbxProjection.Build(snapshot, request, token), token).ConfigureAwait(false);
         var prepared = new Dictionary<string, NativeModelFbxMaterialInputs>(StringComparer.Ordinal);
         try
         {
-            foreach (var mesh in projection.Parts.Select(part => part.Mesh).DistinctBy(mesh => mesh.Key))
+            var meshes = projection.Parts.Select(part => part.Mesh).DistinctBy(mesh => mesh.Key).ToArray();
+            foreach (var mesh in meshes)
             {
                 token.ThrowIfCancellationRequested();
                 var materialInput = await prepareMaterials(mesh, token).ConfigureAwait(false);
                 if (!ReferenceEquals(materialInput.MemoryBudget, snapshot.MemoryBudget))
                 { materialInput.Dispose(); throw new InvalidOperationException("Material preparation must use the scene memory budget."); }
                 prepared.Add(mesh.Key, materialInput);
-                progress?.Report(new("Preparing materials", prepared.Count, projection.Parts.Select(part => part.Mesh.Key).Distinct().Count(), snapshot.MemoryBudget.UsedBytes));
+                progress?.Report(new("Preparing materials", prepared.Count, meshes.Length, snapshot.MemoryBudget.UsedBytes));
             }
             var atlas = BuildMergedAtlas(projection, prepared);
             var scopes = new Dictionary<string, FbxMaterialExportInput>(StringComparer.Ordinal);
+            var submeshes = projection.Geometry.Primitives.ToDictionary(primitive => primitive.Key,
+                primitive => primitive.Submeshes.ToDictionary(submesh => submesh.Key, StringComparer.Ordinal), StringComparer.Ordinal);
             foreach (var part in projection.Parts)
             {
+                token.ThrowIfCancellationRequested();
                 var sourceInputs = prepared[part.Mesh.Key].Inputs;
-                var output = projection.Geometry.Primitives.Single(primitive => primitive.Key == part.OutputKey);
+                var output = submeshes[part.OutputKey];
+                var hashKey = ScenePartKey(part);
                 for (var slot = 0; slot < part.Source.Submeshes.Count; slot++)
                 {
                     var sourceSubmesh = part.Source.Submeshes[slot];
                     var material = sourceInputs.SingleOrDefault(input => input.SubmeshReferences.Any(join => sourceSubmesh.Materials.Contains(join.Reference)));
                     if (material is null) continue;
-                    var hashKey = ScenePartKey(part);
-                    var outputSubmesh = output.Submeshes.Single(submesh => submesh.Key == hashKey + "/material/" + slot);
+                    var outputSubmesh = output[hashKey + "/material/" + slot];
                     scopes[outputSubmesh.Key] = Remap(material, part, projection, atlas);
                 }
             }

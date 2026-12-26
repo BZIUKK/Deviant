@@ -194,6 +194,18 @@
       <TextBox x:Name="LightingDetails" Visibility="Collapsed" IsReadOnly="True" FontFamily="Consolas" TextWrapping="Wrap" BorderThickness="0" Margin="0,0,0,8"/>
       <TextBox x:Name="Advanced" IsReadOnly="True" FontFamily="Consolas" TextWrapping="Wrap" BorderThickness="0"/>
      </StackPanel></ScrollViewer></TabItem>
+     <TabItem x:Name="ExportNoticesTab" Header="Export" Visibility="Collapsed">
+      <DockPanel Margin="4">
+       <TextBlock x:Name="ExportFileLabel" DockPanel.Dock="Top" FontWeight="SemiBold" TextTrimming="CharacterEllipsis"
+                  ToolTip="{Binding Text,RelativeSource={RelativeSource Self}}" Margin="0,0,0,6"/>
+       <WrapPanel DockPanel.Dock="Top" Margin="0,0,0,6">
+        <Button x:Name="PreviousNotices" Content="Previous" Click="PreviousNotices_Click"/>
+        <TextBlock x:Name="NoticesRange" VerticalAlignment="Center" Margin="6,0"/>
+        <Button x:Name="NextNotices" Content="Next" Click="NextNotices_Click"/>
+       </WrapPanel>
+       <TextBox x:Name="NoticeText" IsReadOnly="True" TextWrapping="Wrap" VerticalScrollBarVisibility="Auto" BorderThickness="0"/>
+      </DockPanel>
+     </TabItem>
     </TabControl>
    </DockPanel>
   </Grid>

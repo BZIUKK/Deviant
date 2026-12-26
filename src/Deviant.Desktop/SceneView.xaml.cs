@@ -110,6 +110,7 @@ public partial class SceneView : UserControl, IAsyncDisposable
         await SuspendAsync();
         await ClearRenderingAsync();
         if (session is not null) session.Updated -= Session_Updated;
+        ShowExportNotices(null);
         session = source;
         queriesSuspended = false;
         session.Updated += Session_Updated;
@@ -229,6 +230,7 @@ public partial class SceneView : UserControl, IAsyncDisposable
         await SuspendAsync();
         await ClearRenderingAsync();
         if (session is not null) session.Updated -= Session_Updated;
+        ShowExportNotices(null);
         session = null;
         section = null;
         ClearLargeDataApproval();

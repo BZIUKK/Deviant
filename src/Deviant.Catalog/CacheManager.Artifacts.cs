@@ -206,7 +206,7 @@ public sealed partial class CacheManager
                     else
                     {
                         EnsureOutputStorageEnabled(location);
-                        await using var output = new CacheArtifactOutput(location, temp).OpenWrite();
+                        await using var output = new CacheArtifactOutput(location, temp, ReclaimOutputSpace).OpenWrite();
                         await outputProducer(output, token).ConfigureAwait(false);
                     }
                 }
@@ -687,6 +687,55 @@ public sealed partial class CacheManager
             RemoveObservedFile(path);
         }
     }
+    private void ReclaimOutputSpace(long used, long limit, long growth, CancellationToken token)
+    {
+        operation.Wait(token);
+        try
+        {
+            EnsureAccounting(token);
+            RefreshChangedPaths();
+            // Preserve the coordination reserve. Batch reclamation to avoid re-sorting
+            // for every 128 KiB chunk. Actual admission remains with the root budget.
+            var ceiling = limit - Math.Min(128L * 1024 * 1024, limit / 8);
+            var needed = used - (ceiling - growth);
+            var target = Math.Max(needed, Math.Min(limit / 16, 256L * 1024 * 1024));
+            var legacyMedia = Path.Combine(Location, "prepared-v1", "export-media");
+            KeyValuePair<string, CacheFile>[] candidates;
+            lock (leaseGate)
+                candidates = catalog.Where(pair => (pair.Value.Prepared || pair.Value.Preview) &&
+                        pair.Value.Length > 0 && !leases.ContainsKey(pair.Key) && !flights.ContainsKey(pair.Key))
+                    .Where(pair => IsGeneratedArtifact(pair.Key))
+                    .OrderBy(pair => pair.Key.EndsWith(".bake", StringComparison.OrdinalIgnoreCase) ||
+                        IsLexicallyWithin(pair.Key, legacyMedia) ? 0 : 1)
+                    .ThenBy(pair => pair.Value.LastWriteUtc).ToArray();
+            long freed = 0;
+            foreach (var (path, entry) in candidates)
+            {
+                token.ThrowIfCancellationRequested();
+                if (freed >= target) break;
+                if (!ObserveFile(path)) continue;
+                lock (leaseGate)
+                    if (leases.ContainsKey(path) || flights.ContainsKey(path) || catalog[path] != entry) continue;
+                try
+                {
+                    DeleteAdmittedOutput(path, Location);
+                    freed += entry.Length;
+                }
+                catch (IOException error) when ((error.HResult & 0xffff) is 32 or 33) { }
+            }
+        }
+        finally { operation.Release(); }
+    }
+
+    private static bool IsGeneratedArtifact(string path)
+    {
+        var name = Path.GetFileName(path.AsSpan());
+        if (name.Length is < 66 or > 81 || name[64] != '.') return false;
+        foreach (var c in name[..64]) if (!char.IsAsciiHexDigitLower(c)) return false;
+        foreach (var c in name[65..]) if (!char.IsAsciiLetterOrDigit(c)) return false;
+        return true;
+    }
+
     private void Evict(long required, string? exclude)
     {
         EnsureAccounting(); RefreshChangedPaths();

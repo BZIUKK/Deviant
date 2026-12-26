@@ -92,6 +92,8 @@ public sealed record FbxStagedMaterialMapInput(MaterialTextureRole Role, int Tex
 {
     /// <summary>Opens cache-leased, pinned content. The owner retains the lease through publication.</summary>
     public Func<CancellationToken, Task<Stream>>? OpenPreparedContent { get; init; }
+    /// <summary>Optional repeatable, pinned range for synchronous embedded serialization.</summary>
+    public Func<Stream>? OpenEmbeddedContent { get; init; }
     public override ResourceIdentity? Identity => MaterialIdentity;
     public override SourceRevision? Revision => MaterialRevision;
     public override string DdsSha256 => DerivedDdsSha256;

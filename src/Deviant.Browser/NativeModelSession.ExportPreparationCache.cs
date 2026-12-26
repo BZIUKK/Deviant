@@ -1,4 +1,5 @@
 using System.Buffers.Binary;
+using System.IO.MemoryMappedFiles;
 using System.Security.Cryptography;
 using System.Text.Json;
 using System.Text;
@@ -33,7 +34,8 @@ public sealed class NativeModelExportPreparationCache(CacheManager cache)
     private sealed record MapHeader(MaterialTextureRole Role, int UvSet, ResourceIdentity Identity, SourceRevision Revision,
         string DdsSha256, int Width, int Height, bool IsSrgb, long Length, string PngSha256, string GraphSha256,
         IReadOnlyList<string> PrimitiveKeys, IReadOnlyList<FbxBakeTextureSource> Sources, int CornerCount);
-    private sealed record MapsHeader(string Key, string Producer, IReadOnlyList<MapHeader> Maps, IReadOnlyList<string> Diagnostics);
+    private sealed record MapsHeader(string Key, string Producer, IReadOnlyList<MapHeader> Maps, IReadOnlyList<string> Diagnostics,
+        int AtlasRevision = 0);
     private sealed record MediaHeader(string Key, string Producer, TextureExportResult Result);
 
     /// <summary>Copies a prepared original PNG or DDS to the export staging directory with bounded buffers.</summary>
@@ -264,16 +266,39 @@ public sealed class NativeModelExportPreparationCache(CacheManager cache)
         var leases = new LeaseSet();
         try
         {
+            FileStream? pinned = null;
             var bundle = await cache.AcquirePreparedOutputAsync("export-maps", key, ".maps", async (output, cancellation) =>
             {
                 cancellation.ThrowIfCancellationRequested(); created = await producer().ConfigureAwait(false);
                 await WriteMapsAsync(output, key, created, diagnostics?.Invoke() ?? [], cancellation).ConfigureAwait(false);
-            }, (path, cancellation) => ValidateMapsAsync(path, key, cancellation), token).ConfigureAwait(false);
+            }, async (path, cancellation) =>
+            {
+                var pin = new FileStream(path, FileMode.Open, FileAccess.Read, FileShare.Read | FileShare.Delete,
+                    128 * 1024, FileOptions.Asynchronous);
+                try
+                {
+                    if (!await ValidateMapsAsync(pin, key, cancellation).ConfigureAwait(false)) return false;
+                    leases.Add(pin);
+                    pinned = pin;
+                    return true;
+                }
+                finally { if (pin != pinned) await pin.DisposeAsync().ConfigureAwait(false); }
+            }, token).ConfigureAwait(false);
             leases.Add(bundle);
             await validateSource(token).ConfigureAwait(false);
-            await using var input = new FileStream(bundle.Path, FileMode.Open, FileAccess.Read, FileShare.Read, 128 * 1024, FileOptions.Asynchronous);
+            var input = pinned ?? throw new InvalidDataException("PreparedMapValidationMissing");
+            input.Position = 0;
             var header = await ReadMapsHeaderAsync(input, token).ConfigureAwait(false);
             var maps = new List<FbxStagedMaterialMapInput>();
+            // Read PNG ranges from the exact validated handle, including after a
+            // staging rename. Only the current map needs a view during publication.
+            MemoryMappedFile? mapping = null;
+            if (header.Maps.Count > 0)
+            {
+                mapping = MemoryMappedFile.CreateFromFile(input, null, 0,
+                    MemoryMappedFileAccess.Read, HandleInheritability.None, leaveOpen: true);
+                leases.Add(mapping);
+            }
             foreach (var map in header.Maps)
             {
                 token.ThrowIfCancellationRequested();
@@ -294,23 +319,12 @@ public sealed class NativeModelExportPreparationCache(CacheManager cache)
                     }
                 }
                 long pngOffset = input.Position;
-                string mediaKey = CacheManager.PreparedKey("export-media", Profile, key, $"{map.Role}|{map.PngSha256}");
-                var media = await cache.AcquirePreparedOutputAsync("export-media", mediaKey, ".png", async (output, cancellation) =>
-                {
-                    await using var source = new FileStream(bundle.Path, FileMode.Open, FileAccess.Read, FileShare.Read, 128 * 1024, FileOptions.Asynchronous);
-                    source.Position = pngOffset;
-                    await CopyRangeAsync(source, output, map.Length, cancellation).ConfigureAwait(false);
-                }, (path, cancellation) => ValidateMediaAsync(path, map.Length, map.PngSha256, cancellation), token).ConfigureAwait(false);
-                leases.Add(media);
-                // The pin prevents modification between validation and publication, including across concurrent material jobs.
-                leases.Add(new FileStream(media.Path, FileMode.Open, FileAccess.Read, FileShare.Read));
                 input.Position = checked(pngOffset + map.Length);
                 maps.Add(new(map.Role, map.UvSet, map.Identity, map.Revision, map.DdsSha256, map.Width, map.Height,
-                    map.IsSrgb, media.Path, map.Length, map.PngSha256, map.GraphSha256, map.PrimitiveKeys, map.Sources,
+                    map.IsSrgb, bundle.Path, map.Length, map.PngSha256, map.GraphSha256, map.PrimitiveKeys, map.Sources,
                     validateSource) { PolygonCornerCoordinates = corners,
-                        OpenPreparedContent = cancellation => { cancellation.ThrowIfCancellationRequested();
-                            return Task.FromResult<Stream>(new FileStream(media.Path, FileMode.Open, FileAccess.Read,
-                                FileShare.Read, 128 * 1024, FileOptions.Asynchronous | FileOptions.SequentialScan)); } });
+                        OpenPreparedContent = MapReader(mapping!, pngOffset, map.Length),
+                        OpenEmbeddedContent = EmbeddedReader(mapping!, pngOffset, map.Length) });
             }
             await validateSource(token).ConfigureAwait(false);
             AssetLoadDiagnostics.Cache("ExportMapsCache", key, created is null);
@@ -319,12 +333,24 @@ public sealed class NativeModelExportPreparationCache(CacheManager cache)
         catch { await leases.DisposeAsync().ConfigureAwait(false); throw; }
     }
 
+    // Keep the deferred reader separate from the acquisition closures. Capturing
+    // the producer here would retain all original textures until the FBX is written.
+    private static Func<CancellationToken, Task<Stream>> MapReader(MemoryMappedFile mapping, long offset, long length)
+        => cancellation =>
+        {
+            cancellation.ThrowIfCancellationRequested();
+            return Task.FromResult<Stream>(mapping.CreateViewStream(offset, length, MemoryMappedFileAccess.Read));
+        };
+
+    private static Func<Stream> EmbeddedReader(MemoryMappedFile mapping, long offset, long length)
+        => () => mapping.CreateViewStream(offset, length, MemoryMappedFileAccess.Read);
+
     private static async Task WriteMapsAsync(Stream output, string key, IReadOnlyList<FbxStagedMaterialMapInput> maps, IReadOnlyList<string> diagnostics, CancellationToken token)
     {
         if (maps.Count > 2) throw new InvalidDataException("PreparedMapCountInvalid");
         var header = new MapsHeader(key, MaterialProfile, maps.Select(map => new MapHeader(map.Role, map.TextureCoordinateSet,
             map.MaterialIdentity, map.MaterialRevision, map.DdsSha256, map.Width, map.Height, map.IsSrgb, map.Length,
-            map.PngSha256, map.GraphSha256, map.PrimitiveKeys, map.Sources, map.PolygonCornerCoordinates?.Count ?? 0)).ToArray(), diagnostics);
+            map.PngSha256, map.GraphSha256, map.PrimitiveKeys, map.Sources, map.PolygonCornerCoordinates?.Count ?? 0)).ToArray(), diagnostics, 1);
         byte[] json = JsonSerializer.SerializeToUtf8Bytes(header);
         if (json.Length > MaximumHeaderBytes) throw new InvalidDataException("PreparedMapsHeaderLimit");
         byte[] prefix = new byte[12]; "DVEPMAP1"u8.CopyTo(prefix); BinaryPrimitives.WriteInt32LittleEndian(prefix.AsSpan(8), json.Length);
@@ -366,14 +392,16 @@ public sealed class NativeModelExportPreparationCache(CacheManager cache)
         return JsonSerializer.Deserialize<MapsHeader>(json) ?? throw new InvalidDataException("PreparedMapsHeaderInvalid");
     }
 
-    private static async Task<bool> ValidateMapsAsync(string path, string key, CancellationToken token)
+    private static async Task<bool> ValidateMapsAsync(FileStream input, string key, CancellationToken token)
     {
         try
         {
-            await using var input = new FileStream(path, FileMode.Open, FileAccess.Read, FileShare.Read, 128 * 1024, FileOptions.Asynchronous);
             if (input.Length is < 44 or > MaximumArtifactBytes) return false;
             var header = await ReadMapsHeaderAsync(input, token).ConfigureAwait(false);
             if (header.Key != key || header.Producer != MaterialProfile || header.Maps.Count > 2 || header.Diagnostics.Count > 128) return false;
+            // Earlier atlas attempts cached empty results for meshes containing
+            // collapsed edges. Reconsider those failures without discarding good maps.
+            if (header.AtlasRevision == 0 && header.Maps.Count == 0 && header.Diagnostics.Count > 0) return false;
             long expected = input.Position + 32;
             foreach (var map in header.Maps)
             {

@@ -41,7 +41,7 @@ public sealed partial class CacheManager
             }
             finally { operation.Release(); }
 
-            await using (var output = new CacheArtifactOutput(location, path).OpenWrite())
+            await using (var output = new CacheArtifactOutput(location, path, ReclaimOutputSpace).OpenWrite())
             {
                 created = true;
                 await producer(output, token).ConfigureAwait(false);

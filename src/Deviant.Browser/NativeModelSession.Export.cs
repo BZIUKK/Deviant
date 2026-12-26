@@ -14,7 +14,8 @@ public sealed partial class NativeModelSession
     public async Task<NativeModelFbxMaterialInputs> CreateFbxMaterialInputsAsync(NativeContainerLease container,
         ResourceIdentity catalogIdentity, RenderMesh mesh, IReadOnlyDictionary<ResourceIdentity, RenderMaterial> materials,
         CancellationToken token = default, FbxGeometryExportOptions? options = null, NativeFbxHdrConversion? hdrConversion = null,
-        MaterialBakeCache? bakeCache = null, NativeModelExportPreparationCache? preparationCache = null)
+        MaterialBakeCache? bakeCache = null, NativeModelExportPreparationCache? preparationCache = null,
+        SceneTextureReuse? reuse = null)
     {
         ArgumentNullException.ThrowIfNull(container); ArgumentNullException.ThrowIfNull(catalogIdentity);
         ArgumentNullException.ThrowIfNull(mesh); ArgumentNullException.ThrowIfNull(materials);
@@ -44,9 +45,6 @@ public sealed partial class NativeModelSession
         try
         {
             retained.Add(container.AcquireLease());
-            // A caller can provide an export cache without enabling preview caching.
-            // Stage completed maps there so later atlases have room to run.
-            var staging = new FbxMaterialMapStaging(surfaceDiskCache ?? bakeCache?.Storage); retained.Add(staging);
             retained.Add(MemoryBudget.Reserve(checked(4096L + refs.Length * 512L + selected.Length * 2048L), "FBX material sources"));
             var textureCache = new Dictionary<ResourceIdentity, FbxTexturePreparation>();
             var unsupportedTextures = new Dictionary<ResourceIdentity, string>();
@@ -92,6 +90,16 @@ public sealed partial class NativeModelSession
                     var resolution = resolver.Resolve(reference);
                     if (resolution is not { Status: ReferenceStatus.Unique, Candidates.Count: 1 }) continue;
                     var textureIdentity = resolution.Candidates[0];
+                    if (reuse is not null && preparationCache is not null && !textureCache.ContainsKey(textureIdentity) &&
+                        reuse.Take(this, container, catalogIdentity, textureIdentity, hdrConversion) is { } sharedTexture)
+                    {
+                        retained.AddRange(sharedTexture.DataReservations);
+                        await sharedTexture.ValidateSources!(token).ConfigureAwait(false);
+                        if (sharedTexture.SourceBytes > NativeTextureSession.MaximumRetainedSourceBytes - retainedTextureSourceBytes)
+                            throw new ArchiveException("TextureExportLimit", "Original texture sources exceed the shared source limit.");
+                        retainedTextureSourceBytes += sharedTexture.SourceBytes;
+                        textureCache.Add(textureIdentity, sharedTexture);
+                    }
                     if (unsupportedTextures.TryGetValue(textureIdentity, out var unsupportedCode))
                     { unsupportedGraphTextures = true; bakeDiagnostics.Add($"Texture slot {slot}: {unsupportedCode}."); continue; }
                     if (!textureCache.TryGetValue(textureIdentity, out var original))
@@ -104,7 +112,7 @@ public sealed partial class NativeModelSession
                         {
                         NativeTextureSource? loadedSource = null;
                         NativeTextureValidationSnapshot? loadedValidation = null;
-                        var dataReservations = new List<IDisposable>();
+                        var dataReservations = new List<AssetMemoryBudget.Reservation>();
                         long sourceBytes = 0;
                         var plan = preparationCache is null ? null : await textures.PlanExportAsync(textureIdentity,
                             catalogIdentity, container, token).ConfigureAwait(false);
@@ -278,6 +286,8 @@ public sealed partial class NativeModelSession
                         { bakeDiagnostics.Add($"{primitive.Key}: Colour baking requires one material per primitive."); continue; }
                         if (graph.RequiredInputs.Contains(MaterialInput.WorldPosition) || graph.RequiredInputs.Contains(MaterialInput.WorldNormal))
                         { bakeDiagnostics.Add($"{primitive.Key}: World-space material inputs need an explicit export placement."); continue; }
+                        var staging = new FbxMaterialMapStaging(surfaceDiskCache ?? bakeCache?.Storage);
+                        retained.Add(staging);
                         if (preparationCache is null)
                             maps.AddRange(await PreparePrimitiveMapsAsync().ConfigureAwait(false));
                         else
@@ -314,6 +324,7 @@ public sealed partial class NativeModelSession
                                     return (originalMaps, EmptyExportPreparationLease.Instance, false, Array.Empty<string>());
                                 }, token).ConfigureAwait(false);
                             retained.Add(new ExportPreparationLease(prepared.Lease));
+                            if (prepared.Lease is not EmptyExportPreparationLease) staging.Dispose();
                             if (prepared.CacheHit)
                             {
                                 bakeDiagnostics.AddRange(prepared.Diagnostics);
@@ -445,13 +456,22 @@ public sealed partial class NativeModelSession
 
                         }
 
-                        Task<MaterialSurfaceMap> BakeMapAsync(int mapWidth, int mapHeight, int uv,
+                        async Task<MaterialSurfaceMap> BakeMapAsync(int mapWidth, int mapHeight, int uv,
                             IReadOnlyList<System.Numerics.Vector2>? cornerCoordinates, long reservedOutputBytes)
                         {
-                            if (bakeCache is null) return Task.FromResult(MaterialSurfaceMapBaker.Bake(material, primitive,
-                                bakeTextures, mapWidth, mapHeight, MemoryBudget.Reserve, token, uv, cornerCoordinates, reservedOutputBytes));
-                            return bakeCache.BakeAsync(material, primitive, bakeTextures, mapWidth, mapHeight, MemoryBudget,
-                                CreateBakeSourceValidation(container, mapValidations), token, uv, cornerCoordinates, reservedOutputBytes);
+                            var validate = CreateBakeSourceValidation(container, mapValidations);
+                            if (bakeCache is not null && preparationCache is null)
+                                return await bakeCache.BakeAsync(material, primitive, bakeTextures, mapWidth, mapHeight, MemoryBudget,
+                                    validate, token, uv, cornerCoordinates, reservedOutputBytes).ConfigureAwait(false);
+                            // The complete prepared bundle already stores the winning UVs and encoded maps.
+                            // Keep the intermediate decoded map only until it has been staged.
+                            await validate(token).ConfigureAwait(false);
+                            using var timing = AssetLoadDiagnostics.Measure("ExportRasterize", primitive.Key);
+                            var surface = await Task.Run(() => MaterialSurfaceMapBaker.Bake(material, primitive,
+                                bakeTextures, mapWidth, mapHeight, MemoryBudget.Reserve, token, uv, cornerCoordinates,
+                                reservedOutputBytes), token).ConfigureAwait(false);
+                            await validate(token).ConfigureAwait(false);
+                            return surface;
                         }
                     }
                 }
@@ -478,7 +498,12 @@ public sealed partial class NativeModelSession
                     var prepared = textureCache[textureIdentity];
                     textureCache.Remove(textureIdentity);
                     retainedTextureSourceBytes -= prepared.SourceBytes;
-                    prepared.ReleaseData();
+                    if (reuse is not null && prepared.ValidateSources is not null && reuse.Store(this, container,
+                        catalogIdentity, textureIdentity, hdrConversion, prepared))
+                    {
+                        foreach (var item in prepared.DataReservations) retained.Remove(item);
+                    }
+                    else prepared.ReleaseData();
                 }
             }
             token.ThrowIfCancellationRequested(); container.EnsureUnchanged();
@@ -515,11 +540,59 @@ public sealed partial class NativeModelSession
         }
     }
 
-    private sealed record FbxTexturePreparation(DdsTextureDocument Document, TextureSurface Surface, NativeTextureSamplingProfile Sampling,
-        NativeTextureValidationSnapshot Validation, long SourceBytes, IReadOnlyList<IDisposable> DataReservations,
+    internal sealed record FbxTexturePreparation(DdsTextureDocument Document, TextureSurface Surface, NativeTextureSamplingProfile Sampling,
+        NativeTextureValidationSnapshot Validation, long SourceBytes, IReadOnlyList<AssetMemoryBudget.Reservation> DataReservations,
         Func<CancellationToken, Task>? ValidateSources = null)
     {
         public void ReleaseData() { foreach (var reservation in DataReservations) reservation.Dispose(); }
+    }
+
+    /// <summary>One sequential scene export. Only unused graph inputs are pooled.
+    /// The coordinator keeps the original source leases until publication.</summary>
+    public sealed class SceneTextureReuse : IDisposable
+    {
+        private readonly record struct Key(NativeModelSession Session, NativeContainerLease Container,
+            ResourceIdentity Catalog, ResourceIdentity Texture, NativeFbxHdrConversion? Hdr);
+        private readonly Dictionary<Key, (FbxTexturePreparation Value, long Bytes)> idle = [];
+        private long used;
+        private bool disposed;
+
+        internal FbxTexturePreparation? Take(NativeModelSession session, NativeContainerLease container,
+            ResourceIdentity catalog, ResourceIdentity texture, NativeFbxHdrConversion? hdr)
+        {
+            ObjectDisposedException.ThrowIf(disposed, this);
+            var hit = idle.Remove(new(session, container, catalog, texture, hdr), out var entry);
+            AssetLoadDiagnostics.Cache("SceneExportTextureReuse", texture.Key, hit);
+            if (!hit) return null;
+            used -= entry.Bytes;
+            return entry.Value;
+        }
+
+        internal bool Store(NativeModelSession session, NativeContainerLease container, ResourceIdentity catalog,
+            ResourceIdentity texture, NativeFbxHdrConversion? hdr, FbxTexturePreparation value)
+        {
+            ObjectDisposedException.ThrowIf(disposed, this);
+            var budget = container.MemoryBudget;
+            var limit = Math.Min(64L * 1024 * 1024, budget.MaximumBytes / 32);
+            var size = value.DataReservations.Sum(r => r.Bytes);
+            if (size > limit || budget.UsedBytes > budget.MaximumBytes * 2 / 3)
+            {
+                Clear();
+                return false;
+            }
+            if (size > limit - used || idle.Count >= 16) Clear();
+            idle.Add(new(session, container, catalog, texture, hdr), (value, size));
+            used += size;
+            return true;
+        }
+
+        public void Clear()
+        {
+            foreach (var entry in idle.Values) entry.Value.ReleaseData();
+            idle.Clear();
+            used = 0;
+        }
+        public void Dispose() { Clear(); disposed = true; }
     }
 
     private sealed class ExportPreparationLease(IAsyncDisposable lease) : IDisposable
