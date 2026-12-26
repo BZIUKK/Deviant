@@ -66,11 +66,11 @@ public partial class AssetViewport : UserControl, IAsyncDisposable
         hiddenTimer.Stop();
         InitializeMaterialResidency();
         LostKeyboardFocus += (_, _) => StopFlight();
-        Loaded += (_, _) => RefreshHiddenAnimation();
+        Loaded += (_, _) => { StartPresentationChecks(); RefreshHiddenAnimation(); };
         IsVisibleChanged += (_, _) => RefreshHiddenAnimation();
         RenderView.Loaded += (_, _) => RefreshHiddenAnimation();
         RenderView.IsVisibleChanged += (_, _) => RefreshHiddenAnimation();
-        Unloaded += (_, _) => { StopFlight(); hiddenTimer.Stop(); };
+        Unloaded += (_, _) => { StopPresentationChecks(); StopFlight(); hiddenTimer.Stop(); };
         RenderView.RenderExceptionOccurred += (_, args) =>
         {
             args.Handled = true;
@@ -377,7 +377,8 @@ public partial class AssetViewport : UserControl, IAsyncDisposable
             await waitOverride(token);
             return;
         }
-        if (!RenderView.IsLoaded || !RenderView.IsVisible || RenderView.RenderHost?.IsRendering != true)
+        if (!RenderView.IsLoaded || !RenderView.IsVisible || RenderView.RenderHost is not { } host ||
+            !host.IsRendering && !ReferenceEquals(host, deferredHost))
         {
             await Dispatcher.InvokeAsync(() => { }, DispatcherPriority.Render, token);
             return;
@@ -467,8 +468,8 @@ public partial class AssetViewport : UserControl, IAsyncDisposable
     private void UpdateVisibleStatus()
     { if (snapshot is not null) StatusText.Text = $"{VisibleOccurrenceCount:N0} objects"; }
 
-    private bool IsSelected(string key, string? primitiveKey) => meshSelections.Contains(new(key)) ||
-        primitiveKey is not null && meshSelections.Contains(new(key, primitiveKey));
+    private bool IsSelected(string key, string? primitiveKey) => meshSelections.Count != 0 &&
+        (meshSelections.Contains(new(key)) || primitiveKey is not null && meshSelections.Contains(new(key, primitiveKey)));
     private void InspectionModeChanged(object sender, SelectionChangedEventArgs e)
     {
         if (snapshot is null) return;
@@ -756,6 +757,7 @@ public partial class AssetViewport : UserControl, IAsyncDisposable
         Dispatcher.VerifyAccess();
         if (disposed) return;
         disposed = true;
+        StopPresentationChecks();
         await UnloadAsync();
         RenderView.EffectsManager = null;
         RenderView.Dispose(); service = null;

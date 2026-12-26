@@ -25,7 +25,9 @@ public partial class AssetViewport
     private int materialResidencyCursor;
     private FrustumFrame? cursorFrame;
     private MaterialPartRank[]? materialOrder;
-    private int[]? materialRanks;
+    private int[] visibleUses = [];
+    private long lastCameraPriority;
+    private DispatcherTimer? cameraPriorityTimer;
     private IDisposable? orderMemory;
     private int materialFramesPending;
     private bool materialResidencyRunning, materialResidencyPaused;
@@ -56,6 +58,7 @@ public partial class AssetViewport
         Dispatcher.VerifyAccess();
         if (materialResidencySource is null) return;
         materialResidencyPaused = true;
+        cameraPriorityTimer?.Stop();
         memoryTimer?.Stop();
         materialResidencyTimer?.Stop(); materialResidencyCancellation?.Cancel();
         Volatile.Write(ref materialResidencyDirty, 0);
@@ -75,7 +78,9 @@ public partial class AssetViewport
         memoryTimer = new DispatcherTimer(TimeSpan.FromSeconds(1), DispatcherPriority.Background,
             (_, _) => CheckMaterialPressure(), Dispatcher);
         memoryTimer.Stop();
-        RenderView.CameraChanged += (_, _) => MarkMaterialResidencyDirty();
+        cameraPriorityTimer = new DispatcherTimer(DispatcherPriority.Background, Dispatcher);
+        cameraPriorityTimer.Tick += (_, _) => PublishCameraPriority();
+        RenderView.CameraChanged += (_, _) => QueueCameraPriority();
         RenderView.SizeChanged += (_, _) => MarkMaterialResidencyDirty();
         RenderView.OnRendered += (_, _) =>
         {
@@ -92,7 +97,28 @@ public partial class AssetViewport
             memoryTimer.Start();
             MarkMaterialResidencyDirty();
         };
-        Unloaded += (_, _) => { memoryTimer.Stop(); materialResidencyTimer.Stop(); materialResidencyCancellation?.Cancel(); };
+        Unloaded += (_, _) => { cameraPriorityTimer.Stop(); memoryTimer.Stop(); materialResidencyTimer.Stop(); materialResidencyCancellation?.Cancel(); };
+    }
+
+    private void QueueCameraPriority()
+    {
+        if (materialResidencySource is null || materialResidencyPaused || !IsLoaded || !IsVisible) return;
+        // Keep camera integration at the display rate. Give the current upload
+        // batch a chance to finish and always sample the final camera position.
+        var remaining = TimeSpan.FromMilliseconds(75) - Stopwatch.GetElapsedTime(lastCameraPriority);
+        if (lastCameraPriority == 0 || remaining <= TimeSpan.Zero) PublishCameraPriority();
+        else if (!cameraPriorityTimer!.IsEnabled)
+        {
+            cameraPriorityTimer.Interval = remaining;
+            cameraPriorityTimer.Start();
+        }
+    }
+
+    private void PublishCameraPriority()
+    {
+        cameraPriorityTimer!.Stop();
+        lastCameraPriority = Stopwatch.GetTimestamp();
+        MarkMaterialResidencyDirty();
     }
 
     private void CheckMaterialPressure()
@@ -127,6 +153,8 @@ public partial class AssetViewport
 
     private void StopMaterialResidency()
     {
+        cameraPriorityTimer?.Stop();
+        lastCameraPriority = 0;
         if (service is not null) service.GraphicsLimitChanged -= MarkMaterialResidencyDirty;
         memoryTimer?.Stop();
         materialResidencyTimer?.Stop(); materialResidencyCancellation?.Cancel();
@@ -136,7 +164,7 @@ public partial class AssetViewport
         Volatile.Write(ref materialResidencyDirty, 0); Volatile.Write(ref materialFrustum, null);
         materialCursorGeneration = -1; materialResidencyCursor = 0;
         cursorFrame = null;
-        materialOrder = null; materialRanks = null;
+        materialOrder = null; visibleUses = [];
         orderMemory?.Dispose(); orderMemory = null;
         Interlocked.Exchange(ref materialFramesPending, 0);
         materialResidencyPaused = false;
@@ -153,6 +181,7 @@ public partial class AssetViewport
         materialDeviceGeneration = service!.DeviceGeneration;
         service!.GraphicsLimitChanged += MarkMaterialResidencyDirty;
         leases.Add(source.MemoryBudget.Reserve(checked(parts.Count * 128L + 4096), "material residency"));
+        var groups = new Dictionary<ResourceIdentity, int>();
         materialBindings = parts.Select((part, index) =>
         {
             if (part.GeometryKey is null || part.Submesh is null || !source.Meshes.TryGetValue(part.GeometryKey, out var mesh))
@@ -161,8 +190,12 @@ public partial class AssetViewport
             RenderMaterial? material = null;
             if (mesh.MaterialsByPrimitive?.TryGetValue(primitive.Key, out var identity) == true)
                 source.Materials.TryGetValue(identity, out material);
-            return new MaterialBinding(index, mesh, primitive, material);
+            int group = -1;
+            if (material is not null && !groups.TryGetValue(material.Asset.Identity, out group))
+                groups.Add(material.Asset.Identity, group = groups.Count);
+            return new MaterialBinding(index, mesh, primitive, material, group);
         }).ToArray();
+        visibleUses = new int[groups.Count];
         foreach (var binding in materialBindings)
         {
             CheckMaterialGeneration(current, token);
@@ -269,16 +302,14 @@ public partial class AssetViewport
             {
                 using var ordering = AssetLoadDiagnostics.Measure("MaterialOrder");
                 orderMemory ??= source.MemoryBudget.Reserve(checked(parts.Count * 64L + 4096), "visible material order");
-                materialOrder = OrderMaterials(frame);
-                materialRanks = new int[materialOrder.Length];
-                for (int i = 0; i < materialOrder.Length; i++) materialRanks[materialOrder[i].Index] = i;
+                materialOrder ??= new MaterialPartRank[materialBindings.Length];
+                OrderMaterials(frame, materialOrder);
                 materialCursorGeneration = priorityGeneration;
                 materialResidencyCursor = 0;
                 cursorFrame = frame;
                 budgetDeferredMaterialParts = 0;
             }
             ordered = materialOrder;
-            var rank = materialRanks!;
             visibleMaterialParts = ordered.Count(row => (row.InView || row.Selected) && materialBindings[row.Index].Material is not null);
             residentVisibleMaterialParts = ordered.Count(row => (row.InView || row.Selected) &&
                 materialBindings[row.Index].Material is not null && residentMaterialParts.Contains(row.Index));
@@ -361,13 +392,15 @@ public partial class AssetViewport
                         await prepared.DrainAsync();
                         if (residencyRetirements.Count > 0)
                         { await FlushMaterialRetirementsAsync(token); continue; }
-                        var victim = ordered.LastOrDefault(candidate => rank[candidate.Index] > rank[row.Index] &&
-                            residentMaterialParts.Contains(candidate.Index) && materialBindings[candidate.Index].Material is not null);
-                        if (victim is null) { budgetDeferredMaterialParts++; break; }
-                        var victimBinding = materialBindings[victim.Index];
+                        int victim = ordered.Length - 1;
+                        while (victim >= materialResidencyCursor &&
+                            (!residentMaterialParts.Contains(ordered[victim].Index) ||
+                             materialBindings[ordered[victim].Index].Material is null)) victim--;
+                        if (victim < materialResidencyCursor) { budgetDeferredMaterialParts++; break; }
+                        var victimBinding = materialBindings[ordered[victim].Index];
                         var placeholder = victimBinding.Placeholder!.Retain();
                         await BindPartMaterialAsync(source, victimBinding, placeholder, prepareGeometry: false, current, token);
-                        residentMaterialParts.Remove(victim.Index);
+                        residentMaterialParts.Remove(victimBinding.Index);
                         await FlushMaterialRetirementsAsync(token);
                     }
                 }
@@ -414,22 +447,23 @@ public partial class AssetViewport
         }
     }
 
-    private MaterialPartRank[] OrderMaterials(FrustumFrame frame)
+    private void OrderMaterials(FrustumFrame frame, MaterialPartRank[] rows)
     {
-        var rows = materialBindings.Select(binding => RankMaterialPart(binding, frame, frame.Position)).ToArray();
         // A single upload can cover many nearby uses of the same material.
-        var uses = new Dictionary<ResourceIdentity, int>();
-        foreach (var item in rows)
-            if (item.InView && materialBindings[item.Index].Material?.Asset.Identity is { } id)
-                uses[id] = uses.GetValueOrDefault(id) + 1;
-        float Priority(MaterialPartRank item)
+        Array.Clear(visibleUses);
+        foreach (var binding in materialBindings)
         {
-            var id = materialBindings[item.Index].Material?.Asset.Identity;
-            int count = id is null ? 1 : Math.Max(1, uses.GetValueOrDefault(id));
-            return item.Distance / count;
+            var row = RankMaterialPart(binding, frame, frame.Position);
+            rows[binding.Index] = row;
+            if (row.InView && binding.Group >= 0) visibleUses[binding.Group]++;
         }
-        return rows.OrderByDescending(row => row.Selected).ThenByDescending(row => row.InView)
-            .ThenBy(Priority).ThenBy(row => row.Index).ToArray();
+        foreach (var binding in materialBindings)
+        {
+            if (binding.Group < 0 || visibleUses[binding.Group] <= 1) continue;
+            ref var row = ref rows[binding.Index];
+            row = row with { Distance = row.Distance / visibleUses[binding.Group] };
+        }
+        Array.Sort(rows);
     }
 
     private MaterialPartRank RankMaterialPart(MaterialBinding binding, FrustumFrame frame, System.Numerics.Vector3 position)
@@ -507,8 +541,18 @@ public partial class AssetViewport
         if (disposed || materialResidencyPaused || current != generation) throw new OperationCanceledException(token);
     }
 
-    private sealed record MaterialBinding(int Index, RenderMesh Mesh, MeshPrimitive Primitive, RenderMaterial? Material)
+    private sealed record MaterialBinding(int Index, RenderMesh Mesh, MeshPrimitive Primitive, RenderMaterial? Material, int Group)
     { public AssetViewportService.MaterialLease? Placeholder { get; set; } }
-    private sealed record MaterialPartRank(int Index, bool Selected, bool InView, float Distance);
+    private readonly record struct MaterialPartRank(int Index, bool Selected, bool InView, float Distance)
+        : IComparable<MaterialPartRank>
+    {
+        public int CompareTo(MaterialPartRank other)
+        {
+            if (Selected != other.Selected) return Selected ? -1 : 1;
+            if (InView != other.InView) return InView ? -1 : 1;
+            int distance = Distance.CompareTo(other.Distance);
+            return distance != 0 ? distance : Index.CompareTo(other.Index);
+        }
+    }
     private sealed record FrustumFrame(BoundingFrustum Frustum, long Generation, System.Numerics.Vector3 Position);
 }
