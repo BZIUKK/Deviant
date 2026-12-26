@@ -63,8 +63,12 @@ public sealed record RenderTextureRow(ResourceIdentity Material, int SlotOrdinal
 {
     public RenderTextureRow(ResourceIdentity material, MaterialTextureBinding binding, RenderTexture texture)
         : this(material, binding.SlotOrdinal, texture, binding) { }
-    public string Label => $"{Usage ?? RoleLabel(Binding?.Role)} · " + (Texture is { } texture
-        ? $"{texture.Surface.Width} × {texture.Surface.Height}" : "Unavailable");
+    public bool CanOpen => Texture is { SourceIdentity: not null, CatalogIdentity: not null };
+    public string Heading => $"{Usage ?? RoleLabel(Binding?.Role)} · Slot {SlotOrdinal}";
+    public string Description => Texture is { } texture
+        ? $"{texture.Surface.Width} × {texture.Surface.Height} · {texture.Surface.SourceFormat} · {(texture.Surface.IsSrgb ? "sRGB" : "Linear")}"
+        : "Unavailable";
+    public string Label => $"{Heading} · {Description}";
     public string Details => Texture is { } texture ? SceneView.FormatTextureDetails(SlotOrdinal, texture) :
         $"Slot {SlotOrdinal}\nReference {Binding?.Texture.ResourceType}/{Binding?.Texture.Id}\n{Failure ?? "Texture could not be loaded."}";
     public string? Failure { get; init; }
@@ -573,12 +577,15 @@ public partial class SceneView
         }
     }
 
-    public void SelectOccurrence(string? key, bool selectTree = true)
+    public void SelectOccurrence(string? key, bool selectTree = true) => InspectOccurrence(key, selectTree, null);
+
+    private void InspectOccurrence(string? key, bool selectTree, IReadOnlyList<RenderMeshSelection>? selection)
     {
         InvalidateTextureQuery();
         ClearLightingInspector();
         selectedOccurrence = key is null ? null : renderSnapshot?.Occurrences.FirstOrDefault(item => item.Key == key);
-        SceneViewport.SetSelection(selectedOccurrence?.Key);
+        if (selection is null) SceneViewport.SetSelection(selectedOccurrence?.Key);
+        else SceneViewport.SetSelections(selection);
         OpenModelButton.IsEnabled = selectedOccurrence is not null && ModelPreviewProvider is not null;
         ExportSelectionButton.IsEnabled = selectedOccurrence is not null;
         SelectionSummary.Text = selectedOccurrence is null ? "" : "1 selected · Ctrl+click to add";
@@ -591,8 +598,20 @@ public partial class SceneView
         var mesh = source.Meshes[occurrence.GeometryKey];
         var materials = (mesh.MaterialsByPrimitive?.Values ?? []).Distinct().Where(source.Materials.ContainsKey)
             .Select(identity => source.Materials[identity]).ToArray();
-        SelectedName.Text = renderRows.Values.FirstOrDefault(item => item.Node.OccurrenceKey == occurrence.Key)?.Label ?? SceneNameDisplay.Project(occurrence.Label, "Mesh");
-        Footer.Text = "";
+        var selectedRow = renderRows.Values.FirstOrDefault(item => item.Node.OccurrenceKey == occurrence.Key);
+        SelectedName.Text = selectedRow?.Label ?? SceneNameDisplay.Project(occurrence.Label, "Mesh");
+        if (selectedRow is not null && SceneNameDisplay.Project(selectedRow.Node.Label, "") == "")
+        {
+            var ancestor = selectedRow;
+            var visited = new HashSet<string>(StringComparer.Ordinal);
+            while (ancestor.Node.ParentKey is { } parent && visited.Add(parent) && renderRows.TryGetValue(parent, out ancestor))
+            {
+                if (SceneNameDisplay.Project(ancestor.Node.Label, "") is not { Length: > 0 }) continue;
+                SelectedName.Text = ancestor.Label;
+                break;
+            }
+        }
+        Footer.Text = SelectedName.Text == selectedRow?.Label ? "" : $"Mesh group {mesh.GroupIndex:N0}";
         RenderSummary.Text = $"{mesh.Geometry.Primitives.Sum(item => item.Positions.Count):N0} vertices · {mesh.Geometry.Primitives.Sum(item => item.Indices.Count / 3):N0} triangles" + (occurrence.SourceVisibilityKnown && !occurrence.SourceVisible ? " · Hidden in source" : "");
         IdentityText.Text = occurrence.PlacementOrigin == RenderPlacementOrigin.ModelLocal
             ? $"Model-local placement\nMesh anchor {mesh.Identity.Key}\nGroup {mesh.GroupIndex}\nScene entity unavailable\nScene node unavailable"
@@ -637,8 +656,7 @@ public partial class SceneView
 
     public void SelectMeshes(IReadOnlyList<RenderMeshSelection> selected)
     {
-        SelectOccurrence(selected.LastOrDefault()?.OccurrenceKey);
-        SceneViewport.SetSelections(selected);
+        InspectOccurrence(selected.LastOrDefault()?.OccurrenceKey, true, selected);
         SelectionSummary.Text = selected.Count == 0 ? "" : $"{selected.Count:N0} selected · Ctrl+click to add";
         ExportSelectionButton.IsEnabled = selected.Count > 0;
         if (selected.LastOrDefault()?.PrimitiveKey is { } primitiveKey && selectedOccurrence is { } occurrence && renderSnapshot is { } source)
@@ -648,6 +666,12 @@ public partial class SceneView
             RenderSummary.Text = $"{primitive.Positions.Count:N0} vertices · {primitive.Indices.Count / 3:N0} triangles";
             var identities = mesh.MaterialsByPrimitive?.TryGetValue(primitiveKey, out var material) == true ? new[] { material } : [];
             MappedTextures.ItemsSource = BuildTextureRows(identities.Where(source.Materials.ContainsKey).Select(id => source.Materials[id]));
+            MappedTexturesPanel.Visibility = MappedTextures.Items.Count == 0 ? Visibility.Collapsed : Visibility.Visible;
+        }
+        if (selected.Count != 0 && compact && !inspectorVisible)
+        {
+            listVisible = false; inspectorVisible = true;
+            ApplyPanels();
         }
     }
 
@@ -751,7 +775,8 @@ public partial class SceneView
             var color = UsesSlot(graph?.BaseColor, slot);
             var opacity = UsesSlot(graph?.Opacity, slot) || UsesSlot(graph?.AlphaCutoff, slot);
             var usage = material.TexturesBySlot.GetValueOrDefault(slot)?.Surface.EncodedDds?.Info.IsCubeMap == true
-                ? "Reflection cube" : color && opacity ? "Colour / Opacity" : color ? "Colour" : opacity ? "Opacity" : null;
+                ? "Reflection cube" : color && graph?.BaseColor?.Operation == MaterialExpressionOperation.SceneRefraction
+                ? "Refraction" : color && opacity ? "Colour / Opacity" : color ? "Colour" : opacity ? "Opacity" : null;
             return new RenderTextureRow(material.Asset.Identity, slot, material.TexturesBySlot.GetValueOrDefault(slot), binding, usage)
                 { Failure = string.Join("\n", material.Asset.Diagnostics.Concat(material.Asset.SurfaceGraph?.Diagnostics ?? [])) };
         })).ToArray();
@@ -814,6 +839,8 @@ public partial class SceneView
             InvalidateTextureQuery();
             ClearLightingInspector();
             selectedOccurrence = null; SceneViewport.SetSelection(null); OpenModelButton.IsEnabled = false;
+            SelectionSummary.Text = "";
+            ExportSelectionButton.IsEnabled = false;
             SelectedName.Text = row.Label; RenderSummary.Text = ""; Footer.Text = "";
             MappedTextures.ItemsSource = null; TextureResults.ItemsSource = null; QueryTextures.IsEnabled = false;
             MappedTexturesPanel.Visibility = Visibility.Collapsed;
@@ -831,6 +858,12 @@ public partial class SceneView
         catch (Exception error) { RenderStatus.Text = error.Message; }
     }
     private async void MappedTextures_DoubleClick(object sender, MouseButtonEventArgs e)
+    {
+        if (e.OriginalSource is DependencyObject target && ItemsControl.ContainerFromElement(MappedTextures, target) is ListBoxItem)
+            await OpenMappedTextureAsync();
+    }
+
+    private async Task OpenMappedTextureAsync()
     {
         if (MappedTextures.SelectedItem is not RenderTextureRow { Texture: { } texture } row || renderSnapshot is not { } source) return;
         try

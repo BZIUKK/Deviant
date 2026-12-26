@@ -95,6 +95,7 @@ public partial class AudioWindow : Window, IAssetNavigator
         tools = audioTools ?? AudioToolPaths.Discover(applicationDirectory: AppContext.BaseDirectory);
         deviceProvider=outputDeviceProvider??new AudioOutputDeviceProvider();
         InitializeComponent();
+        Title = $"Deviant  ·  Build {typeof(AudioWindow).Module.ModuleVersionId.ToString("N")[..8]}";
         StringsHost.Content=stringsView;
         stringsView.RelatedNavigator=NavigateStringRelatedAsync;stringsView.RelatedLabelResolver=StringRelatedLabel;
         DdsHost.Content=ddsView;
@@ -271,6 +272,7 @@ public partial class AudioWindow : Window, IAssetNavigator
             if(old is not null)old.Updated-=Session_Updated;
             session = opened;
             admittedWorkspace = opened.Snapshot;
+            ResetPageHistory();
             workspace=null;
             committed=true;
             if(!sameSource)aliasDrafts.Clear();aliasEditorIdentity=null;
@@ -979,6 +981,13 @@ public partial class AudioWindow : Window, IAssetNavigator
     {try{await action();}catch(Exception error){StatusText.Text=error.Message;}}
     private void Window_PreviewKeyDown(object sender, KeyEventArgs e)
     {
+        var key = e.Key == Key.System ? e.SystemKey : e.Key;
+        if (Keyboard.Modifiers == ModifierKeys.Alt && key is Key.Left or Key.Right)
+        {
+            e.Handled = true;
+            if (!e.IsRepeat) _ = TrackLibraryTask(MoveHistoryAsync(key == Key.Left ? -1 : 1));
+            return;
+        }
         if(Keyboard.Modifiers!=ModifierKeys.None || IsTextEditing(Keyboard.FocusedElement as DependencyObject) || !IsPlayerShortcutFocus(Keyboard.FocusedElement as DependencyObject)) return;
         if (e.Key == Key.Space && CurrentRow is { } row && (row.CanPreview||row.CanPreviewPartial))
         { e.Handled=true; _=PlayerShortcutAsync(playing?.Identity==row.Identity && player.State!=NAudio.Wave.PlaybackState.Stopped ? ()=>Task.Run(player.Toggle) : ()=>StartPreviewAsync(row,row.CanPreviewPartial)); }

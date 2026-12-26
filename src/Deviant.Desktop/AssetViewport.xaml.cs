@@ -83,7 +83,11 @@ public partial class AssetViewport : UserControl, IAsyncDisposable
         InitializeMaterialResidency();
         LostKeyboardFocus += (_, _) => StopFlight();
         Loaded += (_, _) => { StartPresentationChecks(); RefreshHiddenAnimation(); };
-        IsVisibleChanged += (_, _) => RefreshHiddenAnimation();
+        IsVisibleChanged += (_, _) =>
+        {
+            if (!IsVisible) StopFlight();
+            RefreshHiddenAnimation();
+        };
         RenderView.Loaded += (_, _) => RefreshHiddenAnimation();
         RenderView.IsVisibleChanged += (_, _) => RefreshHiddenAnimation();
         Unloaded += (_, _) => { StopPresentationChecks(); StopFlight(); hiddenTimer.Stop(); };
@@ -440,14 +444,24 @@ public partial class AssetViewport : UserControl, IAsyncDisposable
     public void SetSelections(IEnumerable<RenderMeshSelection> selected)
     {
         Dispatcher.VerifyAccess();
-        meshSelections.Clear();
+        var next = new HashSet<RenderMeshSelection>();
         foreach (var item in selected)
             if (occurrences.TryGetValue(item.OccurrenceKey, out var occurrence) && (item.PrimitiveKey is null ||
                 snapshot!.Meshes[occurrence.GeometryKey].Geometry.Primitives.Any(p => p.Key == item.PrimitiveKey)))
-                meshSelections.Add(item);
+                next.Add(item);
+        if (meshSelections.SequenceEqual(next)) return;
+        var affected = new HashSet<string>(StringComparer.Ordinal);
+        foreach (var item in meshSelections)
+            if (!next.Contains(item)) affected.Add(item.OccurrenceKey);
+        foreach (var item in next)
+            if (!meshSelections.Contains(item)) affected.Add(item.OccurrenceKey);
+        meshSelections.Clear();
+        meshSelections.UnionWith(next);
         selection = meshSelections.LastOrDefault()?.OccurrenceKey;
         UpdateInteractionButtons();
-        foreach (var part in parts) UpdateAppearance(part);
+        foreach (var part in parts)
+            foreach (var instance in part.Occurrences)
+                if (affected.Contains(instance.Key)) { UpdateAppearance(part); break; }
         RenderView.InvalidateRender();
         MarkMaterialResidencyDirty();
     }
@@ -645,12 +659,8 @@ public partial class AssetViewport : UserControl, IAsyncDisposable
         if (FlyToggle.IsChecked != true) return;
         e.Handled = true;
         if (flyKeys.Count == 0) lastFlyTime = flyClock.Elapsed.TotalSeconds;
-        flyKeys.Add(e.Key);
-        if (!flyRendering)
-        {
-            CompositionTarget.Rendering += FlyTick;
-            flyRendering = true;
-        }
+        if (!flyKeys.Add(e.Key)) return;
+        flyRendering = true;
         RenderView.InvalidateRender();
     }
     private void KeyUpHandler(object sender, KeyEventArgs e)
@@ -687,7 +697,6 @@ public partial class AssetViewport : UserControl, IAsyncDisposable
     private void StopFlightFrames()
     {
         if (!flyRendering) return;
-        CompositionTarget.Rendering -= FlyTick;
         flyRendering = false;
     }
     private void StopFlight()

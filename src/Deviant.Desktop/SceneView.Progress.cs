@@ -117,7 +117,8 @@ public partial class SceneView
             ViewportProcessing is null || ViewportLoadingProgress is null ||
             ViewportLoadingStage is null || ViewportLoadingCount is null) return;
         var discovery = session?.Progress;
-        SceneCount.Text = discovery is null ? "" : $"{discovery.Available:N0} scenes";
+        SceneCount.Text = discovery is null ? "" : $"{discovery.Available:N0} indexed";
+        UpdateSceneActions();
         string stage;
         int completed, total;
         bool known;
@@ -165,7 +166,8 @@ public partial class SceneView
         else if (cancellingActivity) { stage = "Cancelling…"; known = false; }
         else if (largeLoadDecision is not null) { stage = "Continue loading this scene?"; known = false; }
         var update = new SceneActivityProgress(IsLoading, stage, completed, known ? total : 0);
-        var viewportLoading = sectionLoadingActive || renderLoadingActive || scenePipelineActive || regionsLoadingActive || IsStreamingSceneMaterials;
+        var needsMaterials = IsStreamingSceneMaterials && SceneViewport.ResidentVisibleMaterialPartCount < SceneViewport.VisibleMaterialPartCount;
+        var viewportLoading = sectionLoadingActive || renderLoadingActive || scenePipelineActive || regionsLoadingActive || needsMaterials;
         var hasGeometry = SceneViewport.HasVisibleGeometry;
         ViewportLoadingOverlay.Visibility = viewportLoading ? Visibility.Visible : Visibility.Collapsed;
         ViewportLoadingOverlay.IsHitTestVisible = false;

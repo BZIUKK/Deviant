@@ -45,7 +45,7 @@ public partial class AudioWindow
         if (closingInProgress || currentView != "scenes") return;
         if (!progress.IsActive) StatusText.Text = progress.Stage switch
         {
-            "Ready" => "Scene ready",
+            "Ready" => sceneView.CurrentRenderSnapshot is null ? "Scene list ready" : "Scene ready",
             "Cancelled" => "Scene loading cancelled",
             "Failed" => "Scene loading failed",
             _ => progress.Stage
@@ -114,7 +114,8 @@ public partial class AudioWindow
     private WorkspaceActivityProgress? GetWorkspaceActivity() => currentView switch
     {
         "scenes" => new(sceneView.ActivityProgress.IsActive, sceneView.ActivityProgress.Stage switch
-            { "Ready" => "Scene ready", "Cancelled" => "Scene loading cancelled", "Failed" => "Scene loading failed", var value => value },
+            { "Ready" => sceneView.CurrentRenderSnapshot is null ? "Scene list ready" : "Scene ready",
+              "Cancelled" => "Scene loading cancelled", "Failed" => "Scene loading failed", var value => value },
             sceneView.ActivityProgress.Completed, sceneView.ActivityProgress.Total),
         "model" => new(modelView.ActivityProgress.IsActive, modelView.ActivityProgress.Stage, modelView.ActivityProgress.Completed, modelView.ActivityProgress.Total),
         "physics" => new(physicsBusy, physicsStatus.Text),

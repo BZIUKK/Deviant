@@ -38,6 +38,7 @@ public partial class AudioWindow
         LibraryTab.Header = visible ? "Library" : "Home";
         AdvancedButton.Visibility = visible ? Visibility.Visible : Visibility.Collapsed;
         RefreshButton.IsEnabled = visible;
+        RefreshHistoryButtons();
         if (!visible && charactersInitialized && WorkspaceTabs.SelectedItem == CharactersTab) SelectLibraryTab();
     }
 

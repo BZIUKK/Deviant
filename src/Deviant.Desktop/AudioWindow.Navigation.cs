@@ -104,7 +104,7 @@ public partial class AudioWindow
         audioRelationships?.ClearBankGraphCache();audioRelationships=null;relationshipSession=null;
         animationLoadedRevision=null;inspectionNavigation.Children.Clear();
         if(snapshot.Records.Any(row=>row.Type==Deviant.Formats.Animation.AnimationDataReader.ResourceType))inspectionNavigation.Children.Add(new("Animation records","animation"));
-        if(snapshot.Records.Any(row=>row.Type==29))inspectionNavigation.Children.Add(new("Container sources","shader-picker"));
+        if(snapshot.Records.Any(row=>row.Type==29))inspectionNavigation.Children.Add(new("Shader sources","shader-picker"));
         if(snapshot.Records.Any(row=>row.Type==29))inspectionNavigation.Children.Add(new("Physics","physics-picker"));
         recordsView.SetCategories(inspectionNavigation.Children);
         bankNodes.Clear(); audioLanguageNodes.Clear(); stringLanguageNodes.Clear();
@@ -129,7 +129,7 @@ public partial class AudioWindow
         foreach (var language in stringsView.CurrentSession?.Languages ?? [])
             if (!stringLanguageNodes.ContainsKey(language)) { var node = new NavigationItem(language,"strings") { Language=language }; stringLanguageNodes.Add(language,node); stringLanguageNavigation.Children.Add(node); }
     }
-    private void ShowBrowse(string view)
+    private void ShowBrowse(string view, RenderTextureSelection? linkedTexture = null)
     {
         if (!RequireWorkspaceNavigation()) return;
         var enteringAudio = view == "audio" && currentView != "audio";
@@ -138,9 +138,12 @@ public partial class AudioWindow
         if (view != "physics") SuspendPhysics();
         PhysicsHost.Visibility = view == "physics" ? Visibility.Visible : Visibility.Collapsed;
         if (view != "textures") PauseTextureWorkForNavigation();
-        if (view is not ("scenes" or "model")) PauseSceneWorkForNavigation(lightweight: view == "records");
+        if (view is not ("scenes" or "model"))
+            PauseSceneWorkForNavigation(lightweight: view == "records" ||
+                linkedTexture is not null && currentView == "scenes" && CanParkForTexture());
         if (view != "buffer") PauseCommonGroupsForNavigation();
         currentView = view;
+        RememberPage(new(view, Texture: linkedTexture));
         if (view == "records") recordsView.SetCategories(inspectionNavigation.Children);
         if (view == "audio")
         {
@@ -188,7 +191,11 @@ public partial class AudioWindow
         if (view == "animation") { await ShowAnimationAsync(token); return; }
         var choice = view is "shader-picker" or "physics-picker"
             ? ContainerChoiceDialog.Read(this, session.Snapshot) : null;
-        if (choice is null) return;
+        if (choice is null)
+        {
+            if (!token.IsCancellationRequested) SelectExplorerView(currentView == "library" ? libraryView : currentView);
+            return;
+        }
         token.ThrowIfCancellationRequested();
         if (view == "shader-picker") await InspectShaderResourceAsync(choice, token);
         else await InspectPhysicsAsync(choice, token);
@@ -201,6 +208,7 @@ public partial class AudioWindow
         PauseSceneWorkForNavigation(lightweight: true);
         PauseTextureWorkForNavigation();
         currentView="home";HomeHost.Visibility=Visibility.Visible;LibraryHost.Visibility=ContentHost.Visibility=AudioStatusPanel.Visibility=Visibility.Collapsed;
+        RememberPage(new("home"));
         SelectExplorerView("home");
         BookmarkButton.IsEnabled=SaveFilterButton.IsEnabled=false;UpdatePlaybackPresentation();
         UpdateExplorerStatus();
@@ -354,6 +362,7 @@ public partial class AudioWindow
         SuspendPhysics();
         PauseTextureWorkForNavigation();
         currentView="library";libraryView=view;displayedCollection=collectionId;
+        RememberPage(new(view, collectionId));
         HomeHost.Visibility=ContentHost.Visibility=AudioStatusPanel.Visibility=Visibility.Collapsed;LibraryHost.Visibility=Visibility.Visible;
         BookmarkButton.IsEnabled=SaveFilterButton.IsEnabled=false;
         var names=libraryState.Workspaces.ToDictionary(item=>item.Id,item=>item.Label);
@@ -366,7 +375,15 @@ public partial class AudioWindow
             "collections"=>libraryState.Collections.Select(item=>new LibraryRow(item.Name,"User collection","",$"{item.Bookmarks.Count:N0} bookmarks",CollectionId:item.Id)),
             _=>libraryState.Bookmarks.Where(item=>view!="collection"||collection?.Bookmarks.Contains(item.Id)==true).Select(item=>new LibraryRow(item.Label,item.View,names.GetValueOrDefault(item.WorkspaceId,"Workspace"),RevisionStatus(item.WorkspaceId,item.Revision),item.WorkspaceId,item.Identity,item.Revision,item.Id))
         };
-        var visible=rows.ToArray();LibraryList.ItemsSource=visible;LibraryEmpty.Text=visible.Length==0?view=="filters"?"Save a filter from Audio or Dialogue & Strings.":view=="collections"?"Create a collection for your bookmarks.":"Bookmark an asset to return to it later.":"";
+        var visible=rows.ToArray();LibraryList.ItemsSource=visible;
+        LibraryEmpty.Text=visible.Length==0 ? view switch
+        {
+            "filters" => "Set filters in Audio, Textures or Dialogue & Strings, then choose Save filter.",
+            "collections" => "Create a collection to group your bookmarks.",
+            "collection" => "Add a bookmark to this collection from Bookmarks.",
+            "recent" => "Select an asset to see it here next time.",
+            _ => "Select an asset, then choose Bookmark to return to it here."
+        } : "";
         UpdatePlaybackPresentation();
         UpdateWorkspaceStatus();
     }

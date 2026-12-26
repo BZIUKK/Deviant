@@ -23,19 +23,21 @@
         <Border DockPanel.Dock="Top" Padding="10,8" BorderBrush="{DynamicResource ControlBorder}" BorderThickness="0,0,0,1">
             <DockPanel>
                 <StackPanel Orientation="Horizontal" DockPanel.Dock="Left">
+                    <Button x:Name="HistoryBack" Content="←" FontSize="17" Padding="8,2" Click="HistoryBack_Click" ToolTip="Back (Alt+Left)" AutomationProperties.Name="Back" IsEnabled="False"/>
+                    <Button x:Name="HistoryForward" Content="→" FontSize="17" Padding="8,2" Click="HistoryForward_Click" ToolTip="Forward (Alt+Right)" AutomationProperties.Name="Forward" IsEnabled="False"/>
                     <Button Content="Home" Click="Home_Click" />
                     <Button x:Name="OpenButton" Content="Open archive" Click="Open_Click" />
                     <Button x:Name="RefreshButton" Content="Refresh" Click="Refresh_Click" />
-                    <TextBlock x:Name="SourceLabel" VerticalAlignment="Center" Margin="10,0,0,0" Text="Home" />
+                    <TextBlock x:Name="SourceLabel" MaxWidth="155" TextTrimming="CharacterEllipsis" ToolTip="{Binding Text, RelativeSource={RelativeSource Self}}" VerticalAlignment="Center" Margin="10,0,0,0" Text="Home" />
                     <Button x:Name="BookmarkButton" Content="Bookmark" Click="Bookmark_Click" IsEnabled="False" Margin="12,0,0,0" />
                     <Button x:Name="SaveFilterButton" Content="Save filter" Click="SaveFilter_Click" IsEnabled="False" />
                 </StackPanel>
-                <StackPanel Orientation="Horizontal" HorizontalAlignment="Right">
+                <WrapPanel HorizontalAlignment="Right">
                     <StackPanel x:Name="StringsPlayerSummary" Visibility="Collapsed" Orientation="Horizontal" VerticalAlignment="Center"><TextBlock x:Name="StringsPlayingLabel" Margin="6,0"/><Button Content="Pause" Click="Pause_Click"/><Button Content="Stop" Click="Stop_Click"/></StackPanel>
                     <Button Content="Cache &amp; memory" Click="Cache_Click" />
                     <Button Content="Diagnostics" Click="Diagnostics_Click" />
                     <Button x:Name="AdvancedButton" Visibility="Collapsed" Content="Advanced" Click="Advanced_Click" />
-                </StackPanel>
+                </WrapPanel>
             </DockPanel>
         </Border>
         <Border x:Name="ApplicationStatusBar" DockPanel.Dock="Bottom" Padding="10,6" MinHeight="44" BorderBrush="{DynamicResource ControlBorder}" BorderThickness="0,1,0,0">

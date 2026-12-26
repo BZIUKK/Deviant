@@ -17,7 +17,8 @@
    <h:DirectionalLight3D Color="#E8E8E8" Direction="-1,-2,-1" />
    <h:DirectionalLight3D Color="#707E98" Direction="1,-0.3,1" />
   </h:Viewport3DX>
-  <WrapPanel HorizontalAlignment="Left" VerticalAlignment="Top" Margin="8">
+  <StackPanel HorizontalAlignment="Left" VerticalAlignment="Top" Margin="8">
+  <WrapPanel>
    <ComboBox x:Name="InspectionMode" Width="112" SelectedIndex="0" Margin="0,0,4,0"
              ToolTip="Viewport shading" AutomationProperties.Name="Viewport shading" SelectionChanged="InspectionModeChanged">
     <ComboBoxItem Content="Material"/>
@@ -29,7 +30,25 @@
    </ComboBox>
    <Button Content="Frame" Padding="10,4" Click="FrameClicked" />
    <Button Content="Selection" Padding="10,4" Margin="4,0,0,0" Click="SelectionClicked" />
-   <ToggleButton x:Name="FlyToggle" Content="Fly" ToolTip="Hold the right mouse button to look. Use W, A, S, D, Q and E to move, and Shift to move faster." Padding="10,4" Margin="4,0,0,0" Checked="FlyEnabled" Unchecked="FlyDisabled" />
+   <ToggleButton x:Name="FlyToggle" Content="Fly" ToolTip="Right-drag to look. Move with W, A, S, D, Q and E. Hold Shift to move faster." Padding="10,4" Margin="4,0,0,0" Checked="FlyEnabled" Unchecked="FlyDisabled">
+    <ToggleButton.Template>
+     <ControlTemplate TargetType="ToggleButton">
+      <Border x:Name="FlyBackground" Padding="{TemplateBinding Padding}" Background="{DynamicResource ControlBackground}" BorderBrush="{DynamicResource ControlBorder}" BorderThickness="1" CornerRadius="4">
+       <TextBlock x:Name="FlyLabel" Text="Fly" Foreground="{DynamicResource WindowForeground}" VerticalAlignment="Center" HorizontalAlignment="Center"/>
+      </Border>
+      <ControlTemplate.Triggers>
+       <Trigger Property="IsChecked" Value="True">
+        <Setter TargetName="FlyBackground" Property="Background" Value="{DynamicResource SelectionBackground}"/>
+        <Setter TargetName="FlyBackground" Property="BorderBrush" Value="{DynamicResource AccentBrush}"/>
+        <Setter TargetName="FlyLabel" Property="Text" Value="Flying"/>
+        <Setter TargetName="FlyLabel" Property="Foreground" Value="{DynamicResource SelectionForeground}"/>
+       </Trigger>
+       <Trigger Property="IsMouseOver" Value="True"><Setter TargetName="FlyBackground" Property="BorderBrush" Value="{DynamicResource FocusBorder}"/></Trigger>
+       <Trigger Property="IsEnabled" Value="False"><Setter TargetName="FlyBackground" Property="Opacity" Value=".55"/></Trigger>
+      </ControlTemplate.Triggers>
+     </ControlTemplate>
+    </ToggleButton.Template>
+   </ToggleButton>
    <TextBlock Text="Speed" Foreground="#DFE6EF" VerticalAlignment="Center" Margin="8,0,4,0" />
    <Slider x:Name="FlySpeed" Minimum="0.1" Maximum="5" Value="1" Width="80" VerticalAlignment="Center"
            IsEnabled="{Binding IsChecked, ElementName=FlyToggle}" ToolTip="Flight speed" />
@@ -37,6 +56,18 @@
    <Button x:Name="IsolateObjectsButton" Content="Isolate" ToolTip="Show only the selected objects" Padding="10,4" Margin="4,0,0,0" Click="IsolateSelectedClicked" IsEnabled="False" />
    <Button x:Name="RestoreObjectsButton" Content="Restore" ToolTip="Restore manually hidden objects" Padding="10,4" Margin="4,0,0,0" Click="RestoreVisibilityClicked" IsEnabled="False" />
   </WrapPanel>
+  <TextBlock HorizontalAlignment="Left" Margin="0,5,0,0" Padding="8,4" TextWrapping="Wrap"
+             Background="#B3000000" Foreground="#DFE6EF" IsHitTestVisible="False" FontSize="12"
+             Text="WASD move   ·   Q/E down/up   ·   Shift faster   ·   Right-drag look">
+   <TextBlock.Style><Style TargetType="TextBlock">
+    <Setter Property="Visibility" Value="Collapsed"/>
+    <Style.Triggers><MultiDataTrigger><MultiDataTrigger.Conditions>
+     <Condition Binding="{Binding IsChecked, ElementName=FlyToggle}" Value="True"/>
+     <Condition Binding="{Binding IsKeyboardFocusWithin, ElementName=RenderView}" Value="True"/>
+    </MultiDataTrigger.Conditions><Setter Property="Visibility" Value="Visible"/></MultiDataTrigger></Style.Triggers>
+   </Style></TextBlock.Style>
+  </TextBlock>
+  </StackPanel>
   <TextBlock x:Name="StatusText" HorizontalAlignment="Left" VerticalAlignment="Bottom" Margin="10"
    Foreground="#DFE6EF" IsHitTestVisible="False" />
  </Grid>

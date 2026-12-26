@@ -433,6 +433,8 @@ public partial class SceneView : UserControl, IAsyncDisposable
     {
         SceneTabs.SelectedIndex = 1;
         SelectBranchForNode(node, associatedEntity);
+        SelectionSummary.Text = "";
+        ExportSelectionButton.IsEnabled = false;
         selectedOccurrence = null;
         SceneViewport.SetSelection(null);
         OpenModelButton.IsEnabled = false;
@@ -648,12 +650,22 @@ public partial class SceneView : UserControl, IAsyncDisposable
     private void Cancel_Click(object sender, RoutedEventArgs e) { queriesSuspended = true; catalogRefreshPending = false; catalogRefreshTimer.Stop(); cancellingActivity = IsLoading; SceneViewport?.PauseMaterialStreaming(); largeLoadDecision?.TrySetCanceled(); exportCancellation?.Cancel(); searchTimer.Stop(); queryCancellation?.Cancel(); loadCancellation?.Cancel(); discoveryCancellation?.Cancel(); automaticDiscoveryCancellation?.Cancel(); textureCancellation?.Cancel(); renderCancellation?.Cancel(); scenePipelineCancellation?.Cancel(); session?.CancelDiscovery(); UpdateLoadingProgress(); }
     private async void Rows_DoubleClick(object sender, MouseButtonEventArgs e)
     {
-        if (Rows.SelectedItem is not SceneCatalogRow row) return;
+        if (e.OriginalSource is DependencyObject target && ItemsControl.ContainerFromElement(Rows, target) is ListBoxItem)
+            await LoadSelectedSceneAsync();
+    }
+    private async Task LoadSelectedSceneAsync()
+    {
+        if (!LoadSceneButton.IsEnabled || Rows.SelectedItem is not SceneCatalogRow row) return;
+        RegionPanel.Visibility = ExportPanel.Visibility = Visibility.Collapsed;
         try { await LoadSceneAsync(row.Identity, lifetime.Token); }
         catch (OperationCanceledException) { Status.Text = "Scene load cancelled"; }
         catch (Exception error) { Status.Text = error.Message; }
     }
-    private void Rows_SelectionChanged(object sender, SelectionChangedEventArgs e) { if (Rows.SelectedItem is SceneCatalogRow row) Status.Text = row.Label; }
+    private void Rows_SelectionChanged(object sender, SelectionChangedEventArgs e)
+    {
+        if (!updating && Rows.SelectedItem is SceneCatalogRow row) Status.Text = row.Label;
+        UpdateSceneActions();
+    }
     private void Hierarchy_SelectionChanged(object sender, RoutedPropertyChangedEventArgs<object> e) { if (!selectingTree && e.NewValue is SceneTreeRow row) SelectNode(row.Node, null); }
     private async void References_DoubleClick(object sender, MouseButtonEventArgs e) => await OpenSelectedReferenceAsync();
     private async void OpenReference_Click(object sender, RoutedEventArgs e) => await OpenSelectedReferenceAsync();

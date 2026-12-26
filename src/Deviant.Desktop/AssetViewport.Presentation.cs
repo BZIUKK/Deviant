@@ -30,9 +30,13 @@ public partial class AssetViewport
 
     private void CheckPresentation(object? sender, EventArgs args)
     {
-        if (disposed || !RenderView.IsVisible || RenderView.EnableSwapChainRendering ||
+        if (disposed || !RenderView.IsVisible ||
             RenderView.RenderHost is not { IsRendering: true } host || deferredHost is not null) return;
 
+        // Integrate on the same composition turn as the draw. Subscribing a
+        // separate handler on key-down runs it after the canvas presents.
+        if (flyRendering) FlyTick(sender, args);
+        if (RenderView.EnableSwapChainRendering) return;
         if (!ReferenceEquals(presentationCanvas?.RenderHost, host))
             presentationCanvas = FindCanvas(RenderView);
         if (presentationCanvas?.Source is not D3DImage image || !image.IsFrontBufferAvailable) return;

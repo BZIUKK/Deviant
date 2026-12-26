@@ -235,10 +235,11 @@ public partial class AudioWindow
         finally { updatingWorkspaceTab = false; }
         var navigation = existingNavigation ?? (enteringCharacters ? BeginNavigation() : (navigationGeneration, navigationCancellation.Token));
         using var linked = CancellationTokenSource.CreateLinkedTokenSource(token, navigation.Token);
-        currentView = "characters";
-        SelectExplorerView("characters");
         audioDialogueCancellation?.Cancel(); SuspendPhysics();
         if (enteringCharacters) { PauseTextureWorkForNavigation(); PauseSceneWorkForNavigation(); }
+        currentView = "characters";
+        RememberPage(new("characters"));
+        SelectExplorerView("characters");
         AudioStatusPanel.Visibility = Visibility.Collapsed;
         BookmarkButton.IsEnabled = SaveFilterButton.IsEnabled = false;
         UpdateWorkspaceStatus();

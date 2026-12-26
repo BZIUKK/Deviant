@@ -174,8 +174,18 @@ public partial class AudioWindow
         await ShowScenesAsync(linked.Token);
     }
 
-    private Task OpenRenderedTextureAsync(RenderTexture texture, SourceRevision revision, CancellationToken token) =>
-        OpenRenderedTextureAsync(RenderTextureSelection.From(texture, revision, "Texture"), token);
+    private Task OpenRenderedTextureAsync(RenderTexture texture, SourceRevision revision, CancellationToken token)
+    {
+        var selected = RenderTextureSelection.From(texture, revision, "Texture");
+        var row = session?.Snapshot.FindRecord(selected.SourceIdentity.Ordinal);
+        return OpenRenderedTextureAsync(selected with { Label = row is null ? "Texture" : $"Texture {row.Id:X8}" }, token);
+    }
+
+    // An exact material link uses a selective preview. Keep one settled source
+    // only while its CPU budget can also accommodate source and metadata reads.
+    private bool CanParkForTexture() => renderMemoryBudget is { } budget &&
+        budget.MaximumBytes - budget.UsedBytes >= NativeTextureSession.MaximumRetainedSourceBytes +
+            NativeTextureSession.MaximumMetadataScratchBytes + 32L * 1024 * 1024;
 
     private async Task OpenRenderedTextureAsync(RenderTextureSelection selection, CancellationToken token)
     {
@@ -187,7 +197,7 @@ public partial class AudioWindow
             throw new ArchiveException("SourceChanged", "The texture belongs to another archive revision.");
         var navigation = BeginNavigation();
         using var linked = CancellationTokenSource.CreateLinkedTokenSource(token, navigation.Token);
-        ShowBrowse("textures");
+        ShowBrowse("textures", selection);
         await sceneNavigationDrain.WaitAsync(linked.Token);
         await textureNavigationDrain.WaitAsync(linked.Token);
         await EnsureNativeTextureSourceAsync(current, linked.Token);
@@ -195,6 +205,17 @@ public partial class AudioWindow
         var budget = renderMemoryBudget ?? throw new InvalidOperationException("The asset session is unavailable.");
         await textureExplorer.LoadNativeSelectionAsync(textureNative ?? throw new InvalidOperationException("Textures are unavailable."),
             cache, selection.SourceIdentity, selection.NativeIdentity, selection.CatalogIdentity, budget, selection.Label, linked.Token);
+        if (parkedScene is not null && textureExplorer.PreviewFailure?.Code == "AssetMemoryLimit" &&
+            navigation.Generation == navigationGeneration && textureExplorer.SelectedIdentity == selection.SourceIdentity)
+        {
+            ForgetParkedScene();
+            sceneNavigationDrain = ReleaseSceneViewsAsync(sceneNavigationDrain, Task.CompletedTask);
+            await sceneNavigationDrain.WaitAsync(linked.Token);
+            linked.Token.ThrowIfCancellationRequested();
+            if (navigation.Generation != navigationGeneration || textureExplorer.SelectedIdentity != selection.SourceIdentity) return;
+            await textureExplorer.LoadNativeSelectionAsync(textureNative, cache, selection.SourceIdentity,
+                selection.NativeIdentity, selection.CatalogIdentity, budget, selection.Label, linked.Token);
+        }
         if (ReferenceEquals(current, session) && navigation.Generation == navigationGeneration && currentView == "textures")
             _ = TrackLibraryTask(AttachLinkedTextureCatalogsAsync(current, navigation.Generation, navigation.Token));
     }
@@ -265,8 +286,7 @@ public partial class AudioWindow
             try
             {
                 bool captured = CaptureSceneReturnState();
-                // Keep at most one already admitted viewport during a short visit
-                // to a page that does not need the shared asset or GPU budgets.
+                // Keep at most one settled viewport for a short navigation detour.
                 if (lightweight && captured && !sceneView.IsLoading && sceneRenderer is not null &&
                     sceneView.CurrentRenderSnapshot is { } source && sceneView.CanRetainScene(source))
                 {
