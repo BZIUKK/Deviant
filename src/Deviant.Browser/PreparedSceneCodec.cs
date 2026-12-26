@@ -433,7 +433,7 @@ public static class PreparedSceneCodec
             visited.Add(value, index); return index;
         }
         int color = Add(graph.BaseColor), opacity = Add(graph.Opacity), cutoff = Add(graph.AlphaCutoff);
-        return new(nodes.ToArray(), color, opacity, cutoff, graph.RequiredInputs.ToArray(), graph.TextureSlots.ToArray(), graph.Diagnostics.ToArray(), graph.IsUnlit);
+        return new(nodes.ToArray(), color, opacity, cutoff, graph.RequiredInputs.ToArray(), graph.TextureSlots.ToArray(), graph.Diagnostics.ToArray(), graph.IsUnlit, graph.IsHighlightOverlay);
     }
     private static MaterialSurfaceGraph? UnpackGraph(GraphRow? graph)
     {
@@ -447,7 +447,8 @@ public static class PreparedSceneCodec
                 row.Constants, row.Input, row.Slot, row.Components, row.Extent);
         }
         MaterialExpression? Get(int index) => index == -1 ? null : index >= 0 && index < nodes.Length ? nodes[index] : throw new InvalidDataException("The prepared expression root is invalid.");
-        return new(Get(graph.Color), Get(graph.Opacity), Get(graph.Cutoff), graph.Inputs, graph.Slots, graph.Diagnostics) { IsUnlit = graph.IsUnlit };
+        return new(Get(graph.Color), Get(graph.Opacity), Get(graph.Cutoff), graph.Inputs, graph.Slots, graph.Diagnostics)
+        { IsUnlit = graph.IsUnlit, IsHighlightOverlay = graph.IsHighlightOverlay };
     }
 
     private static bool MaterialsComplete(Manifest manifest)
@@ -552,7 +553,7 @@ public static class PreparedSceneCodec
     private sealed record ExpressionRow(MaterialExpressionOperation Operation, MaterialValueType Type, int[] Arguments,
         float[]? Constants, MaterialInput? Input, int? Slot, string? Components, DecodedExtent? Extent);
     private sealed record GraphRow(ExpressionRow[] Nodes, int Color, int Opacity, int Cutoff, MaterialInput[] Inputs,
-        int[] Slots, string[] Diagnostics, bool IsUnlit);
+        int[] Slots, string[] Diagnostics, bool IsUnlit, bool IsHighlightOverlay);
     private enum TextureEncodingKind { Rgba8, Dds, BackedRgba8 }
     private sealed record TextureRow(ResourceIdentity Identity, string RgbaSha256, ResourceIdentity? SourceIdentity,
         ResourceIdentity? CatalogIdentity, bool Resized, NativeTextureSamplingProfile? Sampling,

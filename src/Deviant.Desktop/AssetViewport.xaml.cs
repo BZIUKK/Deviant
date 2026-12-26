@@ -111,8 +111,10 @@ public partial class AssetViewport : UserControl, IAsyncDisposable
     public event EventHandler? VisibilityChangedByUser;
     public IReadOnlyList<RenderMeshSelection> SelectedMeshes => meshSelections.ToArray();
     internal bool UseSelectionTint { get; set; } = true;
+    private bool modelControls;
     internal void InitializeModelControls()
     {
+        modelControls = true;
         void ShowSpeed() => FlySpeed.Visibility = FlyToggle.IsChecked == true ? Visibility.Visible : Visibility.Collapsed;
         FlyToggle.Checked += (_, _) => ShowSpeed();
         FlyToggle.Unchecked += (_, _) => ShowSpeed();
@@ -133,9 +135,9 @@ public partial class AssetViewport : UserControl, IAsyncDisposable
     private int? visibleOccurrences, visibleMeshes;
     private void InvalidateVisibleCounts() => visibleOccurrences = visibleMeshes = null;
     public int VisibleOccurrenceCount => visibleOccurrences ??= occurrences.Keys.Count(visibility.IsVisible);
-    public int VisiblePartCount => parts.Sum(part => part.Occurrences.Count(row => visibility.IsVisible(row.Key)));
+    public int VisiblePartCount => parts.Where(IsLayerVisible).Sum(part => part.Occurrences.Count(row => visibility.IsVisible(row.Key)));
     public bool HasVisibleGeometry => parts.Any(part => part.Model.Visibility == Visibility.Visible);
-    public int VisibleMeshCount => visibleMeshes ??= parts.Where(part => part.Occurrences.Any(row => visibility.IsVisible(row.Key)))
+    public int VisibleMeshCount => visibleMeshes ??= parts.Where(part => IsLayerVisible(part) && part.Occurrences.Any(row => visibility.IsVisible(row.Key)))
         .Select(part => part.GeometryKey ?? part.PrimitiveKey).Distinct(StringComparer.Ordinal).Count();
     public bool IsHiddenAnimationRunning => hiddenTimer.IsEnabled;
     public bool ShowHidden
@@ -266,7 +268,10 @@ public partial class AssetViewport : UserControl, IAsyncDisposable
                         model.OctreeManager = new InstancingModel3DOctreeManager();
                         model.CullMode = SharpDX.Direct3D11.CullMode.None; model.IsHitTestVisible = true;
                         var partMaterial = job.Material.Retain(); leases.Add(partMaterial);
-                        var part = new Part(model, job.Rows, keys, job.Primitive.Key, job.Mesh.Key, job.Submesh, geometry, partMaterial);
+                        bool highlight = modelControls && job.Mesh.MaterialsByPrimitive?.TryGetValue(job.Primitive.Key, out var materialId) == true &&
+                            source.Materials.GetValueOrDefault(materialId)?.Asset.SurfaceGraph?.IsHighlightOverlay == true;
+                        if (highlight) ShowHighlights.Visibility = Visibility.Visible;
+                        var part = new Part(model, job.Rows, keys, job.Primitive.Key, job.Mesh.Key, job.Submesh, geometry, partMaterial, highlight);
                         ApplyInstances(part);
                         parts.Add(part);
                         visibleMeshes = null;
@@ -355,6 +360,9 @@ public partial class AssetViewport : UserControl, IAsyncDisposable
             await FlushUploadsAsync();
             await instanceBatch.FlushAsync(cancellation.Token);
             CheckCurrent();
+            // A standalone effect mesh must still have a visible initial preview.
+            if (!append && parts.Count > 0 && parts.All(part => part.Highlight))
+                ShowHighlights.IsChecked = true;
             if (!append || !cameraEdited && source.Materials.Count == 0)
             {
                 FrameRegion();
@@ -546,13 +554,23 @@ public partial class AssetViewport : UserControl, IAsyncDisposable
         TexCoordOffset = Numerics.Vector2.Zero
     };
 
+    private bool IsLayerVisible(Part part) => !part.Highlight || ShowHighlights.IsChecked == true;
+
+    private void HighlightsChanged(object sender, RoutedEventArgs e)
+    {
+        InvalidateVisibleCounts();
+        foreach (var part in parts)
+            if (part.Highlight) ApplyInstances(part);
+        RenderView.InvalidateRender();
+    }
+
     private void ApplyInstances(Part part)
     {
         var indices = Enumerable.Range(0, part.Occurrences.Count).Where(i => visibility.IsVisible(part.Occurrences[i].Key)).ToArray();
         part.Model.Instances = indices.Select(i => ViewportGeometry.NativeMatrix(part.Occurrences[i].World)).ToArray();
         part.Model.InstanceIdentifiers = indices.Select(i => part.Identifiers[i]).ToArray();
         UpdateAppearance(part);
-        part.Model.Visibility = indices.Length == 0 ? Visibility.Collapsed : Visibility.Visible;
+        part.Model.Visibility = indices.Length == 0 || !IsLayerVisible(part) ? Visibility.Collapsed : Visibility.Visible;
     }
     public void FrameSelection()
     { if (selection is not null && occurrences.TryGetValue(selection, out var row)) Frame(row.WorldBounds); }
@@ -776,6 +794,8 @@ public partial class AssetViewport : UserControl, IAsyncDisposable
         refraction?.Dispose(); refraction = null;
         InvalidateVisibleCounts();
         parts.Clear(); loadedGeometryKeys.Clear(); instanceKeys.Clear(); occurrences.Clear(); visibility.Clear(); manuallyHiddenCount = 0; isolatedObjects = null; rendererIssues.Clear(); selection = null; meshSelections.Clear();
+        ShowHighlights.Visibility = Visibility.Collapsed;
+        ShowHighlights.IsChecked = false;
         UpdateInteractionButtons();
         for (int i = leases.Count - 1; i >= 0; i--) leases[i].Dispose();
         leases.Clear(); residencyRetirements.Clear(); snapshot = null; StatusText.Text = "";
@@ -803,7 +823,8 @@ public partial class AssetViewport : UserControl, IAsyncDisposable
     }
     private sealed record Part(InstancingMeshGeometryModel3D Model, IReadOnlyList<RenderOccurrence> Occurrences,
         IReadOnlyList<Guid> Identifiers, string PrimitiveKey, string? GeometryKey = null, GeometrySubmesh? Submesh = null,
-        AssetViewportService.GeometryLease? GeometryLease = null, AssetViewportService.MaterialLease? MaterialLease = null);
+        AssetViewportService.GeometryLease? GeometryLease = null, AssetViewportService.MaterialLease? MaterialLease = null,
+        bool Highlight = false);
     private sealed record PendingGeometry(Task<AssetViewportService.GeometryLease> Geometry, RenderMesh Mesh,
         MeshPrimitive Primitive, GeometrySubmesh Submesh, RenderOccurrence[] Rows, AssetViewportService.MaterialLease Material);
 

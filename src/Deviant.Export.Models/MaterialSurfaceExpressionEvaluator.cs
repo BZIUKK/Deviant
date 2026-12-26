@@ -551,7 +551,8 @@ public sealed class MaterialSurfaceExpressionEvaluator
         MaterialInput.Uv0 or MaterialInput.Uv1 or MaterialInput.Uv2 or MaterialInput.Uv3 => 2,
         MaterialInput.WorldPosition or MaterialInput.WorldNormal or MaterialInput.ViewDirection or MaterialInput.ViewNormal or
             MaterialInput.ViewSpaceEyeDirection or MaterialInput.ViewShadingNormal or
-            MaterialInput.WorldEyeDirection or MaterialInput.WorldShadingNormal => 3,
+            MaterialInput.WorldEyeDirection or MaterialInput.WorldShadingNormal or
+            MaterialInput.ViewTangent or MaterialInput.ViewBinormal => 3,
         MaterialInput.VertexColor => 4,
         MaterialInput.ViewDepth or MaterialInput.SceneViewDepth => 1,
         _ => throw InvalidGraph("The material input is unsupported.")

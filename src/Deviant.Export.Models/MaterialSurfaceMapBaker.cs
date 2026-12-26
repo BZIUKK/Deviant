@@ -53,7 +53,8 @@ public static class MaterialSurfaceMapBaker
             using var preflightTiming = AssetLoadDiagnostics.Measure("BakePreflight", diagnosticKey);
             if (inputs.Any(input => input is MaterialInput.ViewDepth or MaterialInput.ViewDirection or MaterialInput.ViewNormal or
                 MaterialInput.SceneViewDepth or MaterialInput.ViewSpaceEyeDirection or MaterialInput.ViewShadingNormal or
-                MaterialInput.WorldEyeDirection or MaterialInput.WorldShadingNormal))
+                MaterialInput.WorldEyeDirection or MaterialInput.WorldShadingNormal or
+                MaterialInput.ViewTangent or MaterialInput.ViewBinormal))
                 throw new InvalidDataException("The surface depends on the viewing position or camera; it cannot be represented by a fixed UV map.");
             foreach (var slot in slots)
                 if (!textures.TryGetValue(slot, out var texture) || texture.Surface.IsHdr || texture.Sampling.ComparisonEnabled)

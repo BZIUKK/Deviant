@@ -17,7 +17,9 @@ public sealed record CompiledMaterialGraph(string Declarations, string Body, str
 /// <summary>Emits shader expressions from bounded, typed material data.</summary>
 public static class MaterialGraphCompiler
 {
-    public const int MaximumTextureSlots = 16;
+    // D3D11 has 128 pixel shader resource slots. Graph textures occupy t64–t127.
+    // Sampler states are shared independently and still checked against s1–s15.
+    public const int MaximumTextureSlots = 64;
     public const int MaximumNodes = 4096;
     public const int MaximumDepth = MaximumNodes;
     public const int MaximumSourceCharacters = 128 * 1024;
@@ -31,7 +33,8 @@ public static class MaterialGraphCompiler
         { MaterialInput.Uv0, MaterialInput.Uv1, MaterialInput.Uv2, MaterialInput.Uv3,
             MaterialInput.WorldPosition, MaterialInput.VertexColor, MaterialInput.WorldNormal, MaterialInput.ViewDirection, MaterialInput.ViewNormal,
             MaterialInput.ViewDepth, MaterialInput.SceneViewDepth, MaterialInput.ViewSpaceEyeDirection, MaterialInput.ViewShadingNormal,
-            MaterialInput.WorldShadingNormal, MaterialInput.WorldEyeDirection };
+            MaterialInput.WorldShadingNormal, MaterialInput.WorldEyeDirection,
+            MaterialInput.ViewTangent, MaterialInput.ViewBinormal };
         var diagnostics = new List<string>();
         var slots = new SortedSet<int>();
         var cubeSlots = new HashSet<int>();
@@ -230,6 +233,8 @@ public static class MaterialGraphCompiler
                         MaterialInput.WorldShadingNormal => (MaterialValueType.Vector3, "normal"),
                         MaterialInput.WorldEyeDirection => (MaterialValueType.Vector3, "normalize(vEyePos - input.wp.xyz)"),
                         MaterialInput.ViewNormal => (MaterialValueType.Vector3, "normalize(mul(normalize(input.n), (float3x3)mView))"),
+                        MaterialInput.ViewTangent => (MaterialValueType.Vector3, "normalize(mul(input.t1, (float3x3)mView))"),
+                        MaterialInput.ViewBinormal => (MaterialValueType.Vector3, "normalize(mul(input.t2, (float3x3)mView))"),
                         MaterialInput.ViewShadingNormal => (MaterialValueType.Vector3, "normalize(mul(normal, (float3x3)mView))"),
                         MaterialInput.ViewSpaceEyeDirection => (MaterialValueType.Vector3, "normalize(-input.sp.xyz)"),
                         MaterialInput.ViewDirection => (MaterialValueType.Vector3, "normalize(input.vEye.xyz)"),

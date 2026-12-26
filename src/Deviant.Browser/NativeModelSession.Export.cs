@@ -262,7 +262,6 @@ public sealed partial class NativeModelSession
                 var residentMaps = new List<FbxBakedMaterialMapInput>();
                 if (!placementDependentGraph && !unsupportedGraphTextures && material.SurfaceGraph is { BaseColor: not null } graph)
                 {
-                    bakeDiagnostics.Add("Colour maps sample the source base mip with its FILETEXT filter, addressing and border settings.");
                     var bakeTextures = materialTextures.ToDictionary(texture => texture.SlotOrdinal,
                         texture => new MaterialBakeTexture(texture.Surface, textureCache[texture.Resolution.Candidates[0]].Sampling));
                     int width = Math.Max(1, materialTextures.Where(texture => graph.TextureSlots.Contains(texture.SlotOrdinal))
@@ -399,7 +398,6 @@ public sealed partial class NativeModelSession
                                     mapMemory = MemoryBudget.Reserve(checked(atlasPixels * 4 + 8192), "FBX separated atlas map"); retained.Add(mapMemory);
                                     baked = await BakeMapAsync(atlas.Width, atlas.Height, primitive.TextureCoordinates!.Count,
                                         atlas.PolygonCornerCoordinates, mapMemory.Bytes).ConfigureAwait(false);
-                                    bakeDiagnostics.Add($"{primitive.Key}: Atlas faces separated to preserve distinct surface samples.");
                                 }
                                 catch (InvalidDataException error)
                                 {
@@ -590,5 +588,6 @@ public sealed partial class NativeModelSession
         material.SurfaceGraph?.BaseColor?.Operation == MaterialExpressionOperation.SceneRefraction || material.SurfaceGraph?.RequiredInputs
         .Any(input => input is MaterialInput.ViewDepth or MaterialInput.SceneViewDepth or MaterialInput.ViewDirection or MaterialInput.ViewNormal or
             MaterialInput.ViewSpaceEyeDirection or MaterialInput.ViewShadingNormal or MaterialInput.WorldPosition or MaterialInput.WorldNormal or
-            MaterialInput.WorldShadingNormal or MaterialInput.WorldEyeDirection) == true;
+            MaterialInput.WorldShadingNormal or MaterialInput.WorldEyeDirection or
+            MaterialInput.ViewTangent or MaterialInput.ViewBinormal) == true;
 }

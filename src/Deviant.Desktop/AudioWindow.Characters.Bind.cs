@@ -39,7 +39,8 @@ public partial class AudioWindow
                 new(mesh.Identity, mesh.Key, detail.LodOrdinal, mesh.GroupIndex));
             return await new NativeModelFbxExportCoordinator().ExportAsync(snapshot, selected.Revision, selection,
                 (sourceMesh, sharedBudget, ct) => models.CreateFbxMaterialInputsAsync(container, binding.CatalogIdentity,
-                    sourceMesh, snapshot.Materials, ct, options, bakeCache: new MaterialBakeCache(cache)),
+                    sourceMesh, snapshot.Materials, ct, options, bakeCache: new MaterialBakeCache(cache),
+                    preparationCache: new NativeModelExportPreparationCache(cache)),
                 ct => { ct.ThrowIfCancellationRequested(); container.EnsureUnchanged(); rig.EnsureUnchanged(); return Task.CompletedTask; },
                 owner.Snapshot.SourceRoot, path, options, cancellation,
                 (sourceMesh, sharedBudget, ct) =>
@@ -71,7 +72,7 @@ public partial class AudioWindow
             await new SceneFbxExportCoordinator().ExportAsync(snapshot, new(snapshot.Occurrences.Select(row => new RenderMeshSelection(row.Key)).ToArray()),
                 owner.Snapshot.SourceRoot, path,
                 (mesh, ct) => models.CreateFbxMaterialInputsAsync(container, binding.CatalogIdentity, mesh, snapshot.Materials, ct, options,
-                    bakeCache: new MaterialBakeCache(cache)),
+                    bakeCache: new MaterialBakeCache(cache), preparationCache: new NativeModelExportPreparationCache(cache)),
                 ct => { ct.ThrowIfCancellationRequested(); container.EnsureUnchanged(); return Task.CompletedTask; }, options: options, token: cancellation), token);
         VerifyCharacterPoseSelection(owner, navigation, selected, binding, detail, token);
         charactersView.SetExportDetails(string.Join(Environment.NewLine, report.Losses.Select(loss => loss.Detail)));

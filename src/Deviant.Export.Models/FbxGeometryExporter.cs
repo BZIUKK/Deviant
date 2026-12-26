@@ -1089,6 +1089,7 @@ public sealed partial class FbxGeometryExporter
                         $"payload={source.PayloadSha256},subresource={SubresourceText(source.Subresource)},sampler={source.Sampling?.RawWord:X16}"));
                     losses.Add(new("DerivedMaterialMapExported", material.Identity.Key,
                         $"role={map.Role}; primitive={primitiveKey}; uv={map.TextureCoordinateSet}; " +
+                        (map.PolygonCornerCoordinates is null ? "" : "UVs assigned per polygon corner; ") +
                         $"graph={map.GraphSha256}; derivedIdentity={IdentityText(map.Identity!)}@{RevisionText(map.Revision!)}; " +
                         $"derivedDds={map.DdsSha256}; png={video.Export.Sha256}; file={video.RelativePath}; " +
                         $"encoding={(map.Role == MaterialTextureRole.Opacity ? "linear-transparency" : (map.IsSrgb ? "sRGB-colour" : "linear-colour"))}; sources=[{sourceDetails}]"));

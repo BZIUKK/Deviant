@@ -107,7 +107,8 @@ public partial class AudioWindow
                 new(mesh.Identity, mesh.Key, detail.LodOrdinal, mesh.GroupIndex));
             return await new NativeModelFbxExportCoordinator().ExportAsync(snapshot, selected.Revision, selection,
                 (sourceMesh, sharedBudget, ct) => models.CreateFbxMaterialInputsAsync(container, binding.CatalogIdentity,
-                    sourceMesh, snapshot.Materials, ct, options, bakeCache: new MaterialBakeCache(cache)),
+                    sourceMesh, snapshot.Materials, ct, options, bakeCache: new MaterialBakeCache(cache),
+                    preparationCache: new NativeModelExportPreparationCache(cache)),
                 ct => { ct.ThrowIfCancellationRequested(); container.EnsureUnchanged(); pose.EnsureUnchanged(); rig.EnsureUnchanged(); return Task.CompletedTask; },
                 owner.Snapshot.SourceRoot, path, options, cancellation,
                 (sourceMesh, sharedBudget, ct) => Task.FromResult(NativeModelPoseFbxInputs.Create(container, sourceMesh, inputs, sharedBudget, ct)));

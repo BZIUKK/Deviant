@@ -10,7 +10,8 @@ public enum MaterialExpressionOperation
 public enum MaterialInput
 {
     Uv0, Uv1, Uv2, Uv3, WorldPosition, VertexColor, ViewDepth, WorldNormal, ViewDirection, ViewNormal,
-    SceneViewDepth, ViewSpaceEyeDirection, ViewShadingNormal, WorldShadingNormal, WorldEyeDirection
+    SceneViewDepth, ViewSpaceEyeDirection, ViewShadingNormal, WorldShadingNormal, WorldEyeDirection,
+    ViewTangent, ViewBinormal
 }
 
 public sealed record MaterialExpression(MaterialExpressionOperation Operation, MaterialValueType ValueType,
@@ -23,4 +24,5 @@ public sealed record MaterialSurfaceGraph(MaterialExpression? BaseColor, Materia
     IReadOnlyList<int> TextureSlots, IReadOnlyList<string> Diagnostics)
 {
     public bool IsUnlit { get; init; }
+    public bool IsHighlightOverlay { get; init; }
 }

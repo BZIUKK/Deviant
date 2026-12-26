@@ -11,7 +11,7 @@ namespace Deviant.Formats.Shaders;
 /// <summary>Recognizes bounded stored material graphs and retains every native texture reference.</summary>
 public sealed partial class NativeMaterialReader
 {
-    public const string Version = "native-material-13";
+    public const string Version = "native-material-14";
     public bool UseSerializedScalarInitialValues { get; init; }
     public float? ProjectionDepthNormalizationDistance { get; init; }
     public IReadOnlyList<Vector3>? JointWorldPositions { get; init; }
@@ -443,6 +443,8 @@ public sealed partial class NativeMaterialReader
         var original = ReadValue(name[..dot], values);
         var channels = name[(dot + 1)..].Select(c => c switch { 'x' => 'r', 'y' => 'g', 'z' => 'b', 'w' => 'a', _ => c }).ToArray();
         var indices = channels.Select(c => "rgba".IndexOf(c)).ToArray();
+        if (original.Kind == ValueKind.Expression && original.Width == indices.Length &&
+            channels.AsSpan().SequenceEqual("rgba".AsSpan(0, indices.Length))) return original;
         if (original.Kind == ValueKind.Lanes && indices.All(i => i >= 0 && i < original.Width))
             return JoinLanes(indices.Select(i => original.Lanes![i]).ToArray());
         if (original.Kind == ValueKind.Constant && indices.All(i => i >= 0 && i < original.Width))
@@ -497,7 +499,7 @@ public sealed partial class NativeMaterialReader
     }
 
     private sealed class Expression(List<Token> tokens, Dictionary<string, Value> values, IReadOnlySet<string>? identityCalls = null,
-        string? linearizedDepthFunction = null, float? normalizationDistance = null)
+        string? linearizedDepthFunction = null, float? normalizationDistance = null, bool tangentDecode = false)
     {
         private int cursor;
         private int nodes;
@@ -538,6 +540,23 @@ public sealed partial class NativeMaterialReader
             if (float.TryParse(name.TrimEnd('f', 'F'), NumberStyles.Float, CultureInfo.InvariantCulture, out var number))
                 return float.IsFinite(number) ? new(ValueKind.Constant, [number]) : Value.Unknown;
             if (name == "texture" && Peek("(")) return Postfix(Sample(depth + 1));
+            if (tangentDecode && name == "ComputeNormal" && Peek("("))
+            {
+                cursor++;
+                var encoded = ReadBinary(0, depth + 1);
+                foreach (var field in new[] { "fVsGeometryTangent", "fVsGeometryBinormal", "fVsGeometryNormal" })
+                {
+                    Need(","); Need("Surface"); Need("."); Need(field);
+                }
+                Need(")");
+                if (encoded.Width != 3) return Value.Unknown;
+                var signed = Binary("-", Binary("*", new(ValueKind.Constant, [2f]), encoded),
+                    new(ValueKind.Constant, [1f, 1f, 1f]));
+                Value Term(MaterialInput basis, int lane) => Binary("*", InputValue(basis), ReadLane(signed, lane));
+                var transformed = Binary("+", Binary("+", Term(MaterialInput.ViewTangent, 0),
+                    Term(MaterialInput.ViewBinormal, 1)), Term(MaterialInput.ViewNormal, 2));
+                return Postfix(PureCall("normalize", [transformed]));
+            }
             if (name == "normalize" && Peek("(") && IsWorldEyeDirection())
             {
                 cursor += WorldEye.Length;

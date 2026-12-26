@@ -269,6 +269,11 @@ public sealed partial class AssetViewportService : IDisposable
         // vertex data and the final binding checks its actual normal requirements.
         bool normalsAvailable = deferred || ViewportGeometry.HasUsableNormals(primitive, token);
         bool normalFrameAvailable = !deferred && ViewportGeometry.HasUsableTangentFrame(primitive, token);
+        if (normalFrameAvailable)
+        {
+            inputs.Add(MaterialInput.ViewTangent);
+            inputs.Add(MaterialInput.ViewBinormal);
+        }
         if (normalFrameAvailable && source?.Asset.Bindings.Any(binding => binding.Role == MaterialTextureRole.Normal &&
             binding.TextureCoordinateSet < 4 && primitiveNormalUvSets.Contains(binding.TextureCoordinateSet) &&
             source.TexturesBySlot.ContainsKey(binding.SlotOrdinal)) == true)

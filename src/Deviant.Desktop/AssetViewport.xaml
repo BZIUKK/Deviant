@@ -30,6 +30,10 @@
    </ComboBox>
    <Button Content="Frame" Padding="10,4" Click="FrameClicked" />
    <Button Content="Selection" Padding="10,4" Margin="4,0,0,0" Click="SelectionClicked" />
+   <CheckBox x:Name="ShowHighlights" Content="Highlight layers" Margin="8,0,4,0"
+             VerticalAlignment="Center" Visibility="Collapsed"
+             ToolTip="Show the model’s highlight overlays at their stored initial values. This only changes the preview."
+             Checked="HighlightsChanged" Unchecked="HighlightsChanged" />
    <ToggleButton x:Name="FlyToggle" Content="Fly" ToolTip="Right-drag to look. Move with W, A, S, D, Q and E. Hold Shift to move faster." Padding="10,4" Margin="4,0,0,0" Checked="FlyEnabled" Unchecked="FlyDisabled">
     <ToggleButton.Template>
      <ControlTemplate TargetType="ToggleButton">

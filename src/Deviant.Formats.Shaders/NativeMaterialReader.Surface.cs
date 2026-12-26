@@ -152,9 +152,13 @@ public sealed partial class NativeMaterialReader
             _ => widths.Count == 1
         };
     }
-    private void SeedScalarFields(List<Token> tokens, NativeShaderProgramLayout layout, Dictionary<string, Value> values)
+    private void SeedScalarFields(List<Token> tokens, NativeShaderProgramLayout layout, Dictionary<string, Value> values,
+        float[]? highlightSwitch = null)
     {
         if (!UseSerializedScalarInitialValues || layout.ScalarConstants.Count == 0) return;
+        Value Initial(NativeMaterialScalar scalar) => new(ValueKind.Constant,
+            highlightSwitch is not null && scalar.Name.StartsWith("CTRL_ON_OFF", StringComparison.Ordinal)
+                ? highlightSwitch : [scalar.InitialValue]);
         // The serialized constants follow a 32-byte fixed prefix. Walk the
         // declaration once even for shaders with thousands of scalar fields.
         int start = tokens.FindIndex(item => item.Text == "S_MATERIAL");
@@ -171,11 +175,72 @@ public sealed partial class NativeMaterialReader
                 int index = (offset - 32) / 4;
                 if (index >= layout.ScalarConstants.Count) return;
                 string field = tokens[cursor + 1].Text;
-                if (type != "float" || field != "c" + index.ToString(CultureInfo.InvariantCulture)) return;
-                values["Material." + field] = new(ValueKind.Constant, [layout.ScalarConstants[index].InitialValue]);
+                if (type != "float") return;
+                if (field != "c" + index.ToString(CultureInfo.InvariantCulture))
+                {
+                    // Some programs retain the authored field names. Require
+                    // the complete scalar block to match the serialized order.
+                    if (index != 0 || !NamedScalarLayoutMatches(tokens, cursor, layout)) return;
+                    foreach (var scalar in layout.ScalarConstants)
+                        values["Material." + scalar.Name] = Initial(scalar);
+                    return;
+                }
+                values["Material." + field] = Initial(layout.ScalarConstants[index]);
             }
             offset += length;
         }
+    }
+
+    private static bool NamedScalarLayoutMatches(List<Token> tokens, int cursor, NativeShaderProgramLayout layout)
+    {
+        var names = new HashSet<string>(StringComparer.Ordinal);
+        foreach (var scalar in layout.ScalarConstants)
+        {
+            if (cursor + 2 >= tokens.Count || tokens[cursor].Text != "float" || tokens[cursor + 2].Text != ";" ||
+                tokens[cursor + 1].Text != scalar.Name || !IsIdentifier(scalar.Name) || !names.Add(scalar.Name) ||
+                !string.IsNullOrEmpty(scalar.Expression)) return false;
+            cursor += 3;
+        }
+        return cursor < tokens.Count && tokens[cursor].Text == "}";
+    }
+
+    // Preserve the scalar's identity through constant nodes. A literal one or a
+    // neighboring parameter with the same default must never count as the switch.
+    private static float[]? HighlightSwitch(IReadOnlyList<NativeMaterialScalar> fields)
+    {
+        const string prefix = "CTRL_ON_OFF", suffix = "_inAlpha1";
+        if (fields.Count is not (3 or 4)) return null;
+        var control = fields.FirstOrDefault(f => f.Name.StartsWith(prefix, StringComparison.Ordinal));
+        if (control is null || !control.Name.EndsWith(suffix, StringComparison.Ordinal) ||
+            control.InitialValue != 1 || fields.Any(f => !string.IsNullOrEmpty(f.Expression))) return null;
+        var tail = control.Name[prefix.Length..];
+        if (tail.Length < suffix.Length || tail[..^suffix.Length].Any(c => !char.IsAsciiDigit(c))) return null;
+        var names = fields.Select(f => f.Name).ToHashSet(StringComparer.Ordinal);
+        return names.Contains("CTRL_HIGHLIGHT" + tail) && names.Contains("CTRL_DESSAT" + tail) &&
+            (fields.Count == 3 || names.Contains("CTRL_LINESIZE" + tail)) ? [control.InitialValue] : null;
+    }
+
+    private static bool HasHighlightCoverage(MaterialExpression opacity, float[] control)
+    {
+        // The switch drives mix(black, white, switch), optionally remapped from
+        // zero to a positive gain, multiplied by a projected depth mask.
+        static bool Zero(MaterialExpression n) => n.Constants is { Count: > 0 } values && values.All(x => x == 0);
+        static bool SwitchMix(MaterialExpression n, float[] value) =>
+            n is { Operation: MaterialExpressionOperation.Mix, Arguments: [var off, var on, var alpha] } &&
+            Zero(off) && on.Constants is [1, 1, 1] && ReferenceEquals(alpha.Constants, value);
+        if (opacity is not { Operation: MaterialExpressionOperation.Swizzle, Components: "r",
+            Arguments: [{ Operation: MaterialExpressionOperation.Multiply, Arguments: [var gain, var mask] }] } ||
+            mask is not { Operation: MaterialExpressionOperation.Swizzle, Components: "rrr" } ||
+            !MaterialExpressionGraph.GetPostOrder(mask).Any(n => n.Input == MaterialInput.SceneViewDepth)) return false;
+        if (SwitchMix(gain, control)) return true;
+        if (gain is not { Operation: MaterialExpressionOperation.Swizzle, Components: "rrr", Arguments: [var ramp] } ||
+            ramp is not { Operation: MaterialExpressionOperation.Mix, Arguments: [{ Constants: [0] }, { Constants: [> 0] }, var weight] } ||
+            weight is not { Operation: MaterialExpressionOperation.Clamp, Arguments: [var ratio, { Constants: [0] }, { Constants: [1] }] } ||
+            ratio is not { Operation: MaterialExpressionOperation.Divide, Arguments: [var delta, { Constants: [> 0] }] } ||
+            delta is not { Operation: MaterialExpressionOperation.Subtract, Arguments: [var channel, { Constants: [0] }] })
+            return false;
+        return channel is { Operation: MaterialExpressionOperation.Swizzle, Components: "r", Arguments: [var mix] } &&
+            SwitchMix(mix, control);
     }
 
     private static Value JoinLanes(IReadOnlyList<Value> lanes)
@@ -206,6 +271,7 @@ public sealed partial class NativeMaterialReader
         var sawColor = false; var sawOpacity = false; var sawCutoff = false;
         bool? unlit = null;
         bool ratioWriter = false;
+        var highlightSwitch = HighlightSwitch(layout.ScalarConstants);
         var conflicting = new HashSet<string>(StringComparer.Ordinal);
         var preferPixelCoverage = sources.Any(source =>
         {
@@ -230,7 +296,7 @@ public sealed partial class NativeMaterialReader
                 DiscardConditionConsumesAlpha(main, resultVariable);
             var identityCalls = SourceIdentityCalls(source.Tokens);
             var values = new Dictionary<string, Value>(StringComparer.Ordinal);
-            SeedScalarFields(source.Tokens, layout, values);
+            SeedScalarFields(source.Tokens, layout, values, highlightSwitch);
             for (var i = 0; i < layout.ArrayConstants.Count; i++)
             {
                 var field = "c" + i.ToString(CultureInfo.InvariantCulture);
@@ -273,7 +339,9 @@ public sealed partial class NativeMaterialReader
                 values["Surface.fVsNormal"] = InputValue(MaterialInput.ViewShadingNormal);
                 values["Surface.fWsNormal"] = InputValue(MaterialInput.WorldShadingNormal);
             }
-            EvaluateSurfaceBody(body, values, source.Source, identityCalls, token, surfaceDepth);
+            bool tangentDecode = Calls(body, "ComputeNormal") &&
+                Function(source.Tokens, "ComputeNormal") is { } decoder && StandardNormalDecode(source.Tokens, decoder);
+            EvaluateSurfaceBody(body, values, source.Source, identityCalls, token, surfaceDepth, tangentDecode);
             var localColor = FindOutput(values, "baseColor", "bcbaseColor", "diffuseColor", "color");
             var localOpacity = directPixelAlpha || discardConsumesAlpha
                 ? FindOutput(values, "transparency") : consumesTransparency || testsTransparency || zeroAlphaCoverage ? transparencyOpacity : Value.Unknown;
@@ -337,6 +405,8 @@ public sealed partial class NativeMaterialReader
                 if ((int)node.ValueType != width) { diagnostics.Add($"Material{name}WidthUnsupported"); return; }
                 try { ValidateGraph(node, source.Tokens, layout, slots, token); }
                 catch (GraphException error) { diagnostics.Add($"Material{name}:{error.Message}"); return; }
+                if (name == "Opacity" && highlightSwitch is not null && !HasHighlightCoverage(node, highlightSwitch))
+                    highlightSwitch = null;
                 if (conflicting.Contains(name)) return;
                 if (agreed is not null && SemanticKey(agreed) != SemanticKey(node))
                 { conflicting.Add(name); agreed = null; diagnostics.Add($"Material{name}SourcesDisagree"); return; }
@@ -376,7 +446,12 @@ public sealed partial class NativeMaterialReader
             }
         }
         return new(color, opacity, cutoff, inputs.OrderBy(input => input).ToArray(), textureSlots.Order().ToArray(), diagnostics.Distinct(StringComparer.Ordinal).ToArray())
-        { IsUnlit = unlit == true };
+        {
+            IsUnlit = unlit == true,
+            IsHighlightOverlay = highlightSwitch is not null && color is not null && opacity is not null &&
+                cutoff?.Constants is [> 0] && textureSlots.Count == 0 &&
+                inputs.SetEquals([MaterialInput.ViewDepth, MaterialInput.SceneViewDepth])
+        };
     }
 
     private static bool UsesCube(MaterialExpression node, CancellationToken token)
@@ -895,7 +970,8 @@ public sealed partial class NativeMaterialReader
         return result;
     }
     private static void EvaluateSurfaceBody(List<Token> body, Dictionary<string, Value> values, StoredGlslSource source,
-        IReadOnlySet<string> identityCalls, CancellationToken token, ProjectionDepthSource? projectionDepth = null)
+        IReadOnlySet<string> identityCalls, CancellationToken token, ProjectionDepthSource? projectionDepth = null,
+        bool tangentDecode = false)
     {
         var scopes = new Stack<(bool Conditional, Dictionary<string, Dictionary<string, Value>> Locals)>();
         scopes.Push((false, new(StringComparer.Ordinal)));
@@ -947,7 +1023,7 @@ public sealed partial class NativeMaterialReader
                     value = projectionDepth is not null && key == projectionDepth.DepthVariable && statement[equals].Text == "="
                         ? new(ValueKind.PassDepthSample)
                         : new Expression(statement.Skip(equals + 1).ToList(), values, identityCalls,
-                            projectionDepth?.LinearizeFunction, projectionDepth?.NormalizationDistance).Read();
+                            projectionDepth?.LinearizeFunction, projectionDepth?.NormalizationDistance, tangentDecode).Read();
                 }
                 catch (GraphException error) when (error.Message == "MaterialExpressionUnsupported") { value = Value.Unknown; }
                 if (pendingConditional || scopes.Peek().Conditional) value = Value.Unknown;
@@ -983,8 +1059,11 @@ public sealed partial class NativeMaterialReader
         for (var i = 0; i < indices.Length; i++) lanes[indices[i]] = value.Width == 1 ? value : ReadValue("new." + "rgba"[i], aliases);
         // Keep explicit lane values even if an unrelated lane is undefined.
         for (var i = 0; i < width; i++) values[target + "." + "rgba"[i]] = lanes[i];
-        values[target] = JoinLanes(lanes);
-        var rgb = JoinLanes(lanes.Take(3).ToArray());
+        // Preserve the input graph on a contiguous vector assignment. Rebuilding
+        // every lane adds a swizzle and a constructor per assignment.
+        bool prefix = components is "rgb" or "xyz" or "rgba" or "xyzw" or "rg" or "xy";
+        values[target] = prefix && width == value.Width ? value : JoinLanes(lanes);
+        var rgb = prefix && value.Width == 3 ? value : JoinLanes(lanes.Take(3).ToArray());
         if (width >= 3) { values[target + ".rgb"] = rgb; values[target + ".xyz"] = rgb; }
     }
     private static void ValidateGraph(MaterialExpression root, List<Token> source, NativeShaderProgramLayout layout,
