@@ -31,6 +31,7 @@ public partial class AssetViewport
     private IDisposable? orderMemory;
     private int materialFramesPending;
     private bool materialResidencyRunning, materialResidencyPaused;
+    private bool userPausedMaterials;
     private int materialDeviceGeneration;
     internal bool CanRetainScene(RenderAssetSnapshot source, bool requireIdle) =>
         !disposed && ReferenceEquals(materialResidencySource, source) && ReferenceEquals(snapshot, source) &&
@@ -54,14 +55,44 @@ public partial class AssetViewport
     public int BudgetDeferredMaterialPartCount => budgetDeferredMaterialParts;
 
     public void PauseMaterialStreaming()
+        => StopMaterialUpdates(userRequested: false);
+
+    internal void PauseMaterialUpdates()
+    {
+        if (IsStreamingMaterials) StopMaterialUpdates(userRequested: true);
+    }
+
+    private void StopMaterialUpdates(bool userRequested)
     {
         Dispatcher.VerifyAccess();
         if (materialResidencySource is null) return;
+        userPausedMaterials = userRequested;
         materialResidencyPaused = true;
         cameraPriorityTimer?.Stop();
         memoryTimer?.Stop();
         materialResidencyTimer?.Stop(); materialResidencyCancellation?.Cancel();
         Volatile.Write(ref materialResidencyDirty, 0);
+        MaterialResidencyChanged?.Invoke(this, EventArgs.Empty);
+    }
+
+    internal bool CanResumeMaterials(RenderAssetSnapshot source) =>
+        !disposed && userPausedMaterials && MaterialStreamingPaused && renderException is null &&
+        ReferenceEquals(source, snapshot) && ReferenceEquals(source, materialResidencySource) &&
+        service is not null && materialDeviceGeneration == service.DeviceGeneration;
+
+    internal bool MaterialUpdatesDraining => materialResidencyCancellation is not null;
+
+    internal void ResumeMaterials(RenderAssetSnapshot source)
+    {
+        Dispatcher.VerifyAccess();
+        if (!IsVisible || !IsLoaded || !CanResumeMaterials(source) || MaterialUpdatesDraining) return;
+        materialResidencyPaused = userPausedMaterials = false;
+        // A cancellation can land between advancing the cursor and binding a
+        // material. Rank again from the current camera and keep resident parts.
+        Volatile.Write(ref materialFrustum, null);
+        materialCursorGeneration = -1;
+        memoryTimer!.Start();
+        MarkMaterialResidencyDirty();
         MaterialResidencyChanged?.Invoke(this, EventArgs.Empty);
     }
 
@@ -168,7 +199,7 @@ public partial class AssetViewport
         materialOrder = null; visibleUses = [];
         orderMemory?.Dispose(); orderMemory = null;
         Interlocked.Exchange(ref materialFramesPending, 0);
-        materialResidencyPaused = false;
+        materialResidencyPaused = userPausedMaterials = false;
         visibleMaterialParts = residentVisibleMaterialParts = budgetDeferredMaterialParts = 0;
         ReducedMaterialPartCount = ResizedMaterialPartCount = 0;
         MaterialResidencyChanged?.Invoke(this, EventArgs.Empty);
@@ -276,6 +307,7 @@ public partial class AssetViewport
             {
                 if (ReferenceEquals(materialResidencyCancellation, own)) materialResidencyCancellation = null;
                 loadGate.Release();
+                if (userPausedMaterials) MaterialResidencyChanged?.Invoke(this, EventArgs.Empty);
             }
         }
     }

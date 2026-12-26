@@ -13,21 +13,21 @@
             <RowDefinition Height="Auto" />
         </Grid.RowDefinitions>
 
-        <DockPanel Margin="0,0,0,12">
-            <TextBlock x:Name="BrowserHeading" Text="Characters" FontSize="20" FontWeight="SemiBold" />
+        <WrapPanel Margin="0,0,0,8">
+            <TextBlock x:Name="BrowserHeading" Text="Characters" FontSize="20" FontWeight="SemiBold" VerticalAlignment="Center" />
             <ComboBox x:Name="BrowserMode" Width="120" Margin="12,0,0,0" SelectedIndex="0" SelectionChanged="BrowserModeChanged">
                 <ComboBoxItem Content="Characters"/><ComboBoxItem Content="Models"/>
             </ComboBox>
             <ComboBox x:Name="BrowserSort" Width="145" Margin="6,0,0,0" SelectedIndex="0" SelectionChanged="BrowserModeChanged">
                 <ComboBoxItem Content="Name"/><ComboBoxItem Content="Most animations"/><ComboBoxItem Content="Fewest animations"/>
             </ComboBox>
-            <Button x:Name="IndexMoreButton" Content="Refresh results" Margin="12,0,0,0" Visibility="Collapsed" Click="IndexMoreClicked" />
-            <Button x:Name="IndexCancelButton" Content="Cancel indexing" Margin="6,0,0,0" Visibility="Collapsed" Click="IndexCancelClicked" />
-            <TextBox x:Name="Search" Width="260" Height="32" Margin="12,0,0,0"
-                     HorizontalAlignment="Right" VerticalAlignment="Center"
+            <TextBox x:Name="Search" Width="238" Height="32" Margin="12,4,0,4"
+                     VerticalAlignment="Center"
                      ToolTip="Search entries and names" AutomationProperties.Name="Search characters"
                      TextChanged="SearchChanged" />
-        </DockPanel>
+            <Button x:Name="IndexMoreButton" Content="Refresh results" Margin="12,4,0,4" Visibility="Collapsed" Click="IndexMoreClicked" />
+            <Button x:Name="IndexCancelButton" Content="Cancel indexing" Margin="6,4,0,4" Visibility="Collapsed" Click="IndexCancelClicked" />
+        </WrapPanel>
 
         <Grid x:Name="ContentLayout" Grid.Row="1">
             <Grid.ColumnDefinitions>
@@ -39,7 +39,8 @@
             </Grid.ColumnDefinitions>
 
             <DockPanel Grid.Column="0">
-                <TextBlock Text="Entries" DockPanel.Dock="Top" FontWeight="SemiBold" Margin="0,0,0,8" />
+                <TextBlock x:Name="ResultsHint" Text="Entries" DockPanel.Dock="Top" TextWrapping="Wrap" Margin="0,0,0,8" />
+                <Grid>
                 <ListView x:Name="Entries" SelectionChanged="EntrySelectionChanged"
                           PreviewKeyDown="EntriesPreviewKeyDown"
                           MouseDoubleClick="EntriesDoubleClick"
@@ -58,6 +59,10 @@
                         <GridViewColumn Header="Animations" Width="85" DisplayMemberBinding="{Binding AnimationCount}" />
                     </GridView></ListView.View>
                 </ListView>
+                <TextBlock x:Name="EmptyResultsHint" HorizontalAlignment="Center" VerticalAlignment="Center"
+                           MaxWidth="280" Margin="14,38,14,14" TextWrapping="Wrap" TextAlignment="Center"
+                           Visibility="Collapsed" IsHitTestVisible="False"/>
+                </Grid>
             </DockPanel>
 
             <GridSplitter x:Name="EntriesPreviewSplitter" Grid.Column="1" Width="8" HorizontalAlignment="Stretch"
@@ -194,7 +199,8 @@
                 <Button x:Name="PreviousResults" Content="Previous" Click="PreviousResultsClicked" />
                 <Button x:Name="NextResults" Content="Next" Margin="6,0,0,0" Click="NextResultsClicked" />
             </StackPanel>
-            <TextBlock x:Name="Status" Text="No entries" VerticalAlignment="Center" />
+            <TextBlock x:Name="Status" Text="No entries" VerticalAlignment="Center" TextTrimming="CharacterEllipsis"
+                       ToolTip="{Binding Text, RelativeSource={RelativeSource Self}}"/>
         </DockPanel>
     </Grid>
 </UserControl>

@@ -23,6 +23,8 @@ public partial class SceneView
 
     public bool IsDiscoveringAll => automaticDiscoveryActive;
     private bool IsStreamingSceneMaterials => SceneViewport?.IsStreamingMaterials == true;
+    private bool MaterialUploadIsForeground => IsStreamingSceneMaterials && !exportActive &&
+        !renderLoadingActive && !regionsLoadingActive && !sectionLoadingActive && !scenePipelineActive;
     public bool IsLoading => exportActive || queryActive || automaticDiscoveryActive || batchDiscoveryActive || sectionLoadingActive || renderLoadingActive || scenePipelineActive || regionsLoadingActive || IsStreamingSceneMaterials;
 
     private static bool IsMaterialActivityStage(string? stage) => stage is
@@ -141,7 +143,7 @@ public partial class SceneView
         {
             stage = "Reading scene"; completed = total = 0; known = false;
         }
-        else if (IsStreamingSceneMaterials)
+        else if (MaterialUploadIsForeground)
         {
             stage = "Materials streaming";
             total = Math.Max(0, SceneViewport.VisibleMaterialPartCount);

@@ -4,6 +4,7 @@ using System.Globalization;
 using System.IO;
 using System.Text;
 using System.Windows;
+using System.Windows.Automation;
 using System.Windows.Controls;
 using System.Windows.Data;
 using System.Windows.Input;
@@ -60,6 +61,7 @@ public partial class CharactersView : UserControl
     {
         if (BrowserHeading is null || Entries is null) return;
         BrowserHeading.Text = ShowsModels ? "Models" : "Characters";
+        if (Search is not null) AutomationProperties.SetName(Search, ShowsModels ? "Search models" : "Search characters");
         BrowserQueryChanged?.Invoke(this, EventArgs.Empty);
     }
     private void CharacterVariantChanged(object sender, SelectionChangedEventArgs e)
@@ -85,6 +87,13 @@ public partial class CharactersView : UserControl
         ResultRange.Text = visible == 0 ? $"0 of {total:N0}" : $"{offset + 1:N0}–{offset + visible:N0} of {total:N0}";
         PreviousResults.IsEnabled = !running && offset > 0;
         NextResults.IsEnabled = !running && offset + visible < total;
+        ResultsHint.Text = rows.Count > 0 && rows.All(row => row.AnimationCount == "—")
+            ? "Animation counts are unknown for this page."
+            : "A + marks a partial count. A dash means unknown.";
+        EmptyResultsHint.Visibility = total == 0 ? Visibility.Visible : Visibility.Collapsed;
+        EmptyResultsHint.Text = SearchQuery.Length > 0
+            ? "No matches in the current index. Try a shorter name or clear the search."
+            : ShowsModels ? "No models indexed yet." : "No named characters indexed yet. Choose Models to browse all indexed models.";
     }
 
     private void PreviousResultsClicked(object sender, RoutedEventArgs e) => PageRequested?.Invoke(-1);
@@ -100,8 +109,9 @@ public partial class CharactersView : UserControl
         finally { suppressSearchRequest = false; }
     }
 
-    public void SetIndexingState(bool enabled, bool running)
+    public void SetIndexingState(bool enabled, bool running, bool paused = false)
     {
+        IndexMoreButton.Content = paused ? "Resume indexing" : "Refresh results";
         IndexMoreButton.Visibility = enabled ? Visibility.Visible : Visibility.Collapsed;
         IndexMoreButton.IsEnabled = enabled;
         indexingResults = running;
@@ -413,6 +423,8 @@ public partial class CharactersView : UserControl
             Summary.Text = Advanced.Text = PreviewStatus.Text = "";
             Status.Text = "No entries";
             ResultsPaging.Visibility = Visibility.Collapsed;
+            EmptyResultsHint.Visibility = Visibility.Collapsed;
+            ResultsHint.Text = "Entries";
             PreviewButton.IsEnabled = false;
             CancelPreviewButton.Visibility = Visibility.Collapsed;
         }
@@ -442,8 +454,11 @@ public partial class CharactersView : UserControl
     private void SearchChanged(object sender, TextChangedEventArgs e)
     {
         if (clearing) return;
-        entriesView?.Refresh();
-        RefreshStatus();
+        if (!entryFilteringDisabled)
+        {
+            entriesView?.Refresh();
+            RefreshStatus();
+        }
         if (!suppressSearchRequest) SearchRequested?.Invoke(this, EventArgs.Empty);
     }
 

@@ -29,6 +29,33 @@ public sealed partial class FeatureStore
     private readonly object characterReadGate = new();
     private readonly SemaphoreSlim characterPreparationGate = new(1, 1);
     private SqliteConnection? characterReadConnection;
+    private volatile bool modelSearchIndexReady;
+    // SQLite upper() folds ASCII only. Non-ASCII text and embedded NULs go
+    // through the original ordinal comparison on the unmodified source.
+    private const string ModelSearchFold =
+        "CASE WHEN length(search)=length(CAST(search AS BLOB)) THEN upper(search) END";
+
+    public Task PrepareModelSearchIndexAsync(CancellationToken token) => Task.Run(() =>
+    {
+        lock (gate)
+        {
+            if (modelSearchIndexReady) return;
+            CatalogService.ExecuteInterruptible(connection, token, () =>
+            {
+                // An optional, additive index. Its creation is atomic and old
+                // caches remain queryable on the read connection during setup.
+                using var build = connection.CreateCommand();
+                build.CommandText = $"""
+                    CREATE INDEX IF NOT EXISTS character_model_search_page_v1
+                    ON character_projection_models(revision,name_profile,name_sort,identity,row_id,
+                        animation_state,animation_count,{ModelSearchFold})
+                    """;
+                build.ExecuteNonQuery();
+                modelSearchIndexReady = true;
+                return true;
+            });
+        }
+    }, token);
 
     private static string CharacterProjectionActorKey(AssetDescriptor asset)
     {
@@ -42,6 +69,8 @@ public sealed partial class FeatureStore
     /// <summary>Builds the character lookup tables in bounded commits. Call during worker preparation before browsing.</summary>
     public async Task PrepareCharacterProjectionsAsync(CancellationToken token = default)
     {
+        token.ThrowIfCancellationRequested();
+        if (characterProjectionReady) return;
         await characterPreparationGate.WaitAsync(token).ConfigureAwait(false);
         try { await Task.Run(() => PrepareCharacterProjections(token), token).ConfigureAwait(false); }
         finally { characterPreparationGate.Release(); }
@@ -157,6 +186,23 @@ public sealed partial class FeatureStore
         }
     }
 
+    public Task<long> CaptureCharacterPageBoundaryAsync(CancellationToken token) => Task.Run(() =>
+    {
+        lock (characterReadGate)
+        {
+            var read = CharacterReadConnection();
+            return CatalogService.ExecuteInterruptible(read, token, () =>
+            {
+                // The table itself is ordered by row_id. MAX via the revision/identity
+                // index visits every asset of the revision on each new search.
+                using var command = read.CreateCommand();
+                command.CommandText = "SELECT row_id FROM assets_v2 NOT INDEXED WHERE revision=$revision ORDER BY row_id DESC LIMIT 1";
+                command.Parameters.AddWithValue("$revision", revision);
+                return (long?)command.ExecuteScalar() ?? 0L;
+            });
+        }
+    }, token);
+
     /// <summary>Returns a bounded page using a dedicated read-only connection on a worker thread.</summary>
     public Task<CharacterGroupProjectionPage> QueryCharacterGroupsAsync(AssetQuery query, CancellationToken token = default)
     {
@@ -184,13 +230,31 @@ public sealed partial class FeatureStore
             return CatalogService.ExecuteInterruptible(read, token, () =>
             {
                 using var transaction = read.BeginTransaction();
-                using var count = CharacterModelFilter(read, query, transaction, "COUNT(*)");
+                var byCount = query.Sort == AssetSort.Animations && HasAnimationCounts(read, transaction, query);
+                var terms = (query.Search ?? "").Split((char[]?)null, StringSplitOptions.RemoveEmptyEntries);
+                var match = string.Join(" AND ", terms.Where(term => term.EnumerateRunes().Count() >= 3)
+                    .Select(term => "\"" + term.ToUpperInvariant().Replace("\"", "\"\"", StringComparison.Ordinal) + "\""));
+                bool compact = modelSearchIndexReady && query.ModelNameProfile is not null &&
+                    query.ExactKey is null && query.CharacterGroup is null && query.ModelKind is null &&
+                    (byCount || terms.Length > 0) && (match.Length == 0 || HasManyMatches(read, transaction, match));
+                using var count = CharacterModelFilter(read, query, transaction, "COUNT(*)", compact, terms, match);
                 var total = (long)count.ExecuteScalar()!;
-                using var page = CharacterModelFilter(read, query, transaction, "row_id,identity,payload,animation_state,animation_count");
-                var order = query.Sort == AssetSort.Animations
+                if (query.Offset >= total)
+                {
+                    transaction.Commit();
+                    return new CharacterModelProjectionPage([], total, query.Offset);
+                }
+                using var page = CharacterModelFilter(read, query, transaction, null, compact, terms, match);
+                var order = byCount
                     ? "CASE WHEN animation_state IN ('complete','partial') THEN animation_count END " + (query.Descending ? "DESC" : "ASC") + " NULLS LAST,name_sort,identity"
                     : "name_sort,identity";
-                page.CommandText += " ORDER BY " + order + " LIMIT $limit OFFSET $offset";
+                // Fetch the evidence payload only after the bounded page is known.
+                page.CommandText = $"""
+                    SELECT m.row_id,m.identity,m.payload,m.animation_state,m.animation_count
+                    FROM ({page.CommandText} ORDER BY {order} LIMIT $limit OFFSET $offset) p
+                    CROSS JOIN character_projection_models m ON m.rowid=p.rid
+                    ORDER BY {order}
+                    """;
                 page.Parameters.AddWithValue("$limit", query.Limit); page.Parameters.AddWithValue("$offset", query.Offset);
                 var models = new List<AssetDescriptor>(); using (var rows = page.ExecuteReader())
                 {
@@ -212,26 +276,64 @@ public sealed partial class FeatureStore
         }
     }
 
-    private SqliteCommand CharacterModelFilter(SqliteConnection read, AssetQuery query, SqliteTransaction transaction, string select)
+    private bool HasAnimationCounts(SqliteConnection read, SqliteTransaction transaction, AssetQuery query)
+    {
+        if (query.ModelNameProfile is not { } profile) return true;
+        using var probe = read.CreateCommand();
+        probe.Transaction = transaction;
+        probe.CommandText = """
+            SELECT 1 FROM character_projection_models
+            WHERE revision=$revision AND name_profile=$profile AND animation_state IN ('complete','partial') LIMIT 1
+            """;
+        probe.Parameters.AddWithValue("$revision", revision);
+        probe.Parameters.AddWithValue("$profile", profile);
+        return probe.ExecuteScalar() is not null;
+    }
+
+    private static bool HasManyMatches(SqliteConnection read, SqliteTransaction transaction, string match)
+    {
+        // Stop at the first posting beyond a page. This changes the access
+        // path only. Counts and pages still include every verified match.
+        using var probe = read.CreateCommand();
+        probe.Transaction = transaction;
+        probe.CommandText = "SELECT 1 FROM character_projection_models_fts WHERE character_projection_models_fts MATCH $fts LIMIT 1 OFFSET $limit";
+        probe.Parameters.AddWithValue("$fts", match);
+        probe.Parameters.AddWithValue("$limit", CharacterProjectionPageLimit);
+        return probe.ExecuteScalar() is not null;
+    }
+
+    private SqliteCommand CharacterModelFilter(SqliteConnection read, AssetQuery query, SqliteTransaction transaction,
+        string? select, bool compact, string[] terms, string match)
     {
         var command = read.CreateCommand(); command.Transaction = transaction;
-        command.CommandText = "SELECT " + select + " FROM character_projection_models WHERE revision=$revision";
+        // FTS stores the assets_v2 row id, which differs from the projection's
+        // SQLite rowid. Drive both count and page from matching postings, then
+        // verify the revision, identity, row and exact substring for every hit.
+        var source = compact ? "character_projection_models INDEXED BY character_model_search_page_v1" :
+            match.Length == 0 ? "character_projection_models" : """
+            (SELECT m.rowid AS rid,m.* FROM character_projection_models_fts f
+             CROSS JOIN assets_v2 a ON a.row_id=f.rowid
+             CROSS JOIN character_projection_models m
+                ON m.revision=a.revision AND m.identity=a.identity AND m.row_id=a.row_id
+             WHERE character_projection_models_fts MATCH $fts)
+            """;
+        bool usePostings = !compact && match.Length > 0;
+        if (usePostings) command.Parameters.AddWithValue("$fts", match);
+        select ??= usePostings ? "rid" : "rowid AS rid";
+        command.CommandText = "SELECT " + select + " FROM " + source + " WHERE revision=$revision";
         command.Parameters.AddWithValue("$revision", revision);
         if (query.ExactKey is { } identity) { command.CommandText += " AND identity=$identity"; command.Parameters.AddWithValue("$identity", identity); }
         if (query.ModelKind is { } kind) { command.CommandText += " AND model_kind=$kind"; command.Parameters.AddWithValue("$kind", kind); }
         if (query.ModelNameProfile is { } profile) { command.CommandText += " AND name_profile=$profile"; command.Parameters.AddWithValue("$profile", profile); }
         if (query.CharacterGroup is { } actor) { command.CommandText += " AND actor=$actor"; command.Parameters.AddWithValue("$actor", actor); }
         if (query.MaximumCatalogRow is { } boundary) { command.CommandText += " AND row_id<=$boundary"; command.Parameters.AddWithValue("$boundary", boundary); }
-        foreach (var term in (query.Search ?? "").Split((char[]?)null, StringSplitOptions.RemoveEmptyEntries))
+        foreach (var term in terms)
         {
             var name = "$search" + command.Parameters.Count;
-            command.CommandText += " AND deviant_contains(search," + name + ")";
+            if (compact && term.All(char.IsAscii))
+                command.CommandText += $" AND CASE WHEN ({ModelSearchFold}) IS NULL THEN deviant_contains(search,{name}) ELSE instr({ModelSearchFold},upper({name})) END";
+            else command.CommandText += " AND deviant_contains(search," + name + ")";
             command.Parameters.AddWithValue(name, term);
-            if (term.EnumerateRunes().Count() >= 3)
-            {
-                command.CommandText += " AND row_id IN(SELECT rowid FROM character_projection_models_fts WHERE character_projection_models_fts MATCH " + name + "Fts)";
-                command.Parameters.AddWithValue(name + "Fts", "\"" + term.ToUpperInvariant().Replace("\"", "\"\"", StringComparison.Ordinal) + "\"");
-            }
         }
         return command;
     }

@@ -33,6 +33,8 @@ public sealed partial class TextureDiscoverySession
         try
         {
             await source.Session.ValidateIndexAsync(own.Token).ConfigureAwait(false);
+            if (!projectionReady && cache is { LimitBytes: > 0 })
+                await initialProjection.Task.WaitAsync(own.Token).ConfigureAwait(false);
             EnsureBrowseSourceCurrent(source.Session, own.Token);
             var store = projectionReady ? Volatile.Read(ref features) : null;
             if (query.CatalogKey is { } requested)
@@ -55,11 +57,13 @@ public sealed partial class TextureDiscoverySession
             TextureBrowseResponse? memory = null;
             if (lease is null)
             {
-                lock (gate)
+                // Snapshot immutable rows under the gate. Filtering, sorting
+                // and coverage scans must not hold the UI's progress lock.
+                using (TextureDiagnostic("TextureBrowser.Browse.MemorySnapshot", TextureDiagnosticKey()))
                 {
                     own.Token.ThrowIfCancellationRequested();
                     var groups = catalogs.Groups;
-                    var all = OrderedEntries(new(IncludeLodBuffers: true), own.Token, capturedGroups: groups);
+                    var all = OrderedEntries(new(IncludeLodBuffers: true, SortByName: false), own.Token, capturedGroups: groups);
                     var found = OrderedEntries(query, own.Token, all, groups);
                     var options = new TextureDiscoveryFilterOptions(
                         all.Where(entry => entry.Width.HasValue && entry.Height.HasValue)
@@ -78,7 +82,7 @@ public sealed partial class TextureDiscoverySession
                         all.LongCount(entry => entry.ConflictLines.Count > 0), all.LongCount(entry => entry.Kind == TextureKind.Image),
                         all.LongCount(entry => entry.Kind == TextureKind.Lighting), all.LongCount(entry => entry.Kind == TextureKind.LodBuffer),
                         all.SelectMany(entry => entry.MetadataIdentities).Distinct().LongCount());
-                    memory = new(new(Revision, ProjectionProfile + "/memory", ++memoryBrowseGeneration),
+                    memory = new(new(Revision, ProjectionProfile + "/memory", Interlocked.Increment(ref memoryBrowseGeneration)),
                         new(found, found.LongLength, 0), options, coverage);
                 }
             }

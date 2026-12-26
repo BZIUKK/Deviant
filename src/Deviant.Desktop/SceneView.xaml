@@ -105,6 +105,9 @@
       <Button x:Name="WelcomeLoad" Content="Browse scenes" Click="WelcomeLoad_Click" Padding="20,8" HorizontalAlignment="Center"/>
      </StackPanel>
     </Border>
+    <Button x:Name="ResumeMaterialsButton" Grid.Row="1" VerticalAlignment="Bottom" HorizontalAlignment="Center"
+            Content="Resume materials" Padding="14,6" Margin="0,0,0,12" Visibility="Collapsed"
+            ToolTip="Continue loading textures for the current view" Click="ResumeMaterials_Click"/>
     <Grid x:Name="ViewportLoadingOverlay" Grid.Row="1" VerticalAlignment="Bottom" Visibility="Collapsed">
      <Grid.ColumnDefinitions><ColumnDefinition Width="*"/><ColumnDefinition Width="3*" MaxWidth="380"/><ColumnDefinition Width="*"/></Grid.ColumnDefinitions>
      <Grid Grid.Column="1" Background="#B3000000" Margin="0,0,0,12">

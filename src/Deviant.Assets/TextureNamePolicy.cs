@@ -8,6 +8,16 @@ public sealed record TextureNameDecision(string Label, TextureNameKind Kind, str
 public static class TextureNamePolicy
 {
     public const string Version = "texture-name-policy-v2";
+    public static Func<long, uint, uint, TextureNameDecision> CreateFallbackFactory(string indexContentId)
+    {
+        var indexHash = Hash(indexContentId);
+        return (ordinal, type, id) =>
+        {
+            var label = $"Texture {id:X8}";
+            return new(label, TextureNameKind.Fallback, null, null,
+                $"{label}-t{type}-id{id:X8}-r{ordinal}-i{indexHash}", []);
+        };
+    }
     public static TextureNameDecision Decide(ResourceIdentity identity, uint resourceType, uint resourceId,
         int? width, int? height, string? format, IReadOnlyList<TextureNameCandidate> candidates)
     {

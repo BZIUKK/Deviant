@@ -107,12 +107,9 @@ public sealed partial class FeatureStore
                 INSERT OR IGNORE INTO texture_projection_current_dirty VALUES(new.revision,new.profile,new.identity); END;
             CREATE TRIGGER IF NOT EXISTS texture_alias_dirty_ad AFTER DELETE ON texture_projection_aliases BEGIN
                 INSERT OR IGNORE INTO texture_projection_current_dirty VALUES(old.revision,old.profile,old.identity); END;
-            INSERT OR IGNORE INTO texture_projection_current_dirty
-                SELECT DISTINCT revision,profile,identity FROM texture_projection_rows
-                WHERE NOT EXISTS(SELECT 1 FROM texture_projection_current_migrations WHERE version=1);
-            INSERT OR IGNORE INTO texture_projection_current_migrations VALUES(1);
             """;
         command.ExecuteNonQuery();
+        SeedTextureProjection(command, "current", "current");
         command.CommandText = """
             CREATE TABLE IF NOT EXISTS texture_projection_history_migrations(version INTEGER PRIMARY KEY);
             CREATE TABLE IF NOT EXISTS texture_projection_history_dirty(revision TEXT NOT NULL,profile TEXT NOT NULL,identity TEXT NOT NULL,PRIMARY KEY(revision,profile,identity));
@@ -135,11 +132,9 @@ public sealed partial class FeatureStore
             CREATE TRIGGER IF NOT EXISTS texture_history_au AFTER UPDATE OF search_fold ON texture_projection_history_index WHEN old.search_fold IS NOT new.search_fold BEGIN
                 INSERT INTO texture_projection_history_fts(texture_projection_history_fts,rowid,search_fold) VALUES('delete',old.row_id,old.search_fold);
                 INSERT INTO texture_projection_history_fts(rowid,search_fold) VALUES(new.row_id,new.search_fold); END;
-            INSERT OR IGNORE INTO texture_projection_history_dirty SELECT DISTINCT revision,profile,identity FROM texture_projection_rows
-                WHERE NOT EXISTS(SELECT 1 FROM texture_projection_history_migrations WHERE version=1);
-            INSERT OR IGNORE INTO texture_projection_history_migrations VALUES(1);
             """;
         command.ExecuteNonQuery();
+        SeedTextureProjection(command, "history", "history");
         foreach (string source in new[] { "rows", "aliases" })
         foreach (string action in new[] { "INSERT", "UPDATE", "DELETE" })
         {
@@ -176,6 +171,28 @@ public sealed partial class FeatureStore
         EnsureTextureSummarySchema(transaction);
         EnsureTextureRebuildSchema(transaction);
         transaction.Commit(); textureSchemaReady = true;
+    }
+
+    // A NOT EXISTS predicate on the source SELECT still scans every texture
+    // version. Check the marker once inside the same schema transaction instead.
+    private static void SeedTextureProjection(SqliteCommand command, string migration, string target)
+    {
+        command.CommandText = $"SELECT 1 FROM texture_projection_{migration}_migrations WHERE version=1";
+        if (command.ExecuteScalar() is not null) return;
+        if (migration == "alias")
+        {
+            command.CommandText = """
+                INSERT OR IGNORE INTO texture_projection_alias_versions
+                    SELECT revision,profile,identity,0,alias FROM texture_projection_aliases
+                """;
+            command.ExecuteNonQuery();
+        }
+        command.CommandText = $"""
+            INSERT OR IGNORE INTO texture_projection_{target}_dirty
+                SELECT DISTINCT revision,profile,identity FROM texture_projection_rows;
+            INSERT INTO texture_projection_{migration}_migrations VALUES(1);
+            """;
+        command.ExecuteNonQuery();
     }
 
     public long InitializeTextureProjections(string profile, IReadOnlyList<TextureDiscoveryEntry> baseline, CancellationToken token = default)

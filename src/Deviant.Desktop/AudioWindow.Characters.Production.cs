@@ -18,12 +18,15 @@ public partial class AudioWindow
     private const int CharacterResultsPageSize = 200;
     private long characterResultsOffset;
     private long? characterPageBoundary;
-    private readonly DispatcherTimer characterSearchTimer = new() { Interval = TimeSpan.FromMilliseconds(100) };
+    private CancellationTokenSource? modelSearchPreparation;
+    private bool modelSearchPrepared;
+    private readonly DispatcherTimer characterSearchTimer = new() { Interval = TimeSpan.FromMilliseconds(45) };
 
     private void InitializeProductionCharacterSearch()
     {
         charactersView.BrowserQueryChanged += async (_, _) =>
         {
+            characterSearchTimer.Stop();
             characterResultsOffset = 0;
             characterPageBoundary = null;
             if (currentView == "characters") await ShowCharactersCoreAsync(CancellationToken.None);
@@ -62,13 +65,17 @@ public partial class AudioWindow
         charactersView.SearchRequested += (_, _) =>
         {
             if (characterCatalogProviderConfigured || currentView != "characters") return;
+            // Invalidate in-flight pages immediately, including during the debounce.
+            ++characterResultsRefreshGeneration;
+            characterSearchTimer.Stop(); characterSearchTimer.Start();
+            characterCatalogCancellation?.Cancel();
             characterResultsOffset = 0;
             characterPageBoundary = null;
-            characterSearchTimer.Stop(); characterSearchTimer.Start();
         };
         charactersView.PageRequested += async direction =>
         {
             if (characterCatalogProviderConfigured || currentView != "characters" || !IsWorkspaceValidated) return;
+            if (characterSearchTimer.IsEnabled) return;
             characterResultsOffset = Math.Max(0, characterResultsOffset + direction * CharacterResultsPageSize);
             try { await ShowCharactersAsync(); }
             catch (OperationCanceledException) { }
@@ -127,6 +134,12 @@ public partial class AudioWindow
                 ExactKey: requestedIdentity?.Key);
             await catalogFeatureStoreLease!.Store.PrepareCharacterProjectionsAsync(token);
             await PublishPageAsync();
+            if (IsCurrent() && !modelSearchPrepared && modelSearchPreparation is null && !characterIndexingCancelledByUser)
+            {
+                var preparation = PrepareModelSearchAsync(catalogFeatureStoreLease.Store);
+                characterCatalogTasks.Add(preparation);
+                _ = ObserveModelSearchAsync(preparation);
+            }
             if (characterIndexingCancelledByUser)
             {
                 charactersView.SetStatus("Indexing paused");
@@ -202,7 +215,7 @@ public partial class AudioWindow
         }
         catch (OperationCanceledException)
         {
-            if (IsCurrent())
+            if (IsCurrent() && !characterSearchTimer.IsEnabled)
             {
                 if (!published && ReferenceEquals(characterAssetPage, priorPage)) characterPageBoundary = priorPageBoundary;
                 charactersView.SetStatus("Indexing cancelled");
@@ -211,10 +224,30 @@ public partial class AudioWindow
         catch (Exception error) { Deviant.Assets.WorkflowDiagnostics.Failure("Characters.Load", error); System.Diagnostics.Trace.TraceError(error.ToString()); if (IsCurrent()) charactersView.SetStatus(error.Message); }
         finally
         {
-            if (IsCurrent()) charactersView.SetIndexingState(true, false);
+            if (IsCurrent()) charactersView.SetIndexingState(true, false, characterIndexingCancelledByUser);
         }
         bool IsCurrent() => !closingInProgress && workspaceTransitionDepth == 0 && ReferenceEquals(owner, session) &&
             navigation == navigationGeneration && generation == characterCatalogGeneration && currentView == "characters";
+    }
+
+    private async Task PrepareModelSearchAsync(Deviant.Catalog.FeatureStore store)
+    {
+        using var own = CancellationTokenSource.CreateLinkedTokenSource(navigationCancellation.Token);
+        modelSearchPreparation = own;
+        try
+        {
+            await store.PrepareModelSearchIndexAsync(own.Token);
+            modelSearchPrepared = true;
+        }
+        catch (OperationCanceledException) when (own.IsCancellationRequested) { }
+        catch (Exception error) { WorkflowDiagnostics.Failure("Characters.SearchIndex", error); }
+        finally { modelSearchPreparation = null; }
+    }
+
+    private async Task ObserveModelSearchAsync(Task preparation)
+    {
+        try { await preparation; }
+        finally { characterCatalogTasks.Remove(preparation); RefreshActivity(); }
     }
 
     private AssetQuery CurrentCharacterResultsQuery() => new(Search: charactersView.SearchQuery,
@@ -227,7 +260,7 @@ public partial class AudioWindow
         var refresh = ++characterResultsRefreshGeneration;
         var store = catalogFeatureStoreLease!.Store;
         var boundary = refreshBoundary || characterPageBoundary is null
-            ? await Task.Run(() => store.CaptureAssetPageBoundary(token), token) : characterPageBoundary.Value;
+            ? await store.CaptureCharacterPageBoundaryAsync(token) : characterPageBoundary.Value;
         var bounded = query with { Family = "character-model", ModelNameProfile = catalog.NameProfile, MaximumCatalogRow = boundary };
         while (true)
         {
@@ -320,6 +353,7 @@ public partial class AudioWindow
         var catalog = productionCharacters; productionCharacters = null;
         nextCharacterCatalogIndex = 0;
         characterIndexingCancelledByUser = false;
+        modelSearchPrepared = false;
         inventoriedCharacterCatalogs.Clear();
         characterCoverageRestoreCursor = 0;
         coveredCharacterCatalogs.Clear();

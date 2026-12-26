@@ -70,7 +70,7 @@ public partial class TextureExplorerView : UserControl, IAsyncDisposable
     private readonly Dictionary<ResourceIdentity, int> thumbnailBindings = [];
     private readonly Dictionary<ResourceIdentity, string> thumbnailVersions = [];
     private readonly HashSet<ResourceIdentity> thumbnailPending = [], thumbnailQueued = [];
-    private readonly DispatcherTimer queryTimer = new() { Interval = TimeSpan.FromMilliseconds(180) };
+    private readonly DispatcherTimer queryTimer = new() { Interval = TimeSpan.FromMilliseconds(55) };
     private readonly DispatcherTimer updateTimer = new() { Interval = TimeSpan.FromMilliseconds(250) };
     private readonly DispatcherTimer retryTimer = new() { Interval = TimeSpan.FromMilliseconds(300) };
     private ITextureDiscoveryCatalog? discovery;
@@ -111,7 +111,7 @@ public partial class TextureExplorerView : UserControl, IAsyncDisposable
         {
             updateTimer.Stop();
             if (suspended || cancelled || discovery is null) return;
-            if (queryCancellation is not null || !queryTask.IsCompleted || resourceSelection is not null)
+            if (queryTimer.IsEnabled || queryCancellation is not null || !queryTask.IsCompleted || resourceSelection is not null)
             {
                 updateTimer.Start();
                 return;

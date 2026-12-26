@@ -202,6 +202,7 @@ public partial class AudioWindow
     private void SelectLibraryTab()
     {
         if (!charactersInitialized || WorkspaceTabs.SelectedItem == LibraryTab) return;
+        characterSearchTimer.Stop();
         updatingWorkspaceTab = true;
         try { WorkspaceTabs.SelectedItem = LibraryTab; }
         finally { updatingWorkspaceTab = false; }
@@ -214,8 +215,10 @@ public partial class AudioWindow
 
     private void CancelCharacterIndexing()
     {
+        characterSearchTimer.Stop();
+        modelSearchPreparation?.Cancel();
         characterIndexingCancelledByUser = true;
-        charactersView.SetIndexingState(true, false);
+        charactersView.SetIndexingState(true, false, paused: true);
         charactersView.SetStatus("Cancelling indexing…");
         characterCatalogActivity = new(true, "Cancelling indexing");
         RefreshActivity();
@@ -252,8 +255,9 @@ public partial class AudioWindow
         using var own = CancellationTokenSource.CreateLinkedTokenSource(linked.Token);
         characterCatalogCancellation = own;
         var generation = ++characterCatalogGeneration;
-        charactersView.SetStatus("Reading characters…");
-        characterCatalogActivity = new(true, "Reading characters");
+        var stage = charactersView.ShowsModels ? "Reading models" : "Reading characters";
+        charactersView.SetStatus(stage + "…");
+        characterCatalogActivity = new(true, stage);
         var task = characterCatalogProviderConfigured
             ? LoadCharacterEntriesAsync(owner, provider!, navigation.Generation, generation, own.Token)
             : LoadProductionCharactersAsync(owner, navigation.Generation, generation, indexMore, requestedIdentity, own.Token);
@@ -288,6 +292,7 @@ public partial class AudioWindow
 
     private async Task ClearCharactersAsync()
     {
+        modelSearchPreparation?.Cancel();
         ++characterCatalogGeneration; characterCatalogCancellation?.Cancel(); charactersView.Clear();
         try { await Task.WhenAll(Task.WhenAll(characterCatalogTasks.ToArray()), charactersView.DrainPreviewAsync(), ClearCharacterBindingsAsync()); } catch { }
         await ClearProductionCharactersAsync();

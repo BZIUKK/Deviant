@@ -81,6 +81,10 @@ public partial class SceneView
         var choice = Rows.SelectedItem as SceneCatalogRow;
         bool busy = scenePipelineActive || sectionLoadingActive || renderLoadingActive || exportActive;
         bool loaded = renderSnapshot is not null;
+        ResumeMaterialsButton.Visibility = !busy && renderSnapshot is { } source &&
+            source.Revision == session?.Revision && SceneViewport.CanResumeMaterials(source)
+            ? Visibility.Visible : Visibility.Collapsed;
+        ResumeMaterialsButton.IsEnabled = !SceneViewport.MaterialUpdatesDraining;
         LoadSceneButton.IsEnabled = choice is not null && !busy;
         LoadSceneButton.Content = loaded && choice?.Identity == section?.Descriptor.Identity ? "Reload scene" : "Load scene";
         MetadataButton.IsEnabled = section is not null && !busy;
@@ -108,6 +112,13 @@ public partial class SceneView
             SceneTitle.Tag = section?.Descriptor;
             SceneTitle.Text = section is { } current ? new SceneCatalogRow(current.Descriptor).Label : "";
         }
+    }
+
+    private void ResumeMaterials_Click(object sender, RoutedEventArgs e)
+    {
+        if (!ResumeMaterialsButton.IsVisible || !ResumeMaterialsButton.IsEnabled ||
+            renderSnapshot is not { } source || source.Revision != session?.Revision) return;
+        SceneViewport.ResumeMaterials(source);
     }
 
     private async void WelcomeLoad_Click(object sender, RoutedEventArgs e)

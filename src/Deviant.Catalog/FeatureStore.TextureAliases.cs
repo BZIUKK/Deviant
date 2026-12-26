@@ -26,15 +26,9 @@ public sealed partial class FeatureStore
                 revision TEXT NOT NULL,profile TEXT NOT NULL,identity TEXT NOT NULL,generation INTEGER NOT NULL,alias TEXT,
                 PRIMARY KEY(revision,profile,identity,generation));
             CREATE TABLE IF NOT EXISTS texture_projection_alias_migrations(version INTEGER PRIMARY KEY);
-            INSERT OR IGNORE INTO texture_projection_alias_versions
-                SELECT revision,profile,identity,0,alias FROM texture_projection_aliases
-                WHERE NOT EXISTS(SELECT 1 FROM texture_projection_alias_migrations WHERE version=1);
-            INSERT OR IGNORE INTO texture_projection_history_dirty
-                SELECT DISTINCT revision,profile,identity FROM texture_projection_rows
-                WHERE NOT EXISTS(SELECT 1 FROM texture_projection_alias_migrations WHERE version=1);
-            INSERT OR IGNORE INTO texture_projection_alias_migrations VALUES(1);
             """;
         command.ExecuteNonQuery();
+        SeedTextureProjection(command, "alias", "history");
     }
 
     public void SetTextureProjectionAlias(string profile, ResourceIdentity identity, string? alias, CancellationToken token = default)

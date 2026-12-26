@@ -38,7 +38,7 @@ public partial class AudioWindow
         !current.EnrichmentTask.IsCompleted;
 
     private bool TextureIndexingActive => textureCatalogs?.Progress.State == TextureCatalogSessionState.Running ||
-        textureDiscovery?.Progress.IsRunning == true;
+        textureDiscovery?.IndexingProgress.IsRunning == true;
 
     private void SceneActivityChanged(object? sender, SceneActivityProgress progress)
     {
@@ -89,7 +89,7 @@ public partial class AudioWindow
             {
                 stage = "Reading image catalogs"; completed = catalogs.CatalogsVisited; total = catalogs.TotalCatalogs;
             }
-            else if (textureDiscovery?.Progress is { } images)
+            else if (textureDiscovery?.IndexingProgress is { } images)
             {
                 stage = "Reading image details"; completed = images.Completed; total = images.Total;
             }
