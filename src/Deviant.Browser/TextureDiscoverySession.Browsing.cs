@@ -56,7 +56,7 @@ public sealed partial class TextureDiscoverySession
             if (store is not null)
                 using (AssetLoadDiagnostics.Measure("TextureBrowser.Open.Lease"))
                     lease = store.AcquireTextureBrowseReadLease(ProjectionProfile, Revision, token: own.Token,
-                        evidenceValidator: ValidBrowseEvidence, rebindUnpublished: true);
+                        evidenceValidator: ValidBrowseEvidence, rebindUnpublished: true, exactIdLookup: baseline.FindOrdinals);
             TextureBrowseResponse? memory = lease is null ? InitialTexturePage(query, own.Token) : null;
             if (lease is null && memory is null)
             {
@@ -236,7 +236,7 @@ public sealed partial class TextureDiscoverySession
                         }
                         lease.Dispose();
                         lease = store!.AcquireTextureBrowseReadLease(owner.ProjectionProfile, owner.Revision, token: own.Token,
-                            evidenceValidator: owner.ValidBrowseEvidence, rebindUnpublished: true);
+                            evidenceValidator: owner.ValidBrowseEvidence, rebindUnpublished: true, exactIdLookup: owner.baseline.FindOrdinals);
                         var response = await ReadPageAsync().ConfigureAwait(false);
                         if (response is null) return null;
                         result = response;

@@ -126,7 +126,7 @@ public partial class TextureExplorerView : UserControl, IAsyncDisposable
                 return;
             }
             queryTask = Track(RefreshOptionsAndPageAsync(true));
-            if (nativePreviewSelection is null && selectedMetadataContext is null && native is { } owner && selected is { } entry && owner.BindingVersion(entry.Identity) != selectedBindingVersion)
+            if (native is { } owner && selected is { } entry && NeedsBindingRefresh(owner, entry.Identity))
                 QueueSelection();
             foreach (var card in CurrentResources)
                 if (native is { } source && thumbnailVersions.TryGetValue(card.Identity, out var signature) && signature != source.BindingVersion(card.Identity))
@@ -530,6 +530,12 @@ public partial class TextureExplorerView : UserControl, IAsyncDisposable
     private static string FormatEvidence(TextureEvidence evidence) => $"{evidence.Reader} {evidence.ReaderVersion} · {evidence.Field}" +
         (string.IsNullOrWhiteSpace(evidence.Consumer) ? "" : $"\n{evidence.Consumer}");
 
+    // Discovery can add other catalogs while the chosen metadata is rendering.
+    // Only an unresolved binding needs to be reconsidered when that happens.
+    private bool NeedsBindingRefresh(NativeTextureSession owner, ResourceIdentity identity) =>
+        nativePreviewSelection is null && selectedMetadataContext is null &&
+        owner.BindingVersion(identity) != selectedBindingVersion;
+
     private void QueueSelection(CancellationToken token = default)
     {
         if (suspended || disposed) return;
@@ -627,7 +633,7 @@ public partial class TextureExplorerView : UserControl, IAsyncDisposable
             nativeAdvancedIdentity = identity;
             nativeAdvanced = $"\nMetadata {source.Metadata.Identity.MemberPath}\nMetadata SHA-256 {source.MetadataSha256}\nDerived DDS SHA-256 {document.ContentSha256}\nMips {document.Info.MipCount}/{source.Metadata.MipSizeCount}";
             Advanced.Text += nativeAdvanced;
-            if (nativePreviewSelection is null && owner.BindingVersion(identity) != selectedBindingVersion) { selectedPending = true; retryTimer.Start(); }
+            if (NeedsBindingRefresh(owner, identity)) { selectedPending = true; retryTimer.Start(); }
             if (catalog is not null) _ = Track(LoadSelectionRelationshipEvidenceAsync(catalog, owner, identity, version, nativeWork.Token));
         }
         catch (OperationCanceledException) { }

@@ -842,7 +842,7 @@ public sealed partial class FeatureStore
                 return thin.Identity.Key == identity && thin.Label == label && (int)thin.NameKind == nameKind &&
                     thin.SearchText == search && ValidCompactTextureNameProof(payload, thin, validEvidence);
             var proof = JsonSerializer.Deserialize<TextureNameProof>(payload);
-            if (thin is null || proof is null || proof.Sources.Count > 128 || thin.Identity.Key != identity || thin.Label != label ||
+            if (thin?.Identity is null || proof?.Thin is null || proof.Sources is not { Count: <= 128 } || thin.Identity.Key != identity || thin.Label != label ||
                 (int)thin.NameKind != nameKind || thin.SearchText != search) return false;
             var expected = proof.Thin;
             if (expected.Identity != thin.Identity || expected.Label != thin.Label || expected.NameKind != thin.NameKind ||
@@ -852,7 +852,7 @@ public sealed partial class FeatureStore
                 !expected.MetadataIdentities.SequenceEqual(thin.MetadataIdentities) ||
                 !expected.CatalogKeys.SequenceEqual(thin.CatalogKeys) ||
                 JsonSerializer.Serialize(expected.MetadataContexts) != JsonSerializer.Serialize(thin.MetadataContexts)) return false;
-            return validEvidence is null || proof.Sources.All(validEvidence);
+            return ValidSources(proof.Sources, validEvidence, CancellationToken.None);
         }
         catch (Exception error) when (error is JsonException or ArgumentException or InvalidOperationException or OverflowException or NullReferenceException) { return false; }
     }
@@ -1238,15 +1238,17 @@ public sealed partial class FeatureStore
     }
 
     private SqliteCommand TextureFilter(string profile, long generation, TextureDiscoveryQuery query, string projection,
-        bool current = false, SqliteTransaction? transaction = null, SqliteConnection? readConnection = null)
+        bool current = false, SqliteTransaction? transaction = null, SqliteConnection? readConnection = null,
+        long[]? exactOrdinals = null)
     {
-        var terms = (query.Search ?? "").Split((char[]?)null, StringSplitOptions.RemoveEmptyEntries);
+        var terms = exactOrdinals is null ? (query.Search ?? "").Split((char[]?)null, StringSplitOptions.RemoveEmptyEntries) : [];
         bool trigram = terms.Any(term => term.EnumerateRunes().Count() >= 3);
         string table = current ? "texture_projection_current" : "texture_projection_history_index";
         string indexPrefix = current ? "texture_current_" : "texture_history_";
         string fts = current ? "texture_projection_current_fts" : "texture_projection_history_fts";
         string index = "";
-        if (trigram) index = " NOT INDEXED";
+        if (exactOrdinals is not null) index = " INDEXED BY " + indexPrefix + "ordinal";
+        else if (trigram) index = " NOT INDEXED";
         else if (projection != "COUNT(*)") index = " INDEXED BY " + indexPrefix +
             (!current && query.Kind == TextureKindFilter.Lighting ? "kind_named" :
                 !query.SortByName ? "ordinal" : !query.NamedFirst ? "name" :
@@ -1258,6 +1260,13 @@ public sealed partial class FeatureStore
         var command = readConnection is null ? TextureCommand(sql, profile, transaction) :
             ReadTextureCommand(readConnection, transaction!, sql, revision, profile);
         command.Parameters.AddWithValue("$generation", generation);
+        if (exactOrdinals is not null)
+        {
+            // The pinned archive provides all occurrences. Filtering on these
+            // ordinals avoids decoding unrelated rows that mention the same ID.
+            command.CommandText += " AND p.ordinal IN (SELECT value FROM json_each($ordinals))";
+            command.Parameters.AddWithValue("$ordinals", JsonSerializer.Serialize(exactOrdinals));
+        }
         if (!query.IncludeLodBuffers) command.CommandText += " AND p.kind!=2";
         if (query.Kind != TextureKindFilter.All) { command.CommandText += " AND p.kind=$kind"; command.Parameters.AddWithValue("$kind", query.Kind == TextureKindFilter.Images ? 0 : 1); }
         foreach (var term in terms)

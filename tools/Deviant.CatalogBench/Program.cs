@@ -7,6 +7,12 @@ using Deviant.Assets;
 using Deviant.Core;
 using Microsoft.Data.Sqlite;
 
+if (args is ["--check-texture-pages"])
+{
+    await TexturePageChecks.RunAsync();
+    return 0;
+}
+
 if (args is ["--check-model-inventory"])
 {
     await ModelInventoryChecks.RunAsync();

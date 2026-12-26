@@ -26,7 +26,7 @@ public sealed partial class FeatureStore
     public TextureBrowseReadLease AcquireTextureBrowseReadLease(string profile, SourceRevision sourceRevision,
         long? generation = null, CancellationToken token = default,
         Func<TextureEvidence, TextureProjectionOwnerCheckpoint?, bool>? evidenceValidator = null,
-        bool rebindUnpublished = false)
+        bool rebindUnpublished = false, Func<uint, CancellationToken, long[]?>? exactIdLookup = null)
     {
         ArgumentException.ThrowIfNullOrWhiteSpace(profile);
         ArgumentNullException.ThrowIfNull(sourceRevision);
@@ -40,7 +40,7 @@ public sealed partial class FeatureStore
             {
                 ObjectDisposedException.ThrowIf(textureReadDisposed, this);
                 lease = new(this, new(sourceRevision, profile, registration.Generation), registration.Retention,
-                    evidenceValidator, rebindUnpublished);
+                    evidenceValidator, rebindUnpublished, exactIdLookup);
                 textureBrowseLeases.Add(lease);
             }
         });
@@ -108,20 +108,20 @@ public sealed partial class FeatureStore
 
     private TextureBrowseResponse ReadTextureBrowse(TextureBrowseToken pin, TextureDiscoveryQuery query,
         Func<TextureEvidence, TextureProjectionOwnerCheckpoint?, bool>? evidenceValidator,
-        CancellationToken token, bool rebindUnpublished = false)
+        CancellationToken token, bool rebindUnpublished, long[]? ordinals)
         => WithTextureBrowseConnection(token, (read, transaction, cancellation) => ReadTextureBrowseSnapshot(
             ResolveTextureBrowsePin(read, transaction, pin, rebindUnpublished, cancellation), query,
-            evidenceValidator, read, transaction, cancellation));
+            evidenceValidator, read, transaction, cancellation, ordinals));
 
     private TextureBrowseResponse? LocateTextureBrowse(TextureBrowseToken pin, ResourceIdentity identity, TextureDiscoveryQuery query,
         Func<TextureEvidence, TextureProjectionOwnerCheckpoint?, bool>? evidenceValidator,
-        CancellationToken token, bool rebindUnpublished)
+        CancellationToken token, bool rebindUnpublished, long[]? ordinals)
         => WithTextureBrowseConnection<TextureBrowseResponse?>(token, (read, transaction, cancellation) =>
         {
             pin = ResolveTextureBrowsePin(read, transaction, pin, rebindUnpublished, cancellation);
-            var offset = FindTextureBrowseOffsetSnapshot(pin, identity, query, read, transaction);
+            var offset = FindTextureBrowseOffsetSnapshot(pin, identity, query, read, transaction, ordinals);
             return offset is null ? null : ReadTextureBrowseSnapshot(pin, query with { Offset = offset.Value },
-                evidenceValidator, read, transaction, cancellation);
+                evidenceValidator, read, transaction, cancellation, ordinals);
         });
 
     public TextureDiscoveryEntry? ReadPublishedTextureDetails(string profile, SourceRevision sourceRevision,
@@ -157,7 +157,7 @@ public sealed partial class FeatureStore
 
     private TextureBrowseResponse ReadTextureBrowseSnapshot(TextureBrowseToken pin, TextureDiscoveryQuery query,
         Func<TextureEvidence, TextureProjectionOwnerCheckpoint?, bool>? evidenceValidator,
-        SqliteConnection read, SqliteTransaction transaction, CancellationToken cancellation)
+        SqliteConnection read, SqliteTransaction transaction, CancellationToken cancellation, long[]? ordinals)
     {
         AssetLoadDiagnostics.Counters("TextureBrowser.Store.BrowseSnapshot", pin.Profile,
             new Dictionary<string, long> { ["Generation"] = pin.Generation });
@@ -181,11 +181,11 @@ public sealed partial class FeatureStore
             }
             else
             {
-                using var count = TextureFilter(pin.Profile, pin.Generation, query, "COUNT(*)", false, transaction, read);
+                using var count = TextureFilter(pin.Profile, pin.Generation, query, "COUNT(*)", false, transaction, read, ordinals);
                 total = Convert.ToInt64(count.ExecuteScalar());
             }
         }
-        var entries = new List<TextureDiscoveryEntry>();
+        var entries = new List<TextureDiscoveryEntry>(query.Limit);
         var checkpoints = new Dictionary<ResourceIdentity, TextureProjectionOwnerCheckpoint?>();
         var invalid = new List<ResourceIdentity>();
         bool Valid(TextureEvidence evidence) => evidenceValidator!(evidence,
@@ -196,11 +196,12 @@ public sealed partial class FeatureStore
         // Use only the covering index to find a page of sparse lighting records.
         // Joining the full history row before LIMIT reads unrelated metadata.
         using (AssetLoadDiagnostics.Measure("TextureBrowser.Store.PageRead", pin.Profile))
-        using (var page = TextureFilter(pin.Profile, pin.Generation, query, "p.row_id", false, transaction, read))
+        using (var page = TextureFilter(pin.Profile, pin.Generation, query, "p.row_id", false, transaction, read, ordinals))
         {
             string order = TextureOrder(query);
             page.CommandText = "WITH page AS MATERIALIZED (" + page.CommandText + " ORDER BY " + order +
-                " LIMIT $limit OFFSET $offset) SELECT p.ordinal,p.identity,p.alias,r.thin,r.label,r.name_kind,r.search," +
+                " LIMIT $limit OFFSET $offset) SELECT p.ordinal,p.identity,p.alias," +
+                "CASE WHEN length(CAST(r.thin AS BLOB))<=$rowLimit THEN CAST(r.thin AS BLOB) END,r.label,r.name_kind,r.search," +
                 "(SELECT json_group_array(m.catalog) FROM texture_projection_catalog_members m WHERE " + TextureDirectMembership + ")," +
                 "e.sha256,n.evidence_sha256,n.sha256,CASE WHEN length(n.payload)<=$maximum THEN n.payload END," +
                 "(e.identity IS NOT NULL OR r.has_metadata=1 OR r.has_owner=1 OR r.name_kind!=4) " +
@@ -210,46 +211,98 @@ public sealed partial class FeatureStore
                 "LEFT JOIN texture_projection_evidence e ON e.revision=r.revision AND e.profile=r.profile AND e.identity=r.identity AND e.generation=r.generation " +
                 "ORDER BY " + order;
             page.Parameters.AddWithValue("$maximum", MaximumTextureNameProofBytes);
+            page.Parameters.AddWithValue("$rowLimit", MaximumTextureEvidenceBytes);
             page.Parameters.AddWithValue("$limit", query.Limit); page.Parameters.AddWithValue("$offset", query.Offset);
+            using var sqlTiming = AssetLoadDiagnostics.Measure("TextureBrowser.Store.ExecutePage", pin.Profile);
             using var rows = page.ExecuteReader();
+            sqlTiming?.Dispose();
+            // Keep SQLite and the source validator on the transaction's reader.
+            // Only independent JSON and proof decoding runs on workers.
+            var batch = new List<TexturePageRow>(32);
+            int batchBytes = 0;
+            var options = new ParallelOptions { MaxDegreeOfParallelism = 4, CancellationToken = cancellation };
             while (rows.Read())
             {
                 cancellation.ThrowIfCancellationRequested();
                 var identity = new ResourceIdentity(pin.Revision.IndexContentId, rows.GetInt64(0));
-                string key = rows.GetString(1);
-                if (rows.IsDBNull(3)) { invalid.Add(identity); continue; }
-                string json = rows.GetString(3);
-                TextureDiscoveryEntry? entry;
-                try { entry = JsonSerializer.Deserialize<TextureDiscoveryEntry>(json); }
-                catch (JsonException) { entry = null; }
-                if (entry is null || entry.Identity != identity || key != identity.Key ||
-                    entry.Label != rows.GetString(4) || (int)entry.NameKind != rows.GetInt32(5) || entry.SearchText != rows.GetString(6) ||
-                    rows.GetBoolean(12) && !CheckProof())
+                if (rows.IsDBNull(3) || rows.GetString(1) != identity.Key || rows.GetBoolean(12) &&
+                    (rows.IsDBNull(8) || rows.IsDBNull(9) || rows.IsDBNull(10) || rows.IsDBNull(11) ||
+                     rows.GetString(8) != rows.GetString(9)))
                 {
                     invalid.Add(identity);
                     continue;
                 }
-                entries.Add(entry with
+                var row = new TexturePageRow(identity, rows.IsDBNull(2) ? null : rows.GetString(2),
+                    (byte[])rows.GetValue(3), rows.GetString(4), rows.GetInt32(5), rows.GetString(6),
+                    rows.GetString(7), rows.GetBoolean(12) ? (byte[])rows.GetValue(11) : null,
+                    rows.GetBoolean(12) ? rows.GetString(10) : null);
+                var bytes = row.Json.Length + (row.Proof?.Length ?? 0);
+                if (batchBytes + bytes > 1024 * 1024) Flush();
+                batch.Add(row);
+                batchBytes += bytes;
+                if (batch.Count == 32 || batchBytes >= 1024 * 1024) Flush();
+            }
+            Flush();
+
+            void Flush()
+            {
+                if (batch.Count == 0) return;
+                using (AssetLoadDiagnostics.Measure("TextureBrowser.Store.DecodeRows", pin.Profile))
                 {
-                    Alias = rows.IsDBNull(2) ? null : rows.GetString(2),
-                    CatalogKeys = entry.CatalogKeys.Concat(JsonSerializer.Deserialize<string[]>(rows.GetString(7)) ?? [])
-                        .Distinct(StringComparer.Ordinal).Order(StringComparer.Ordinal).ToArray()
-                });
-                bool CheckProof()
-                {
-                    if (rows.IsDBNull(8) || rows.IsDBNull(9) || rows.IsDBNull(10) || rows.IsDBNull(11) ||
-                        rows.GetString(8) != rows.GetString(9) || json.Length > MaximumTextureEvidenceBytes) return false;
-                    var bytes = (byte[])rows.GetValue(11);
-                    if (!StringComparer.OrdinalIgnoreCase.Equals(Convert.ToHexString(SHA256.HashData(bytes)), rows.GetString(10))) return false;
-                    if (bytes.AsSpan().StartsWith(TextureNameProofHeader))
-                        return ValidCompactTextureNameProof(bytes, entry!, evidenceValidator is null ? null : Valid, json);
-                    return ValidTextureNameProof(bytes, json, key, rows.GetString(4), rows.GetInt32(5), rows.GetString(6),
-                        evidenceValidator is null ? null : Valid);
+                    if (batch.Count < 4) foreach (var row in batch) row.Decode(cancellation);
+                    else Parallel.For(0, batch.Count, options, i => batch[i].Decode(cancellation));
                 }
+                using (AssetLoadDiagnostics.Measure("TextureBrowser.Store.ValidateRows", pin.Profile))
+                foreach (var row in batch)
+                {
+                    cancellation.ThrowIfCancellationRequested();
+                    if (row.Entry is not { } entry || evidenceValidator is not null && !ValidSources(row.Sources, Valid, cancellation))
+                        invalid.Add(row.Identity);
+                    else entries.Add(entry);
+                }
+                batch.Clear();
+                batchBytes = 0;
             }
         }
+        if (ordinals is not null && TextureDiscoveryQuery.TryParseId(query.Search!.Trim(), out uint requested))
+            foreach (var entry in entries)
+                if (entry.ResourceId != requested) invalid.Add(entry.Identity);
         if (invalid.Count > 0) throw new TextureBrowseEvidenceException(invalid, pin.Generation);
         return new(pin, new(entries, total, query.Offset), summary.Options, summary.Coverage);
+    }
+
+    private sealed record TexturePageRow(ResourceIdentity Identity, string? Alias, byte[] Json, string Label,
+        int NameKind, string Search, string CatalogJson, byte[]? Proof, string? ProofHash)
+    {
+        public TextureDiscoveryEntry? Entry { get; private set; }
+        public List<TextureEvidence> Sources { get; } = [];
+
+        public void Decode(CancellationToken token)
+        {
+            token.ThrowIfCancellationRequested();
+            try
+            {
+                var entry = JsonSerializer.Deserialize(Json, TexturePageJson.Default.TextureDiscoveryEntry);
+                if (entry is null || entry.Identity != Identity || entry.CatalogKeys is null ||
+                    entry.MetadataContexts is null || entry.MetadataIdentities is null ||
+                    entry.NameCandidates is null || entry.Owners is null || entry.Related is null ||
+                    entry.ProvenanceLines is null || entry.ConflictLines is null || entry.AdvancedLines is null ||
+                    entry.Label != Label || (int)entry.NameKind != NameKind || entry.SearchText != Search) return;
+                if (Proof is not null &&
+                    (!StringComparer.OrdinalIgnoreCase.Equals(Convert.ToHexString(SHA256.HashData(Proof)), ProofHash) ||
+                     !ValidatePageProof(Proof, Json, entry, RetainSource, token))) return;
+                var catalogs = JsonSerializer.Deserialize(CatalogJson, TexturePageJson.Default.StringArray);
+                Entry = entry with
+                {
+                    Alias = Alias,
+                    CatalogKeys = entry.CatalogKeys.Concat(catalogs ?? []).Distinct(StringComparer.Ordinal)
+                        .Order(StringComparer.Ordinal).ToArray()
+                };
+            }
+            catch (JsonException) { /* The caller quarantines only this row. */ }
+        }
+
+        private bool RetainSource(TextureEvidence source) { Sources.Add(source); return true; }
     }
 
     private readonly object textureBrowseSummaryGate = new();
@@ -316,10 +369,11 @@ public sealed partial class FeatureStore
         SqliteTransaction transaction, CancellationToken cancellation)
     {
         var catalogs = new List<TextureContextOption>();
+        // SQLite takes the label from the row supplying the single MAX.
+        // The catalog primary key makes that generation unique within each group.
         using (var choices = ReadTextureCommand(read, transaction,
             "SELECT c.catalog,c.label FROM texture_projection_catalogs c WHERE c.revision=$revision AND c.profile=$profile " +
-            "AND c.generation=(SELECT MAX(v.generation) FROM texture_projection_catalogs v WHERE v.revision=c.revision " +
-            "AND v.profile=c.profile AND v.catalog=c.catalog AND v.generation<=$generation) ORDER BY c.label,c.catalog", revision, pin.Profile))
+            "AND c.generation<=$generation GROUP BY c.catalog HAVING MAX(c.generation) IS NOT NULL ORDER BY c.label,c.catalog", revision, pin.Profile))
         {
             choices.Parameters.AddWithValue("$generation", pin.Generation);
             using var rows = choices.ExecuteReader();
@@ -358,17 +412,17 @@ public sealed partial class FeatureStore
     }
 
     private long? FindTextureBrowseOffset(TextureBrowseToken pin, ResourceIdentity identity, TextureDiscoveryQuery query,
-        CancellationToken token) => WithTextureBrowseConnection<long?>(token, (read, transaction, cancellation) =>
+        CancellationToken token, long[]? ordinals) => WithTextureBrowseConnection<long?>(token, (read, transaction, cancellation) =>
     {
         ValidateTextureBrowseGeneration(read, transaction, pin.Profile, pin.Generation, cancellation);
-        return FindTextureBrowseOffsetSnapshot(pin, identity, query, read, transaction);
+        return FindTextureBrowseOffsetSnapshot(pin, identity, query, read, transaction, ordinals);
     });
 
     private long? FindTextureBrowseOffsetSnapshot(TextureBrowseToken pin, ResourceIdentity identity, TextureDiscoveryQuery query,
-        SqliteConnection read, SqliteTransaction transaction)
+        SqliteConnection read, SqliteTransaction transaction, long[]? ordinals)
     {
         using var locate = TextureFilter(pin.Profile, pin.Generation, query,
-            "p.identity,ROW_NUMBER() OVER(ORDER BY " + TextureOrder(query) + ")-1 AS position", false, transaction, read);
+            "p.identity,ROW_NUMBER() OVER(ORDER BY " + TextureOrder(query) + ")-1 AS position", false, transaction, read, ordinals);
         locate.CommandText = "SELECT position FROM (" + locate.CommandText + ") WHERE identity=$identity";
         locate.Parameters.AddWithValue("$identity", identity.Key);
         var position = locate.ExecuteScalar();
@@ -384,25 +438,38 @@ public sealed partial class FeatureStore
         private readonly HashSet<Task> reads = [];
         private bool disposed;
         private readonly bool rebindUnpublished;
+        private readonly Func<uint, CancellationToken, long[]?>? exactIdLookup;
         private bool published;
         private readonly IDisposable retention;
         internal TextureBrowseReadLease(FeatureStore owner, TextureBrowseToken token, IDisposable retention,
-            Func<TextureEvidence, TextureProjectionOwnerCheckpoint?, bool>? evidenceValidator, bool rebindUnpublished)
-        { this.owner = owner; Token = token; this.retention = retention; this.evidenceValidator = evidenceValidator; this.rebindUnpublished = rebindUnpublished; }
+            Func<TextureEvidence, TextureProjectionOwnerCheckpoint?, bool>? evidenceValidator, bool rebindUnpublished,
+            Func<uint, CancellationToken, long[]?>? exactIdLookup)
+        {
+            this.owner = owner;
+            Token = token;
+            this.retention = retention;
+            this.evidenceValidator = evidenceValidator;
+            this.rebindUnpublished = rebindUnpublished;
+            this.exactIdLookup = exactIdLookup;
+        }
+        private long[]? ExactOrdinals(TextureDiscoveryQuery query, CancellationToken token) =>
+            exactIdLookup is not null && query.Search is { } search && TextureDiscoveryQuery.TryParseId(search.Trim(), out var id)
+                ? exactIdLookup(id, token) : null;
         public TextureBrowseToken Token { get; private set; }
         public Task<TextureBrowseResponse> ReadAsync(TextureDiscoveryQuery query, CancellationToken token = default)
         {
             ArgumentNullException.ThrowIfNull(query);
             if (query.Offset < 0 || query.Limit is < 1 or > 1000) throw new ArgumentOutOfRangeException(nameof(query));
             return StartRead(cancellation => Publish(owner.ReadTextureBrowse(Token, query, evidenceValidator,
-                cancellation, rebindUnpublished && !published)), token);
+                cancellation, rebindUnpublished && !published, ExactOrdinals(query, cancellation))), token);
         }
         public Task<long?> FindPageOffsetAsync(ResourceIdentity identity, TextureDiscoveryQuery query, CancellationToken token = default)
         {
             ArgumentNullException.ThrowIfNull(identity); ArgumentNullException.ThrowIfNull(query);
             if (query.Offset < 0 || query.Limit is < 1 or > 1000) throw new ArgumentOutOfRangeException(nameof(query));
             if (identity.IndexContentId != Token.Revision.IndexContentId) throw new ArgumentException("The texture belongs to a different archive.", nameof(identity));
-            return StartRead(cancellation => owner.FindTextureBrowseOffset(Token, identity, query, cancellation), token);
+            return StartRead(cancellation => owner.FindTextureBrowseOffset(Token, identity, query, cancellation,
+                ExactOrdinals(query, cancellation)), token);
         }
         public Task<TextureBrowseResponse?> LocateAsync(ResourceIdentity identity, TextureDiscoveryQuery query, CancellationToken token = default)
         {
@@ -412,7 +479,7 @@ public sealed partial class FeatureStore
             return StartRead(cancellation =>
             {
                 var response = owner.LocateTextureBrowse(Token, identity, query, evidenceValidator,
-                    cancellation, rebindUnpublished && !published);
+                    cancellation, rebindUnpublished && !published, ExactOrdinals(query, cancellation));
                 return response is null ? null : Publish(response);
             }, token);
         }

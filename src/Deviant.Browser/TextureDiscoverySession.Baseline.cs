@@ -33,6 +33,20 @@ public sealed partial class TextureDiscoverySession
             archive.FindRecord(identity.Ordinal) is { } row && IsTexture(row);
 
         public int Count => rows.Length;
+        public long[]? FindOrdinals(uint id, CancellationToken token)
+        {
+            // The baseline is already a compact, revision-pinned list. A lookup
+            // must include every occurrence, even across archive packages.
+            var matches = new List<long>();
+            for (int i = 0; i < rows.Length; i++)
+            {
+                if ((i & 1023) == 0) token.ThrowIfCancellationRequested();
+                if (rows[i].Id != id) continue;
+                if (matches.Count == 1024) return null;
+                matches.Add(rows[i].Ordinal);
+            }
+            return matches.ToArray();
+        }
         public int LodCount => rows.Count(row => row.Type == 2230);
         public uint TypeAt(int index) => rows[index].Type;
         public bool Matches(int index, string[] terms, string? alias)
