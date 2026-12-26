@@ -283,6 +283,14 @@ public sealed partial class NativeMaterialReader
         bool ratioWriter = false;
         var highlightSwitch = HighlightSwitch(layout.ScalarConstants);
         var conflicting = new HashSet<string>(StringComparer.Ordinal);
+        var forwardedSources = new Dictionary<List<Token>, bool>();
+        bool ForwardsOpacity(List<Token> source, List<Token> main, string result)
+        {
+            if (!forwardedSources.TryGetValue(source, out var forwarded))
+                forwardedSources[source] = forwarded = ForwardsPixelOpacity(source, main, result, token);
+            return forwarded;
+        }
+
         var preferPixelCoverage = sources.Any(source =>
         {
             token.ThrowIfCancellationRequested();
@@ -291,6 +299,7 @@ public sealed partial class NativeMaterialReader
             foreach (var producer in new[] { "ComputeHypershade", "ComputeTransparencyHypershade" })
                 if (HypershadeResultVariable(main, producer) is { } result &&
                     (DirectPixelAlphaConsumer(source.Tokens, main, result, producer) ||
+                     producer == "ComputeHypershade" && ForwardsOpacity(source.Tokens, main, result) ||
                      ZeroAlphaConditionConsumesCoverage(source.Tokens, main, result, producer))) return true;
             return false;
         });
@@ -302,6 +311,8 @@ public sealed partial class NativeMaterialReader
             var resultVariable = HypershadeResultVariable(main);
             var directPixelAlpha = resultVariable is not null &&
                 DirectPixelAlphaConsumer(source.Tokens, main, resultVariable);
+            var forwardedOpacity = !directPixelAlpha && resultVariable is not null &&
+                ForwardsOpacity(source.Tokens, main, resultVariable);
             var discardConsumesAlpha = resultVariable is not null &&
                 DiscardConditionConsumesAlpha(main, resultVariable);
             var identityCalls = SourceIdentityCalls(source.Tokens);
@@ -362,10 +373,10 @@ public sealed partial class NativeMaterialReader
                 HasRotationExtractor(functions);
             EvaluateSurfaceBody(body, values, source.Source, identityCalls, token, surfaceDepth, tangentDecode, colorSamplers, viewRotation);
             var localColor = FindOutput(values, "baseColor", "bcbaseColor", "diffuseColor", "color");
-            var localOpacity = directPixelAlpha || discardConsumesAlpha
+            var localOpacity = directPixelAlpha || forwardedOpacity || discardConsumesAlpha
                 ? FindOutput(values, "transparency") : consumesTransparency || testsTransparency || zeroAlphaCoverage ? transparencyOpacity : Value.Unknown;
             var localCutoff = discardConsumesAlpha ? FindOutput(values, "alphaTestValue") : testsTransparency ? transparencyCutoff : Value.Unknown;
-            var selectedCoverage = !preferPixelCoverage || directPixelAlpha || consumesTransparency || zeroAlphaCoverage;
+            var selectedCoverage = !preferPixelCoverage || directPixelAlpha || forwardedOpacity || consumesTransparency || zeroAlphaCoverage;
             var terminal = ReadTerminalOutput(source.Tokens, main, body, resultVariable, values, identityCalls, source.Source);
             bool sourceUnlit = terminal is not null;
             if (resultVariable is not null && body.Any(t => t.Text == "g_rb2DPassTextures"))
@@ -427,6 +438,9 @@ public sealed partial class NativeMaterialReader
                 if ((int)node.ValueType != width) { diagnostics.Add($"Material{name}WidthUnsupported"); return; }
                 try { ValidateGraph(node, source.Tokens, layout, slots, token); }
                 catch (GraphException error) { diagnostics.Add($"Material{name}:{error.Message}"); return; }
+                if (name == "Opacity" && forwardedOpacity &&
+                    MaterialExpressionGraph.GetPostOrder(node, token: token).Any(part => part.Input == MaterialInput.VertexColor) &&
+                    !HasVertexColorVarying(source.Tokens)) return;
                 if (name == "Opacity" && highlightSwitch is not null && !HasHighlightCoverage(node, highlightSwitch))
                     highlightSwitch = null;
                 if (conflicting.Contains(name)) return;

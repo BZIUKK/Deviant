@@ -4,6 +4,7 @@ using Deviant.Core;
 using Deviant.Export.Models;
 
 JointExpressionChecks.Run();
+ForwardedOpacityChecks.Run();
 
 // Synthetic export fixtures. No archive, GPU, filesystem cache or native atlas generator needed.
 Vector2[] uv = [new(0, 0), new(1, 0), new(0, 1), new(1, 1)];
