@@ -56,6 +56,20 @@ public sealed class MaterialSurfaceExpressionEvaluator
 
     public MaterialValueType RootValueType { get; }
 
+    // A raster lane shares the validated program, but never another lane's registers.
+    private MaterialSurfaceExpressionEvaluator(MaterialSurfaceExpressionEvaluator program)
+    {
+        _nodes = program._nodes;
+        _rootIndex = program._rootIndex;
+        _constantNodes = program._constantNodes;
+        RootValueType = program.RootValueType;
+        _values = new Vector4[_nodes.Length];
+        _constantCached = new bool[_nodes.Length];
+    }
+
+    internal MaterialSurfaceExpressionEvaluator CreateWorker() => new(this);
+    internal long WorkerBytes => 256L + _nodes.Length * 17L;
+
     public Vector4 Evaluate(
         Func<MaterialInput, Vector4> input,
         Func<int, Vector2, Vector4> texture,

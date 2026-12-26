@@ -651,6 +651,14 @@ public partial class SceneView : UserControl, IAsyncDisposable
     }
     private void Cancel_Click(object sender, RoutedEventArgs e)
     {
+        if (exportActive && exportCancellation is { } export)
+        {
+            // An export owns its own cancellation token, including confirmation.
+            // Leave scene discovery, search, selection and material streaming alone.
+            export.Cancel();
+            UpdateLoadingProgress();
+            return;
+        }
         // Streaming continues after the scene load task finishes. Pausing that
         // work must leave the catalog, its search and the displayed scene intact.
         if (MaterialUploadIsForeground)
@@ -663,7 +671,6 @@ public partial class SceneView : UserControl, IAsyncDisposable
         catalogRefreshTimer.Stop();
         cancellingActivity = IsLoading;
         largeLoadDecision?.TrySetCanceled();
-        exportCancellation?.Cancel();
         searchTimer.Stop();
         queryCancellation?.Cancel();
         loadCancellation?.Cancel();

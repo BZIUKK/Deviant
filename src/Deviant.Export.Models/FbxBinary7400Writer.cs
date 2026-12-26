@@ -196,6 +196,10 @@ internal static class FbxBinary7400Writer
 
     public static void Write(Stream output, IReadOnlyList<FbxBinary7400Node> roots, string creationTime,
         long maximumBytes, CancellationToken cancellationToken)
+        => WriteWithProgress(output, roots, creationTime, maximumBytes, cancellationToken, null);
+
+    internal static void WriteWithProgress(Stream output, IReadOnlyList<FbxBinary7400Node> roots, string creationTime,
+        long maximumBytes, CancellationToken cancellationToken, Action<long, long>? report)
     {
         ArgumentNullException.ThrowIfNull(output);
         ArgumentNullException.ThrowIfNull(roots);
@@ -225,17 +229,26 @@ internal static class FbxBinary7400Writer
             throw new InvalidDataException($"FBX binary output needs {totalBytes:N0} bytes. The configured limit is {maximumBytes:N0} bytes.");
 
         using var writer = new BinaryWriter(output, Encoding.UTF8, leaveOpen: true);
+        long nextUpdate = 4L * 1024 * 1024;
+        report?.Invoke(0, totalBytes);
+        void Update(long position)
+        {
+            if (position < nextUpdate) return;
+            nextUpdate = position + 4L * 1024 * 1024;
+            report!(position, totalBytes);
+        }
         writer.Write(HeaderMagic);
         writer.Write(version);
         foreach (var root in roots)
         {
             cancellationToken.ThrowIfCancellationRequested();
-            WriteNode(writer, root, wide, cancellationToken);
+            WriteNode(writer, root, wide, cancellationToken, report is null ? null : Update);
         }
         WriteFooter(writer, creationTime, version, recordBytes);
         writer.Flush();
         if (output.Position != totalBytes)
             throw new InvalidDataException("FBX binary output size differed from its checked preflight length.");
+        report?.Invoke(totalBytes, totalBytes);
     }
 
     private static long Measure(FbxBinary7400Node node, int depth, ref long nodeCount, bool wide)
@@ -247,7 +260,8 @@ internal static class FbxBinary7400Writer
         return size;
     }
 
-    private static void WriteNode(BinaryWriter writer, FbxBinary7400Node node, bool wide, CancellationToken token)
+    private static void WriteNode(BinaryWriter writer, FbxBinary7400Node node, bool wide, CancellationToken token,
+        Action<long>? update)
     {
         token.ThrowIfCancellationRequested();
         var start = writer.BaseStream.Position;
@@ -271,10 +285,11 @@ internal static class FbxBinary7400Writer
             token.ThrowIfCancellationRequested();
             property.Write(writer, token);
         }
-        foreach (var child in node.Children) WriteNode(writer, child, wide, token);
+        foreach (var child in node.Children) WriteNode(writer, child, wide, token, update);
         WriteZeros(writer, wide ? WideRecordBytes : NullRecordBytes);
         if (writer.BaseStream.Position != end)
             throw new InvalidDataException("FBX node ended at an offset different from its checked header.");
+        update?.Invoke(end);
     }
 
     private static void WriteFooter(BinaryWriter writer, string creationTime, uint version, int recordBytes)

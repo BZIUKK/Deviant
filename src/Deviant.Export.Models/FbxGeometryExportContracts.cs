@@ -118,6 +118,8 @@ public sealed record FbxModelExportInput(DecodeResult<GeometryAsset> Geometry, F
     public IReadOnlyDictionary<string, FbxMaterialExportInput> MaterialsBySubmesh { get; init; } =
         new Dictionary<string, FbxMaterialExportInput>();
     public FbxAnimationExportInput? Animation { get; init; }
+    /// <summary>Optional worker-thread phase progress. A zero total means the extent is unknown.</summary>
+    public Action<string, int, int>? ReportProgress { get; init; }
 }
 
 public sealed record FbxBakedMaterialMapExportResult(ResourceIdentity MaterialIdentity, SourceRevision MaterialRevision,

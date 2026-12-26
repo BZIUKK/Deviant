@@ -13,6 +13,7 @@ public partial class SceneView
     private CancellationTokenSource? exportCancellation;
     private Task exportTask = Task.CompletedTask;
     private bool exportActive;
+    private RenderLoadProgress? exportProgress;
     private const int NoticesPerPage = 10;
     private IReadOnlyList<FbxGeometryExportLoss> exportNotices = [];
     private int noticeStart;
@@ -51,14 +52,14 @@ public partial class SceneView
         var current = renderSnapshot ?? throw new InvalidOperationException("Load a scene first.");
         using var retained = current.AcquireLease();
         using var own = CancellationTokenSource.CreateLinkedTokenSource(token, lifetime.Token);
-        exportCancellation = own; exportActive = true;
+        exportCancellation = own; exportActive = true; exportProgress = null;
         var selected = SceneViewport.SelectedMeshes.ToArray();
         using var progress = new CoalescedDispatcherProgress<RenderLoadProgress>(Dispatcher, p =>
         {
-            if (own.IsCancellationRequested) return;
-            ActivityProgress = new(true, p.Stage, p.Completed, p.Total);
-            ActivityProgressChanged?.Invoke(this, ActivityProgress);
+            if (own.IsCancellationRequested || !ReferenceEquals(own, exportCancellation)) return;
+            exportProgress = p;
             RenderStatus.Text = p.Stage;
+            UpdateLoadingProgress();
         });
         var task = RunAsync(); exportTask = task;
         UpdateLoadingProgress();
@@ -66,7 +67,7 @@ public partial class SceneView
         finally
         {
             if (ReferenceEquals(exportCancellation, own)) exportCancellation = null;
-            exportActive = false; exportTask = Task.CompletedTask; UpdateLoadingProgress();
+            exportActive = false; exportProgress = null; exportTask = Task.CompletedTask; UpdateLoadingProgress();
         }
         async Task<FbxGeometryExportReport> RunAsync()
         {

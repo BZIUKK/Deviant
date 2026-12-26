@@ -125,7 +125,12 @@ public partial class SceneView
         int completed, total;
         bool known;
         if (exportActive)
-        { stage = "Exporting FBX"; completed = total = 0; known = false; }
+        {
+            stage = exportProgress?.Stage ?? "Exporting FBX";
+            completed = exportProgress?.Completed ?? 0;
+            total = exportProgress?.Total ?? 0;
+            known = total > 0;
+        }
         else if (renderLoadingActive)
         {
             stage = renderLoadingStage; completed = renderLoadingCompleted; total = renderLoadingTotal;
@@ -165,8 +170,10 @@ public partial class SceneView
             }
             else { completed = total = 0; known = false; }
         }
+        else if (exportActive && exportCancellation?.IsCancellationRequested == true)
+        { stage = "Cancelling export…"; completed = 0; known = false; }
         else if (cancellingActivity) { stage = "Cancelling…"; known = false; }
-        else if (largeLoadDecision is not null) { stage = "Continue loading this scene?"; known = false; }
+        else if (largeLoadDecision is not null) { stage = exportActive ? "Confirm export" : "Continue loading this scene?"; known = false; }
         var update = new SceneActivityProgress(IsLoading, stage, completed, known ? total : 0);
         var needsMaterials = IsStreamingSceneMaterials && SceneViewport.ResidentVisibleMaterialPartCount < SceneViewport.VisibleMaterialPartCount;
         var viewportLoading = sectionLoadingActive || renderLoadingActive || scenePipelineActive || regionsLoadingActive || needsMaterials;

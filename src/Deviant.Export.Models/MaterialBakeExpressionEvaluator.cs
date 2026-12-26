@@ -39,6 +39,18 @@ internal sealed class MaterialBakeExpressionEvaluator
         }
     }
 
+    private MaterialBakeExpressionEvaluator(MaterialBakeExpressionEvaluator program)
+    {
+        shared = program.shared?.CreateWorker();
+        color = program.color?.CreateWorker();
+        opacity = program.opacity?.CreateWorker();
+        cutoff = program.cutoff?.CreateWorker();
+    }
+
+    internal MaterialBakeExpressionEvaluator CreateWorker() => new(this);
+    internal long WorkerBytes => 4096L + (shared?.WorkerBytes ?? 0) + (color?.WorkerBytes ?? 0) +
+        (opacity?.WorkerBytes ?? 0) + (cutoff?.WorkerBytes ?? 0);
+
     public Vector4 Evaluate(Func<MaterialInput, Vector4> input, Func<int, Vector2, Vector4> texture, CancellationToken token)
     {
         if (shared is not null) return shared.Evaluate(input, texture, token);

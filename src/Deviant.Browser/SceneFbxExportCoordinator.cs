@@ -81,8 +81,13 @@ public sealed class SceneFbxExportCoordinator
             var decoded = new DecodeResult<GeometryAsset>(projection.Geometry, identity, snapshot.Revision,
                 snapshot.SourceExtents, [], [], [], new Dictionary<string, string>());
             var input = new FbxModelExportInput(decoded, new(identity, "scene-selection"), snapshot.MemoryBudget.Reserve)
-            { MaterialsBySubmesh = scopes, ValidateGeometrySourceRevision = validateSources, CoordinateMetadata = FbxCoordinateMetadataPolicy.PreserveSourceNumbers };
-            progress?.Report(new("Writing FBX", 0, 1, snapshot.MemoryBudget.UsedBytes));
+            {
+                MaterialsBySubmesh = scopes, ValidateGeometrySourceRevision = validateSources,
+                CoordinateMetadata = FbxCoordinateMetadataPolicy.PreserveSourceNumbers,
+                ReportProgress = progress is null ? null : (stage, done, total) =>
+                    progress.Report(new(stage, done, total, snapshot.MemoryBudget.UsedBytes))
+            };
+            progress?.Report(new("Checking FBX geometry", 0, 0, snapshot.MemoryBudget.UsedBytes));
             return await new FbxGeometryExporter().ExportAsync(input, sourceRoot, destination, options, token).ConfigureAwait(false);
         }
         finally { foreach (var input in prepared.Values) input.Dispose(); }

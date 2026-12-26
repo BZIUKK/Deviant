@@ -39,10 +39,10 @@ public static class MaterialSurfaceMapBaker
         bool collectCounters = AssetLoadDiagnostics.CountersEnabled;
         long vertexEvaluations = 0, rasterEvaluations = 0, textureSamples = 0, coveredTexels = 0, revisitedTexels = 0, gutterTexels = 0;
         long exactInputReuses = 0, memoBytes = 0;
-        int activeTriangle = -1;
+        int workerCount = 1;
         int rootNodeOccurrences = 0;
         var diagnosticNodes = collectCounters ? new HashSet<MaterialExpression>(ReferenceEqualityComparer.Instance) : null;
-        bool rasterStarted = false, uvOnly = false, completed = false;
+        bool uvOnly = false, completed = false;
         try
         {
             using var graphTiming = AssetLoadDiagnostics.Measure("BakeGraphCompile", diagnosticKey);
@@ -95,19 +95,6 @@ public static class MaterialSurfaceMapBaker
                 Math.Min(reservedOutputBytes, pixels * 4L + 148)), "material map baking");
             var bytes = CreateDdsBuffer(width, height);
             var rgba = bytes.AsMemory(148); var covered = new bool[pixels];
-            var uv = new Vector4[4]; Vector4 vertexColor = default, position = default, normal = default;
-            Func<MaterialInput, Vector4> readInput = input => input switch
-            {
-                >= MaterialInput.Uv0 and <= MaterialInput.Uv3 => uv[(int)input],
-                MaterialInput.VertexColor => vertexColor, MaterialInput.WorldPosition => position,
-                MaterialInput.WorldNormal => normal,
-                _ => throw new InvalidDataException($"The {input} vertex input cannot be baked.")
-            };
-            Func<int, Vector2, Vector4> sample = (slot, point) =>
-            {
-                if (collectCounters) textureSamples++;
-                return Sample(textures[slot], point);
-            };
             uvOnly = polygonCornerCoordinates is null && inputs.All(input => (int)input == textureCoordinateSet && input is >= MaterialInput.Uv0 and <= MaterialInput.Uv3);
             var memoRequiredInputs = inputs.OrderBy(input => (int)input).ToArray();
             long requestedMemoBytes = checked((long)pixels * memoRequiredInputs.Length * 16 + 128);
@@ -122,113 +109,46 @@ public static class MaterialSurfaceMapBaker
             using var memoReservation = memoMemory;
             var memoValues = memoReservation is null ? null : new Vector4[checked(pixels * memoRequiredInputs.Length)];
             if (memoValues is not null) memoBytes = requestedMemoBytes;
-            using var vertexScratch = reserve(checked(primitive.Positions.Count * 64L + 4096L), "material bake UV preflight");
-            var vertexValues = new Dictionary<Vector2, uint>();
-            Span<byte> vertexPixel = stackalloc byte[4];
-            for (int vertex = 0; polygonCornerCoordinates is null && vertex < primitive.Positions.Count; vertex++)
-            {
-                token.ThrowIfCancellationRequested(); SetInputs(vertex, vertex, vertex, 1, 0, 0);
-                var coordinate = sets[textureCoordinateSet][vertex];
-                if (!Finite(coordinate)) throw new InvalidDataException("Nonfinite UV coordinate.");
-                var address = coordinate;
-                EvaluatePixel(vertexPixel); uint packed = BinaryPrimitives.ReadUInt32LittleEndian(vertexPixel);
-                if (vertexValues.TryGetValue(address, out uint previous))
-                {
-                    for (int channel = 0; channel < 4; channel++)
-                        if (Math.Abs((int)((previous >> (channel * 8)) & 255) - vertexPixel[channel]) > 2)
-                            throw new MaterialBakeAtlasRequiredException("Overlapping UVs at a shared vertex require different surface values.");
-                }
-                else vertexValues.Add(address, packed);
-            }
+            // All triangles touching a pixel must reach it in source order. Give
+            // each worker disjoint interleaved rows, including wrapped UV tiles.
+            // Sharing the output and coverage arrays avoids per-worker image copies.
+            (int Triangle, int TileY, int TileX, int Row, Exception? Error)[]? failures = null;
+            Rasterize(output, 0, preflight: true);
             preflightTiming?.Dispose();
-            rasterStarted = true;
-            using var rasterTiming = AssetLoadDiagnostics.Measure("BakeRaster", diagnosticKey);
-            if (uvOnly)
+            workerCount = Math.Min(Math.Min(8, Environment.ProcessorCount), Math.Min(height, 1 + pixels / 131072));
+            IDisposable? workers = null;
+            if (workerCount > 1)
             {
-                for (int y = 0; y < height; y++)
+                try { workers = reserve((workerCount - 1) * output.WorkerBytes, "material raster workers"); }
+                catch (ArchiveException error) when (error.Code == "AssetMemoryLimit") { workerCount = 1; }
+            }
+            using (workers)
+            using (AssetLoadDiagnostics.Measure("BakeRaster", diagnosticKey))
+            {
+                if (workerCount == 1) Rasterize(output, 0, preflight: false);
+                else
                 {
-                    token.ThrowIfCancellationRequested();
-                    for (int x = 0; x < width; x++)
+                    var options = new ParallelOptions { CancellationToken = token, MaxDegreeOfParallelism = workerCount };
+                    failures = new (int Triangle, int TileY, int TileX, int Row, Exception? Error)[workerCount];
+                    Parallel.For(0, workerCount, options, lane =>
                     {
-                        uv[textureCoordinateSet] = new((x + .5f) / width, (y + .5f) / height, 0, 0);
-                        WritePixel(y * width + x);
-                    }
+                        try { Rasterize(lane == 0 ? output : output.CreateWorker(), lane, preflight: false); }
+                        catch (Exception error) when (error is MaterialBakeAtlasRequiredException or InvalidDataException or InvalidOperationException)
+                        {
+                            failures[lane].Error = error;
+                        }
+                    });
+                    token.ThrowIfCancellationRequested();
+                    // Preserve the first serial failure and its type. The exporter
+                    // distinguishes a UV conflict from an unsupported expression.
+                    var first = failures.Where(f => f.Error is not null)
+                        .OrderBy(f => (f.Triangle, f.TileY, f.TileX, f.Row)).FirstOrDefault();
+                    if (first.Error is not null) System.Runtime.ExceptionServices.ExceptionDispatchInfo.Capture(first.Error).Throw();
                 }
             }
-            else
+            if (!uvOnly)
             {
-                for (int triangle = 0; triangle < primitive.Indices.Count; triangle += 3)
-                {
-                    activeTriangle = triangle / 3;
-                    token.ThrowIfCancellationRequested();
-                    int a = Index(triangle), b = Index(triangle + 1), c = Index(triangle + 2);
-                    var pa = polygonCornerCoordinates is null ? sets[textureCoordinateSet][a] : polygonCornerCoordinates[triangle];
-                    var pb = polygonCornerCoordinates is null ? sets[textureCoordinateSet][b] : polygonCornerCoordinates[triangle + 1];
-                    var pc = polygonCornerCoordinates is null ? sets[textureCoordinateSet][c] : polygonCornerCoordinates[triangle + 2];
-                    if (!Finite(pa) || !Finite(pb) || !Finite(pc)) throw new InvalidDataException("Nonfinite UV coordinate.");
-                    var minimum = Vector2.Min(pa, Vector2.Min(pb, pc)); var maximum = Vector2.Max(pa, Vector2.Max(pb, pc));
-                    if (minimum.X < -4 || minimum.Y < -4 || maximum.X > 5 || maximum.Y > 5)
-                        throw new InvalidDataException("The surface exceeds the bounded UV tile range.");
-                    float area = Cross(pb - pa, pc - pa);
-                    if (polygonCornerCoordinates is not null && area < 0)
-                    { (b, c) = (c, b); (pb, pc) = (pc, pb); area = -area; }
-                    if (MathF.Abs(area) < 1e-12f) continue;
-                    double atlasArea = polygonCornerCoordinates is null ? 0 : Edge(pa, pb, pc);
-                    for (int tileY = polygonCornerCoordinates is null ? (int)MathF.Floor(minimum.Y) : 0;
-                        tileY <= (polygonCornerCoordinates is null ? (int)MathF.Floor(maximum.Y) : 0); tileY++)
-                    for (int tileX = polygonCornerCoordinates is null ? (int)MathF.Floor(minimum.X) : 0;
-                        tileX <= (polygonCornerCoordinates is null ? (int)MathF.Floor(maximum.X) : 0); tileX++)
-                    {
-                        int x0 = Math.Clamp((int)MathF.Ceiling((minimum.X - tileX) * width - .5f), 0, width - 1);
-                        int x1 = Math.Clamp((int)MathF.Floor((maximum.X - tileX) * width - .5f), 0, width - 1);
-                        int y0 = Math.Clamp((int)MathF.Ceiling((minimum.Y - tileY) * height - .5f), 0, height - 1);
-                        int y1 = Math.Clamp((int)MathF.Floor((maximum.Y - tileY) * height - .5f), 0, height - 1);
-                        for (int y = y0; y <= y1; y++)
-                        {
-                            token.ThrowIfCancellationRequested();
-                            int rowStart = x0, rowEnd = x1;
-                            if (polygonCornerCoordinates is not null)
-                            {
-                                float rowY = (y + .5f) / height;
-                                double left = double.PositiveInfinity, right = double.NegativeInfinity;
-                                Intersect(pa, pb); Intersect(pb, pc); Intersect(pc, pa);
-                                if (!double.IsFinite(left) || !double.IsFinite(right)) continue;
-                                // One pixel of slack retains coverage at floating-point edge intersections.
-                                rowStart = Math.Max(x0, (int)Math.Floor(left * width - .5) - 1);
-                                rowEnd = Math.Min(x1, (int)Math.Ceiling(right * width - .5) + 1);
-                                void Intersect(Vector2 start, Vector2 end)
-                                {
-                                    if (rowY < Math.Min(start.Y, end.Y) || rowY > Math.Max(start.Y, end.Y)) return;
-                                    if (start.Y == end.Y)
-                                    { left = Math.Min(left, Math.Min(start.X, end.X)); right = Math.Max(right, Math.Max(start.X, end.X)); return; }
-                                    double at = start.X + ((double)rowY - start.Y) * ((double)end.X - start.X) / ((double)end.Y - start.Y);
-                                    left = Math.Min(left, at); right = Math.Max(right, at);
-                                }
-                            }
-                            for (int x = rowStart; x <= rowEnd; x++)
-                            {
-                                var p = new Vector2((x + .5f) / width + tileX, (y + .5f) / height + tileY);
-                                float wa, wb, wc;
-                                if (polygonCornerCoordinates is not null)
-                                {
-                                    double ea = Edge(pb, pc, p), eb = Edge(pc, pa, p), ec = Edge(pa, pb, p);
-                                    if (!Owns(ea,pb,pc) || !Owns(eb,pc,pa) || !Owns(ec,pa,pb)) continue;
-                                    wa = (float)(ea / atlasArea); wb = (float)(eb / atlasArea); wc = (float)(ec / atlasArea);
-                                }
-                                else
-                                {
-                                    wb = Cross(p - pa, pc - pa) / area; wc = Cross(pb - pa, p - pa) / area;
-                                    wa = 1 - wb - wc;
-                                    if (wa < -1e-6f || wb < -1e-6f || wc < -1e-6f) continue;
-                                }
-                                SetInputs(a, b, c, wa, wb, wc);
-                                WritePixel(y * width + x);
-                            }
-                        }
-                    }
-                }
                 if (!covered.Any(value => value)) throw new InvalidDataException("No UV samples were covered by the surface.");
-                rasterTiming?.Dispose();
                 using var gutterTiming = AssetLoadDiagnostics.Measure("BakeGutters", diagnosticKey);
                 // A small gutter keeps bilinear sampling at island boundaries away from empty texels.
                 Span<int> neighbors = stackalloc int[4];
@@ -258,7 +178,6 @@ public static class MaterialSurfaceMapBaker
                     }
                 }
             }
-            rasterTiming?.Dispose();
             using var ddsTiming = AssetLoadDiagnostics.Measure("BakeDds", diagnosticKey);
             token.ThrowIfCancellationRequested();
             var document = new DdsTextureReader().TakeOwnership(bytes, material.Identity, material.Revision);
@@ -291,74 +210,220 @@ public static class MaterialSurfaceMapBaker
                 }
                 if (collectCounters) rootNodeOccurrences += visited.Count;
             }
-            void SetInputs(int a, int b, int c, float wa, float wb, float wc)
+            void Rasterize(MaterialBakeExpressionEvaluator evaluator, int lane, bool preflight)
             {
-                foreach (int set in requiredUvSets)
+                if (preflight && polygonCornerCoordinates is not null) return;
+                int activeTriangle = -1, currentTileX = 0, currentTileY = 0, row = 0;
+                long samples = 0, evaluations = 0, newTexels = 0, revisits = 0, reuses = 0;
+                var uv = new Vector4[4]; Vector4 vertexColor = default, position = default, normal = default;
+                Func<MaterialInput, Vector4> readInput = input => input switch
                 {
-                    var coordinate = sets[set][a] * wa + sets[set][b] * wb + sets[set][c] * wc;
-                    uv[set] = new(coordinate, 0, 0);
-                }
-                if (needsColor) vertexColor = primitive.Colors![a] * wa + primitive.Colors[b] * wb + primitive.Colors[c] * wc;
-                if (needsPosition) position = new(primitive.Positions[a] * wa + primitive.Positions[b] * wb + primitive.Positions[c] * wc, 0);
-                if (needsNormal)
+                    >= MaterialInput.Uv0 and <= MaterialInput.Uv3 => uv[(int)input],
+                    MaterialInput.VertexColor => vertexColor, MaterialInput.WorldPosition => position,
+                    MaterialInput.WorldNormal => normal,
+                    _ => throw new InvalidDataException($"The {input} vertex input cannot be baked.")
+                };
+                Func<int, Vector2, Vector4> sample = (slot, point) =>
                 {
-                    var n = primitive.Normals![a] * wa + primitive.Normals[b] * wb + primitive.Normals[c] * wc;
-                    normal = new(n.LengthSquared() > 0 ? Vector3.Normalize(n) : Vector3.Zero, 0);
-                }
-            }
-            void EvaluatePixel(Span<byte> pixel)
-            {
-                if (collectCounters)
+                    if (collectCounters) samples++;
+                    return Sample(textures[slot], point);
+                };
+                try
                 {
-                    if (rasterStarted) rasterEvaluations++;
-                    else vertexEvaluations++;
-                }
-                var value = output.Evaluate(readInput, sample, token);
-                pixel[0] = Encode(value.X); pixel[1] = Encode(value.Y); pixel[2] = Encode(value.Z); pixel[3] = Quantize(value.W);
-            }
-            void WritePixel(int index)
-            {
-                int memoOffset = memoValues is null ? 0 : index * memoRequiredInputs.Length;
-                if (memoValues is not null && covered[index])
-                {
-                    bool same = true;
-                    for (int input = 0; input < memoRequiredInputs.Length; input++)
+                    if (preflight)
                     {
-                        var previous = memoValues[memoOffset + input];
-                        var current = readInput(memoRequiredInputs[input]);
-                        if (BitConverter.SingleToInt32Bits(previous.X) != BitConverter.SingleToInt32Bits(current.X) ||
-                            BitConverter.SingleToInt32Bits(previous.Y) != BitConverter.SingleToInt32Bits(current.Y) ||
-                            BitConverter.SingleToInt32Bits(previous.Z) != BitConverter.SingleToInt32Bits(current.Z) ||
-                            BitConverter.SingleToInt32Bits(previous.W) != BitConverter.SingleToInt32Bits(current.W))
-                        { same = false; break; }
-                    }
-                    if (same)
-                    {
-                        if (collectCounters) { exactInputReuses++; revisitedTexels++; }
+                        using var vertexScratch = reserve(checked(primitive.Positions.Count * 64L + 4096L), "material bake UV preflight");
+                        var vertexValues = new Dictionary<Vector2, uint>();
+                        Span<byte> vertexPixel = stackalloc byte[4];
+                        for (int vertex = 0; vertex < primitive.Positions.Count; vertex++)
+                        {
+                            token.ThrowIfCancellationRequested(); SetInputs(vertex, vertex, vertex, 1, 0, 0);
+                            var coordinate = sets[textureCoordinateSet][vertex];
+                            if (!Finite(coordinate)) throw new InvalidDataException("Nonfinite UV coordinate.");
+                            var address = coordinate;
+                            EvaluatePixel(vertexPixel); uint packed = BinaryPrimitives.ReadUInt32LittleEndian(vertexPixel);
+                            if (vertexValues.TryGetValue(address, out uint previous))
+                            {
+                                for (int channel = 0; channel < 4; channel++)
+                                    if (Math.Abs((int)((previous >> (channel * 8)) & 255) - vertexPixel[channel]) > 2)
+                                        throw new MaterialBakeAtlasRequiredException("Overlapping UVs at a shared vertex require different surface values.");
+                            }
+                            else vertexValues.Add(address, packed);
+                        }
                         return;
                     }
-                }
-                Span<byte> pixel = stackalloc byte[4]; EvaluatePixel(pixel);
-                var destination = rgba.Span.Slice(index * 4, 4);
-                if (covered[index])
-                {
-                    if (collectCounters) revisitedTexels++;
-                    for (int channel = 0; channel < 4; channel++)
-                        if (Math.Abs(destination[channel] - pixel[channel]) > 2)
+                    if (uvOnly)
                     {
-                        if (collectCounters) AssetLoadDiagnostics.Counters("BakeOverlap", diagnosticKey, new Dictionary<string, long>
+                        for (int y = lane; y < height; y += workerCount)
                         {
-                            ["Triangle"] = activeTriangle, ["PixelX"] = index % width, ["PixelY"] = index / width,
-                            ["Channel"] = channel, ["Previous"] = destination[channel], ["Current"] = pixel[channel]
-                        });
-                        throw new MaterialBakeAtlasRequiredException($"Overlapping UVs require different surface values at pixel {index % width},{index / width}, triangle {activeTriangle}; use separate UV islands for this export.");
+                            row = y;
+                            token.ThrowIfCancellationRequested();
+                            for (int x = 0; x < width; x++)
+                            {
+                                uv[textureCoordinateSet] = new((x + .5f) / width, (y + .5f) / height, 0, 0);
+                                WritePixel(y * width + x);
+                            }
+                        }
+                    }
+                    else
+                    {
+                        for (int triangle = 0; triangle < primitive.Indices.Count; triangle += 3)
+                        {
+                            activeTriangle = triangle / 3;
+                            token.ThrowIfCancellationRequested();
+                            int a = Index(triangle), b = Index(triangle + 1), c = Index(triangle + 2);
+                            var pa = polygonCornerCoordinates is null ? sets[textureCoordinateSet][a] : polygonCornerCoordinates[triangle];
+                            var pb = polygonCornerCoordinates is null ? sets[textureCoordinateSet][b] : polygonCornerCoordinates[triangle + 1];
+                            var pc = polygonCornerCoordinates is null ? sets[textureCoordinateSet][c] : polygonCornerCoordinates[triangle + 2];
+                            if (!Finite(pa) || !Finite(pb) || !Finite(pc)) throw new InvalidDataException("Nonfinite UV coordinate.");
+                            var minimum = Vector2.Min(pa, Vector2.Min(pb, pc)); var maximum = Vector2.Max(pa, Vector2.Max(pb, pc));
+                            if (minimum.X < -4 || minimum.Y < -4 || maximum.X > 5 || maximum.Y > 5)
+                                throw new InvalidDataException("The surface exceeds the bounded UV tile range.");
+                            float area = Cross(pb - pa, pc - pa);
+                            if (polygonCornerCoordinates is not null && area < 0)
+                            { (b, c) = (c, b); (pb, pc) = (pc, pb); area = -area; }
+                            if (MathF.Abs(area) < 1e-12f) continue;
+                            double atlasArea = polygonCornerCoordinates is null ? 0 : Edge(pa, pb, pc);
+                            for (int tileY = polygonCornerCoordinates is null ? (int)MathF.Floor(minimum.Y) : 0;
+                                tileY <= (polygonCornerCoordinates is null ? (int)MathF.Floor(maximum.Y) : 0); tileY++)
+                            for (int tileX = polygonCornerCoordinates is null ? (int)MathF.Floor(minimum.X) : 0;
+                                tileX <= (polygonCornerCoordinates is null ? (int)MathF.Floor(maximum.X) : 0); tileX++)
+                            {
+                                int x0 = Math.Clamp((int)MathF.Ceiling((minimum.X - tileX) * width - .5f), 0, width - 1);
+                                int x1 = Math.Clamp((int)MathF.Floor((maximum.X - tileX) * width - .5f), 0, width - 1);
+                                int y0 = Math.Clamp((int)MathF.Ceiling((minimum.Y - tileY) * height - .5f), 0, height - 1);
+                                int y1 = Math.Clamp((int)MathF.Floor((maximum.Y - tileY) * height - .5f), 0, height - 1);
+                                currentTileY = tileY; currentTileX = tileX;
+                                int firstRow = y0 + (lane - y0 % workerCount + workerCount) % workerCount;
+                                for (int y = firstRow; y <= y1; y += workerCount)
+                                {
+                                    token.ThrowIfCancellationRequested();
+                                    row = y;
+                                    int rowStart = x0, rowEnd = x1;
+                                    if (polygonCornerCoordinates is not null)
+                                    {
+                                        float rowY = (y + .5f) / height;
+                                        double left = double.PositiveInfinity, right = double.NegativeInfinity;
+                                        Intersect(pa, pb); Intersect(pb, pc); Intersect(pc, pa);
+                                        if (!double.IsFinite(left) || !double.IsFinite(right)) continue;
+                                        // One pixel of slack retains coverage at floating-point edge intersections.
+                                        rowStart = Math.Max(x0, (int)Math.Floor(left * width - .5) - 1);
+                                        rowEnd = Math.Min(x1, (int)Math.Ceiling(right * width - .5) + 1);
+                                        void Intersect(Vector2 start, Vector2 end)
+                                        {
+                                            if (rowY < Math.Min(start.Y, end.Y) || rowY > Math.Max(start.Y, end.Y)) return;
+                                            if (start.Y == end.Y)
+                                            { left = Math.Min(left, Math.Min(start.X, end.X)); right = Math.Max(right, Math.Max(start.X, end.X)); return; }
+                                            double at = start.X + ((double)rowY - start.Y) * ((double)end.X - start.X) / ((double)end.Y - start.Y);
+                                            left = Math.Min(left, at); right = Math.Max(right, at);
+                                        }
+                                    }
+                                    for (int x = rowStart; x <= rowEnd; x++)
+                                    {
+                                        var p = new Vector2((x + .5f) / width + tileX, (y + .5f) / height + tileY);
+                                        float wa, wb, wc;
+                                        if (polygonCornerCoordinates is not null)
+                                        {
+                                            double ea = Edge(pb, pc, p), eb = Edge(pc, pa, p), ec = Edge(pa, pb, p);
+                                            if (!Owns(ea,pb,pc) || !Owns(eb,pc,pa) || !Owns(ec,pa,pb)) continue;
+                                            wa = (float)(ea / atlasArea); wb = (float)(eb / atlasArea); wc = (float)(ec / atlasArea);
+                                        }
+                                        else
+                                        {
+                                            wb = Cross(p - pa, pc - pa) / area; wc = Cross(pb - pa, p - pa) / area;
+                                            wa = 1 - wb - wc;
+                                            if (wa < -1e-6f || wb < -1e-6f || wc < -1e-6f) continue;
+                                        }
+                                        SetInputs(a, b, c, wa, wb, wc);
+                                        WritePixel(y * width + x);
+                                    }
+                                }
+                            }
+                        }
                     }
                 }
-                else if (collectCounters) coveredTexels++;
-                if (memoValues is not null)
-                    for (int input = 0; input < memoRequiredInputs.Length; input++)
-                        memoValues[memoOffset + input] = readInput(memoRequiredInputs[input]);
-                pixel.CopyTo(destination); covered[index] = true;
+                finally
+                {
+                    if (failures is not null) failures[lane] = (activeTriangle, currentTileY, currentTileX, row, null);
+                    if (collectCounters)
+                    {
+                        Interlocked.Add(ref textureSamples, samples);
+                        Interlocked.Add(ref rasterEvaluations, evaluations);
+                        Interlocked.Add(ref coveredTexels, newTexels);
+                        Interlocked.Add(ref revisitedTexels, revisits);
+                        Interlocked.Add(ref exactInputReuses, reuses);
+                    }
+                }
+
+                void SetInputs(int a, int b, int c, float wa, float wb, float wc)
+                {
+                    foreach (int set in requiredUvSets)
+                    {
+                        var coordinate = sets[set][a] * wa + sets[set][b] * wb + sets[set][c] * wc;
+                        uv[set] = new(coordinate, 0, 0);
+                    }
+                    if (needsColor) vertexColor = primitive.Colors![a] * wa + primitive.Colors[b] * wb + primitive.Colors[c] * wc;
+                    if (needsPosition) position = new(primitive.Positions[a] * wa + primitive.Positions[b] * wb + primitive.Positions[c] * wc, 0);
+                    if (needsNormal)
+                    {
+                        var n = primitive.Normals![a] * wa + primitive.Normals[b] * wb + primitive.Normals[c] * wc;
+                        normal = new(n.LengthSquared() > 0 ? Vector3.Normalize(n) : Vector3.Zero, 0);
+                    }
+                }
+                void EvaluatePixel(Span<byte> pixel)
+                {
+                    if (collectCounters)
+                    {
+                        if (preflight) vertexEvaluations++;
+                        else evaluations++;
+                    }
+                    var value = evaluator.Evaluate(readInput, sample, token);
+                    pixel[0] = Encode(value.X); pixel[1] = Encode(value.Y); pixel[2] = Encode(value.Z); pixel[3] = Quantize(value.W);
+                }
+                void WritePixel(int index)
+                {
+                    int memoOffset = memoValues is null ? 0 : index * memoRequiredInputs.Length;
+                    if (memoValues is not null && covered[index])
+                    {
+                        bool same = true;
+                        for (int input = 0; input < memoRequiredInputs.Length; input++)
+                        {
+                            var previous = memoValues[memoOffset + input];
+                            var current = readInput(memoRequiredInputs[input]);
+                            if (BitConverter.SingleToInt32Bits(previous.X) != BitConverter.SingleToInt32Bits(current.X) ||
+                                BitConverter.SingleToInt32Bits(previous.Y) != BitConverter.SingleToInt32Bits(current.Y) ||
+                                BitConverter.SingleToInt32Bits(previous.Z) != BitConverter.SingleToInt32Bits(current.Z) ||
+                                BitConverter.SingleToInt32Bits(previous.W) != BitConverter.SingleToInt32Bits(current.W))
+                            { same = false; break; }
+                        }
+                        if (same)
+                        {
+                            if (collectCounters) { reuses++; revisits++; }
+                            return;
+                        }
+                    }
+                    Span<byte> pixel = stackalloc byte[4]; EvaluatePixel(pixel);
+                    var destination = rgba.Span.Slice(index * 4, 4);
+                    if (covered[index])
+                    {
+                        if (collectCounters) revisits++;
+                        for (int channel = 0; channel < 4; channel++)
+                            if (Math.Abs(destination[channel] - pixel[channel]) > 2)
+                        {
+                            if (collectCounters) AssetLoadDiagnostics.Counters("BakeOverlap", diagnosticKey, new Dictionary<string, long>
+                            {
+                                ["Triangle"] = activeTriangle, ["PixelX"] = index % width, ["PixelY"] = index / width,
+                                ["Channel"] = channel, ["Previous"] = destination[channel], ["Current"] = pixel[channel]
+                            });
+                            throw new MaterialBakeAtlasRequiredException($"Overlapping UVs require different surface values at pixel {index % width},{index / width}, triangle {activeTriangle}; use separate UV islands for this export.");
+                        }
+                    }
+                    else if (collectCounters) newTexels++;
+                    if (memoValues is not null)
+                        for (int input = 0; input < memoRequiredInputs.Length; input++)
+                            memoValues[memoOffset + input] = readInput(memoRequiredInputs[input]);
+                    pixel.CopyTo(destination); covered[index] = true;
+                }
             }
         }
         finally
@@ -375,7 +440,7 @@ public static class MaterialSurfaceMapBaker
                     ["TextureSamples"] = textureSamples, ["CoveredTexels"] = coveredTexels,
                     ["RevisitedTexels"] = revisitedTexels, ["GutterFilledTexels"] = gutterTexels,
                     ["ExactInputReuses"] = exactInputReuses, ["MemoBytes"] = memoBytes,
-                    ["Completed"] = completed ? 1 : 0
+                    ["Completed"] = completed ? 1 : 0, ["RasterWorkers"] = workerCount
                 });
         }
     }

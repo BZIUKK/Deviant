@@ -155,6 +155,7 @@ public sealed partial class FbxGeometryExporter
                 join.Resolution.Status == ReferenceStatus.Unique && join.Resolution.Candidates.SequenceEqual([pair.Value.Material.Identity])))
                 throw new ArgumentException("The scoped material has no unique source reference from its submesh.", nameof(input));
         }
+        input.ReportProgress?.Invoke("Checking material sources", 0, 0);
         foreach (var materialMap in allMaterialInputs.SelectMany(material => material.AllMaps))
         {
             cancellationToken.ThrowIfCancellationRequested();
@@ -212,12 +213,14 @@ public sealed partial class FbxGeometryExporter
             {
                 if (options.MediaPackaging == FbxMediaPackaging.Embedded)
                 {
+                    input.ReportProgress?.Invoke("Building FBX", 0, 0);
                     var creationTime = FbxBinary7400Writer.FormatCreationTime(DateTimeOffset.UtcNow);
                     IReadOnlyList<FbxBinary7400Node> document;
                     using (AssetLoadDiagnostics.Measure("FbxBinaryBuild"))
                         document = BuildBinaryDocument(input, plan, mediaPlan, creationTime, cancellationToken);
                     using (AssetLoadDiagnostics.Measure("FbxBinaryWrite"))
-                        FbxBinary7400Writer.Write(stream, document, creationTime, options.MaximumBinaryBytes, cancellationToken);
+                        FbxBinary7400Writer.WriteWithProgress(stream, document, creationTime, options.MaximumBinaryBytes,
+                            cancellationToken, ByteProgress(input, "Writing FBX"));
                 }
                 else
                 {
@@ -228,13 +231,15 @@ public sealed partial class FbxGeometryExporter
                 stream.Flush(flushToDisk: true);
             }
             cancellationToken.ThrowIfCancellationRequested();
+            input.ReportProgress?.Invoke("Rechecking sources", 0, 0);
             await ValidateSourceRevisionsAsync(plan, mediaPlan, cancellationToken).ConfigureAwait(false);
             if (input.Skeleton is { } validateSkeleton)
                 await validateSkeleton.ValidateSourceRevision(cancellationToken).ConfigureAwait(false);
             if (input.Animation is { } validateAnimation)
                 await validateAnimation.ValidateSourceRevision(cancellationToken).ConfigureAwait(false);
             OutputSafety.ValidateFilePath(output, sourceRoot);
-            var hash = await HashFileAsync(temporary, cancellationToken).ConfigureAwait(false);
+            var hash = await HashFileAsync(temporary, cancellationToken, ByteProgress(input, "Verifying FBX")).ConfigureAwait(false);
+            input.ReportProgress?.Invoke("Finishing export", 0, 0);
             cancellationToken.ThrowIfCancellationRequested();
             if (input.ValidateGeometrySourceRevision is { } validateBeforeCommit)
                 await validateBeforeCommit(cancellationToken).ConfigureAwait(false);
@@ -920,6 +925,9 @@ public sealed partial class FbxGeometryExporter
         var nextId = plan.NextId;
         long totalEncodedBytes = 0;
         var stageIndex = 0;
+        int stagedMaterials = 0;
+        var materialCount = plan.Materials.Count(item => item.MaterialInput is not null);
+        input.ReportProgress?.Invoke("Preparing media", 0, materialCount);
 
         foreach (var materialPlan in plan.Materials.Where(item => item.MaterialInput is not null))
         {
@@ -1103,6 +1111,7 @@ public sealed partial class FbxGeometryExporter
             }
             foreach (var diagnostic in material.Diagnostics)
                 losses.Add(new("MaterialDiagnostic", material.Identity.Key, diagnostic, material.References));
+            input.ReportProgress?.Invoke("Preparing media", ++stagedMaterials, materialCount);
         }
 
         if (textures.Count > options.MaximumTextures)
@@ -2582,19 +2591,40 @@ public sealed partial class FbxGeometryExporter
         }
         return estimate;
     }
-    private static async Task<string> HashFileAsync(string path, CancellationToken token)
+    private static Action<long, long>? ByteProgress(FbxModelExportInput input, string stage)
+    {
+        if (input.ReportProgress is not { } report) return null;
+        return (done, total) =>
+        {
+            const long unit = 1024 * 1024;
+            if (total < unit || total / unit >= int.MaxValue) { report(stage, 0, 0); return; }
+            int units = (int)((total + unit - 1) / unit);
+            report(stage + " (MiB)", done == total ? units : (int)(done / unit), units);
+        };
+    }
+
+    private static async Task<string> HashFileAsync(string path, CancellationToken token, Action<long, long>? report = null)
     {
         await using var stream = new FileStream(path, FileMode.Open, FileAccess.Read, FileShare.Read,
             128 * 1024, FileOptions.Asynchronous | FileOptions.SequentialScan);
         using var sha = IncrementalHash.CreateHash(HashAlgorithmName.SHA256);
         var buffer = new byte[128 * 1024];
+        long total = report is null ? 0 : stream.Length;
+        report?.Invoke(0, total);
+        long nextUpdate = 4L * 1024 * 1024;
         while (true)
         {
             token.ThrowIfCancellationRequested();
             var read = await stream.ReadAsync(buffer, token).ConfigureAwait(false);
             if (read == 0) break;
             sha.AppendData(buffer, 0, read);
+            if (report is not null && stream.Position >= nextUpdate)
+            {
+                report(stream.Position, total);
+                nextUpdate = stream.Position + 4L * 1024 * 1024;
+            }
         }
+        report?.Invoke(stream.Position, total);
         return Convert.ToHexString(sha.GetHashAndReset()).ToLowerInvariant();
     }
     private static FbxGeometryExportException Error(string code, string message,
