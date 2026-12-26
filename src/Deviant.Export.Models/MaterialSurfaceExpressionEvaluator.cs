@@ -48,7 +48,8 @@ public sealed class MaterialSurfaceExpressionEvaluator
         _constantNodes = new bool[_nodes.Length];
         _constantCached = new bool[_nodes.Length];
         for (int index = 0; index < _nodes.Length; index++)
-            _constantNodes[index] = _nodes[index].Expression.Operation is not (MaterialExpressionOperation.Input or MaterialExpressionOperation.TextureSample) &&
+            _constantNodes[index] = _nodes[index].Expression.Operation is not (MaterialExpressionOperation.Input or
+                MaterialExpressionOperation.TextureSample or MaterialExpressionOperation.CubeSample) &&
                 _nodes[index].Arguments.All(argument => _constantNodes[argument]);
         RootValueType = root.ValueType;
     }
@@ -59,6 +60,10 @@ public sealed class MaterialSurfaceExpressionEvaluator
         Func<MaterialInput, Vector4> input,
         Func<int, Vector2, Vector4> texture,
         CancellationToken token = default)
+        => EvaluateWithCube(input, texture, null, token);
+
+    public Vector4 EvaluateWithCube(Func<MaterialInput, Vector4> input, Func<int, Vector2, Vector4> texture,
+        Func<int, Vector3, Vector4>? cube, CancellationToken token = default)
     {
         ArgumentNullException.ThrowIfNull(input);
         ArgumentNullException.ThrowIfNull(texture);
@@ -93,6 +98,14 @@ public sealed class MaterialSurfaceExpressionEvaluator
                     var sample = texture(expression.TextureSlot!.Value, new Vector2(uv.X, uv.Y));
                     EnsureFinite(sample, 4);
                     result = sample;
+                    break;
+                }
+                case MaterialExpressionOperation.CubeSample:
+                {
+                    if (cube is null) throw new InvalidDataException("This expression needs a directional cube sampler.");
+                    var v = _values[arguments[0]];
+                    result = cube(expression.TextureSlot!.Value, new Vector3(v.X, v.Y, v.Z));
+                    EnsureFinite(result, 4);
                     break;
                 }
                 case MaterialExpressionOperation.Swizzle:
@@ -403,6 +416,13 @@ public sealed class MaterialSurfaceExpressionEvaluator
                     throw InvalidGraph("An input expression has an invalid input or value type.");
                 RequireNoOtherData(node, allowInput: true);
                 return;
+            case MaterialExpressionOperation.CubeSample:
+                RequireArity(node, 1);
+                if (node.TextureSlot is null || node.TextureSlot.Value < 0 || width != 4 ||
+                    node.Arguments[0].ValueType != MaterialValueType.Vector3)
+                    throw InvalidGraph("A cube sample requires a slot, Vector3 direction and Vector4 output.");
+                RequireNoOtherData(node, allowTextureSlot: true);
+                return;
             case MaterialExpressionOperation.TextureSample:
                 RequireArity(node, 1);
                 if (node.TextureSlot is null || node.TextureSlot.Value < 0 || width != 4 ||
@@ -529,7 +549,9 @@ public sealed class MaterialSurfaceExpressionEvaluator
     private static int WidthOfInput(MaterialInput input) => input switch
     {
         MaterialInput.Uv0 or MaterialInput.Uv1 or MaterialInput.Uv2 or MaterialInput.Uv3 => 2,
-        MaterialInput.WorldPosition or MaterialInput.WorldNormal or MaterialInput.ViewDirection or MaterialInput.ViewNormal => 3,
+        MaterialInput.WorldPosition or MaterialInput.WorldNormal or MaterialInput.ViewDirection or MaterialInput.ViewNormal or
+            MaterialInput.ViewSpaceEyeDirection or MaterialInput.ViewShadingNormal or
+            MaterialInput.WorldEyeDirection or MaterialInput.WorldShadingNormal => 3,
         MaterialInput.VertexColor => 4,
         MaterialInput.ViewDepth or MaterialInput.SceneViewDepth => 1,
         _ => throw InvalidGraph("The material input is unsupported.")

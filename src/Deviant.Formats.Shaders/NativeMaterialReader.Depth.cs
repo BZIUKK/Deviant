@@ -48,7 +48,8 @@ public sealed partial class NativeMaterialReader
             callCount++;
         }
         if (callCount == 0 || depthVariable is null ||
-            !TrySingleAssignment(body, depthVariable, out _, out var sampleRhs, out var sampleWrite) || sampleWrite >= firstCall) return null;
+            !TrySingleAssignment(body, depthVariable, out var depthType, out var sampleRhs, out var sampleWrite) ||
+            depthType is not (null or "float") || sampleWrite >= firstCall) return null;
 
         if (sampleRhs.Count < 3 || sampleRhs[0].Text != decoder.Name || sampleRhs[1].Text != "(" ||
             !TryArguments(sampleRhs, 1, out var sampleArguments, out var sampleClose) ||
@@ -162,7 +163,7 @@ public sealed partial class NativeMaterialReader
         if (matches.Count != 1) return false;
         var match = matches[0];
         if (body[match.Operator].Text != "=" || IsConditionalWrite(body, match.Variable)) return false;
-        if (match.Variable - match.Start == 1 && body[match.Start].Text is "float" or "vec2")
+        if (match.Variable - match.Start == 1 && body[match.Start].Text is "float" or "vec2" or "vec3")
             declaredType = body[match.Start].Text;
         else if (match.Variable != match.Start) return false;
         rightHandSide = body.Skip(match.Operator + 1).Take(match.End - match.Operator - 1).ToList();

@@ -111,13 +111,9 @@ public sealed partial class NativeMaterialReader
         if (name == "normalize" && arguments.Count == 1 && arguments[0].Kind == ValueKind.ViewPosition)
         {
             var sign = arguments[0].Numbers?[0] ?? 1;
-            return Binary("*", InputValue(MaterialInput.ViewDirection), new(ValueKind.Constant, [-sign]));
-        }
-        if (name == "dot" && arguments.Count == 2 && arguments[0].Kind == ValueKind.ViewNormal &&
-            ToNode(arguments[1]) is { } direction && ContainsInput(direction, MaterialInput.ViewDirection))
-        {
-            var normal = Binary("*", InputValue(MaterialInput.WorldNormal), new(ValueKind.Constant, [arguments[0].Numbers?[0] ?? 1]));
-            return ExpressionValue(new(MaterialExpressionOperation.Dot, MaterialValueType.Scalar, [ToNode(normal)!, direction]));
+            // A dot product is invariant under view rotation, but a reflection's
+            // projected XY coordinates are not. Keep both operands in view space.
+            return Binary("*", InputValue(MaterialInput.ViewSpaceEyeDirection), new(ValueKind.Constant, [-sign]));
         }
         if (name == "saturate" && arguments.Count == 1) return PureCall("clamp", [arguments[0], new(ValueKind.Constant, [0]), new(ValueKind.Constant, [1])]);
         var operation = name switch
@@ -156,12 +152,30 @@ public sealed partial class NativeMaterialReader
             _ => widths.Count == 1
         };
     }
-    private static bool ContainsInput(MaterialExpression node, MaterialInput input)
+    private void SeedScalarFields(List<Token> tokens, NativeShaderProgramLayout layout, Dictionary<string, Value> values)
     {
-        var stack = new Stack<MaterialExpression>(); stack.Push(node); var count = 0;
-        while (stack.Count > 0 && ++count <= MaximumExpressionNodes)
-        { var item = stack.Pop(); if (item.Input == input) return true; foreach (var child in item.Arguments) stack.Push(child); }
-        return false;
+        if (!UseSerializedScalarInitialValues || layout.ScalarConstants.Count == 0) return;
+        // The serialized constants follow a 32-byte fixed prefix. Walk the
+        // declaration once even for shaders with thousands of scalar fields.
+        int start = tokens.FindIndex(item => item.Text == "S_MATERIAL");
+        if (start < 1 || start + 1 >= tokens.Count || tokens[start - 1].Text != "struct" ||
+            tokens[start + 1].Text != "{") return;
+        int offset = 0;
+        for (int cursor = start + 2; cursor + 2 < tokens.Count && tokens[cursor].Text != "}"; cursor += 3)
+        {
+            string type = tokens[cursor].Text;
+            int length = type switch { "vec4" => 16, "float" or "uint" => 4, _ => 0 };
+            if (length == 0 || length == 16 && offset % 16 != 0 || tokens[cursor + 2].Text != ";") return;
+            if (offset >= 32)
+            {
+                int index = (offset - 32) / 4;
+                if (index >= layout.ScalarConstants.Count) return;
+                string field = tokens[cursor + 1].Text;
+                if (type != "float" || field != "c" + index.ToString(CultureInfo.InvariantCulture)) return;
+                values["Material." + field] = new(ValueKind.Constant, [layout.ScalarConstants[index].InitialValue]);
+            }
+            offset += length;
+        }
     }
 
     private static Value JoinLanes(IReadOnlyList<Value> lanes)
@@ -185,7 +199,7 @@ public sealed partial class NativeMaterialReader
     }
 
     private MaterialSurfaceGraph? ReadSurfaceGraph(IReadOnlyList<(StoredGlslSource Source, List<Token> Tokens)> sources,
-        NativeShaderProgramLayout layout, TextureShaderSlotsDocument slots, CancellationToken token)
+        NativeShaderProgramLayout layout, TextureShaderSlotsDocument slots, CancellationToken token, bool hasNormalBinding = false)
     {
         var diagnostics = new List<string>();
         MaterialExpression? color = null, opacity = null, cutoff = null;
@@ -215,9 +229,7 @@ public sealed partial class NativeMaterialReader
                 DiscardConditionConsumesAlpha(main, resultVariable);
             var identityCalls = SourceIdentityCalls(source.Tokens);
             var values = new Dictionary<string, Value>(StringComparer.Ordinal);
-            for (var i = 0; i < layout.ScalarConstants.Count; i++)
-                values["Material.c" + i.ToString(CultureInfo.InvariantCulture)] = UseSerializedScalarInitialValues ?
-                    new(ValueKind.Constant, [layout.ScalarConstants[i].InitialValue]) : Value.Unknown;
+            SeedScalarFields(source.Tokens, layout, values);
             for (var i = 0; i < layout.ArrayConstants.Count; i++)
             {
                 var field = "c" + i.ToString(CultureInfo.InvariantCulture);
@@ -255,6 +267,11 @@ public sealed partial class NativeMaterialReader
                 EvaluateSurfaceBody(normal, values, source.Source, identityCalls, token, normalDepth);
             }
             var surfaceDepth = TryProjectionDepthSource(source.Tokens, body, ProjectionDepthNormalizationDistance);
+            if (hasNormalBinding)
+            {
+                values["Surface.fVsNormal"] = InputValue(MaterialInput.ViewShadingNormal);
+                values["Surface.fWsNormal"] = InputValue(MaterialInput.WorldShadingNormal);
+            }
             EvaluateSurfaceBody(body, values, source.Source, identityCalls, token, surfaceDepth);
             var localColor = FindOutput(values, "baseColor", "bcbaseColor", "diffuseColor", "color");
             var localOpacity = directPixelAlpha || discardConsumesAlpha
@@ -263,6 +280,19 @@ public sealed partial class NativeMaterialReader
             var selectedCoverage = !preferPixelCoverage || directPixelAlpha || consumesTransparency || zeroAlphaCoverage;
             var terminal = ReadTerminalOutput(source.Tokens, main, body, resultVariable, values, identityCalls, source.Source);
             bool sourceUnlit = terminal is not null;
+            if (body.Any(part => part.Text == "samplerCube") && ToNode(localColor) is { } baseNode &&
+                UsesCube(baseNode, token))
+            {
+                // A debug pass can share the graph without consuming its gain.
+                sawColor = true;
+                if (resultVariable is not null && TryEmissiveOutput(source.Tokens, main, resultVariable, values, localColor, out var emissive))
+                {
+                    localColor = emissive;
+                    sourceUnlit = true;
+                    diagnostics.Add("MaterialPreviewUsesUnitExposure");
+                }
+                else localColor = Value.Unknown;
+            }
             if (terminal is not null)
             {
                 var aliases = new Dictionary<string, Value>(StringComparer.Ordinal)
@@ -319,6 +349,38 @@ public sealed partial class NativeMaterialReader
         }
         return new(color, opacity, cutoff, inputs.OrderBy(input => input).ToArray(), textureSlots.Order().ToArray(), diagnostics.Distinct(StringComparer.Ordinal).ToArray())
         { IsUnlit = unlit == true };
+    }
+
+    private static bool UsesCube(MaterialExpression node, CancellationToken token)
+    {
+        try
+        {
+            return MaterialExpressionGraph.GetPostOrder(node, MaximumExpressionNodes, token)
+                .Any(item => item.Operation == MaterialExpressionOperation.CubeSample);
+        }
+        catch (ArgumentException) { throw new GraphException("MaterialExpressionNodeLimit"); }
+    }
+
+    private static bool TryEmissiveOutput(List<Token> source, List<Token> main, string result,
+        Dictionary<string, Value> values, Value color, out Value emissive)
+    {
+        emissive = Value.Unknown;
+        var ev = Function(source, "computeAvgLuminanceFromEV100");
+        if (ev is null || Concat(ev) != "returnpow(2.0,fEV100-3.0);" ||
+            MutatesHypershadeResult(main, result, "ComputeHypershade") ||
+            !TrySingleAssignment(main, "hEmissiveIntensity", out var gainType, out var gain, out var first) || gainType != "float" ||
+            Concat(gain) != $"g_P._fEmissive*g_P._fLocalSceneExposure*computeAvgLuminanceFromEV100({result}.intensity)" ||
+            !TrySingleAssignment(main, "vfColor", out var colorType, out var rgb, out var second) || colorType != "vec3" || second <= first ||
+            main.Count(part => part.Text == "vfColor") != 2 || main.Count(part => part.Text == "hEmissiveIntensity") != 2 ||
+            Concat(rgb) != $"{result}.color*hEmissiveIntensity" ||
+            !Concat(main.Skip(second)).Contains("ExportPixel(max(vec3(0.0),vfColor),", StringComparison.Ordinal))
+            return false;
+        var intensity = FindOutput(values, "intensity");
+        if (intensity is not { Kind: ValueKind.Constant, Width: 1 }) return false;
+        float factor = MathF.Pow(2, intensity.Numbers![0] - 3);
+        if (!float.IsFinite(factor)) return false;
+        emissive = PureCall("max", [Binary("*", color, new(ValueKind.Constant, [factor])), new(ValueKind.Constant, [0])]);
+        return true;
     }
 
     private static MaterialExpression? ReadTerminalOutput(List<Token> source, List<Token> main,

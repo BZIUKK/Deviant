@@ -190,8 +190,9 @@ public sealed partial class AssetViewportService
                     if (role is "Opacity" or "AlphaCutoff") throw new InvalidDataException($"{role}: The coverage expression is too large.");
                     diagnostics.Add($"{role}: The expression is too large."); return null;
                 }
-                if (node.Operation == MaterialExpressionOperation.TextureSample &&
-                    (node.TextureSlot is not { } slot || !textures.ContainsKey(slot)))
+                if (node.Operation is MaterialExpressionOperation.TextureSample or MaterialExpressionOperation.CubeSample &&
+                    (node.TextureSlot is not { } slot || !textures.TryGetValue(slot, out var texture) ||
+                     (texture.Surface.EncodedDds?.Info.IsCubeMap == true) != (node.Operation == MaterialExpressionOperation.CubeSample)))
                 {
                     if (role is "Opacity" or "AlphaCutoff") throw new InvalidDataException($"{role}: The coverage texture is unavailable.");
                     diagnostics.Add($"{role}: The texture is unavailable."); return null;

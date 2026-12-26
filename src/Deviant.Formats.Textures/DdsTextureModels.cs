@@ -99,6 +99,9 @@ public sealed partial class TextureSurface
         if (extent is null || extent.SourceOffset < 0 || extent.SourceOffset > document.OriginalBytes.Length - extent.EncodedLength)
             return false;
         var encoding = document.Encoding;
+        if (document.Info.IsCubeMap && document.Info.Format == TextureStorageFormat.Rgba8)
+            return document.Info.IsSrgb && document.Info.FormatName == "R8G8B8A8_UNORM_SRGB" &&
+                encoding.Compression is null && encoding.BytesPerPixel == 4;
         if (document.Info.IsHdr)
             return !document.Info.IsSrgb && (document.Info.Format == TextureStorageFormat.Bc6Unsigned &&
                 encoding.Compression == CompressionFormat.Bc6U || document.Info.Format == TextureStorageFormat.Bc6Signed &&

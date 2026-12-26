@@ -11,7 +11,7 @@ namespace Deviant.Formats.Shaders;
 /// <summary>Recognizes bounded stored material graphs and retains every native texture reference.</summary>
 public sealed partial class NativeMaterialReader
 {
-    public const string Version = "native-material-8";
+    public const string Version = "native-material-12";
     public bool UseSerializedScalarInitialValues { get; init; }
     public float? ProjectionDepthNormalizationDistance { get; init; }
     public IReadOnlyList<Vector3>? JointWorldPositions { get; init; }
@@ -81,7 +81,7 @@ public sealed partial class NativeMaterialReader
                 var tokens = Lex(source.Text, cancellationToken);
                 surfaceSources.Add((source, tokens));
                 Candidate? candidate;
-                try { candidate = ReadNormal(tokens, cancellationToken); }
+                try { candidate = ReadNormal(tokens, layout, cancellationToken); }
                 catch (GraphException error) when (error.Message is "MaterialNormalGraphUnsupported" or "MaterialNormalControlFlowUnsupported" or "MaterialNormalConsumerUnsupported" or "MaterialNormalDeclarationAmbiguous")
                 { candidate = null; if (error.Message != "MaterialNormalGraphUnsupported" && !diagnostics.Contains(error.Message, StringComparer.Ordinal)) diagnostics.Add(error.Message); }
                 if (candidate is null) continue;
@@ -112,7 +112,7 @@ public sealed partial class NativeMaterialReader
                 evidenceSource.PhysicalExtent, expressionExtent);
             bindings.Add(new(agreed.Slot, references[agreed.Slot], MaterialTextureRole.Normal,
                 agreed.UvSet, agreed.Scale, agreed.Offset, evidence));
-            surfaceGraph = ReadSurfaceGraph(surfaceSources, layout, slots, cancellationToken);
+            surfaceGraph = ReadSurfaceGraph(surfaceSources, layout, slots, cancellationToken, hasNormalBinding: true);
         }
         catch (GraphException error) { diagnostics.Add(error.Message); }
         catch (OverflowException) { diagnostics.Add("MaterialExpressionRangeInvalid"); }
@@ -201,12 +201,13 @@ public sealed partial class NativeMaterialReader
         return result;
     }
 
-    private static Candidate? ReadNormal(List<Token> tokens, CancellationToken cancellationToken)
+    private Candidate? ReadNormal(List<Token> tokens, NativeShaderProgramLayout layout, CancellationToken cancellationToken)
     {
         var body = Function(tokens, "ComputeNormalMap");
         if (body is null) return null;
         var outputs = new List<(Value Value, int Start, int End)>();
         var values = new Dictionary<string, Value>(StringComparer.Ordinal);
+        SeedScalarFields(tokens, layout, values);
         var scopes = new Stack<Dictionary<string, Dictionary<string, Value>>>();
         scopes.Push(new(StringComparer.Ordinal));
         void Declare(string name)
@@ -274,8 +275,11 @@ public sealed partial class NativeMaterialReader
         var main = Function(tokens, "main");
         var consumer = Function(tokens, "ComputeSurfaceFromNormalMap");
         var decode = Function(tokens, "ComputeNormal");
+        var wrapper = Function(tokens, "ComputeHypershadeNormalMap");
+        bool wrapped = main is not null && wrapper is not null && Calls(main, "ComputeHypershadeNormalMap") &&
+            Concat(wrapper) == "returnComputeSurfaceFromNormalMap(ComputeNormalMap(Surface,SurfaceForHypershade,Main,MaterialInstance,Material,RenderableObject),MaterialInstance,Material,Pass,RenderableObject);";
         if (main is null || consumer is null || decode is null ||
-            !Calls(main, "ComputeNormalMap") || !Calls(main, "ComputeSurfaceFromNormalMap") ||
+            !wrapped && (!Calls(main, "ComputeNormalMap") || !Calls(main, "ComputeSurfaceFromNormalMap")) ||
             !Calls(consumer, "ComputeNormal") || !consumer.Any(item => item.Text == "fTsNormal") ||
             !StandardNormalDecode(tokens, decode))
             throw new GraphException("MaterialNormalConsumerUnsupported");
@@ -432,7 +436,7 @@ public sealed partial class NativeMaterialReader
         };
         if (input.HasValue) return InputValue(input.Value);
         if (name == "g_P._vProjectionSetup.xyz") return new(ValueKind.ProjectionSetup);
-        if (name == "Surface.fVsPosition") return new(ValueKind.ViewPosition);
+        if (name is "Surface.fVsPosition" or "Surface.fVsPosition.xyz") return new(ValueKind.ViewPosition);
         if (name is "Surface.fVsNormal" or "Surface.fVsGeometryNormal") return new(ValueKind.ViewNormal);
         var dot = name.LastIndexOf('.');
         if (dot <= 0 || !IsSwizzle(name[(dot + 1)..])) return Value.Unknown;
@@ -534,6 +538,11 @@ public sealed partial class NativeMaterialReader
             if (float.TryParse(name.TrimEnd('f', 'F'), NumberStyles.Float, CultureInfo.InvariantCulture, out var number))
                 return float.IsFinite(number) ? new(ValueKind.Constant, [number]) : Value.Unknown;
             if (name == "texture" && Peek("(")) return Postfix(Sample(depth + 1));
+            if (name == "normalize" && Peek("(") && IsWorldEyeDirection())
+            {
+                cursor += WorldEye.Length;
+                return Postfix(InputValue(MaterialInput.WorldEyeDirection));
+            }
             if (Peek("("))
             {
                 cursor++; var arguments = new List<Value>();
@@ -552,9 +561,23 @@ public sealed partial class NativeMaterialReader
             { cursor++; if (cursor >= tokens.Count) throw new GraphException("MaterialExpressionUnsupported"); name += "." + tokens[cursor++].Text; }
             return ReadValue(name, values);
         }
+        private static readonly string[] WorldEye =
+            ["(", "g_P", ".", "_EyeData", ".", "_vWorldSpaceCameraPosition", "[", "0", "]", ".", "xyz",
+                "-", "Surface", ".", "fWsPosition", ".", "xyz", ")"];
+
+        private bool IsWorldEyeDirection()
+        {
+            if (cursor + WorldEye.Length > tokens.Count) return false;
+            for (int i = 0; i < WorldEye.Length; i++)
+                if (tokens[cursor + i].Text != WorldEye[i]) return false;
+            return true;
+        }
+
         private Value Sample(int depth)
         {
-            Need("("); Need("sampler2D"); Need("("); Need("g_rb2DTextures"); Need("["); Need("Material"); Need(".");
+            Need("("); bool cube = Peek("samplerCube");
+            Need(cube ? "samplerCube" : "sampler2D"); Need("(");
+            Need(cube ? "g_rbCubeTextures" : "g_rb2DTextures"); Need("["); Need("Material"); Need(".");
             if (cursor >= tokens.Count) throw new GraphException("MaterialExpressionUnsupported");
             var field = tokens[cursor++].Text;
             if (!field.StartsWith('s') || !int.TryParse(field.AsSpan(1), NumberStyles.None, CultureInfo.InvariantCulture, out var slot))
@@ -562,6 +585,10 @@ public sealed partial class NativeMaterialReader
             Need("+"); Need("glslHack"); Need("]"); Need("."); Need("rHandle"); Need("."); Need("xy"); Need(")"); Need(",");
             var uv = ReadBinary(0, depth + 1); Need(")");
             var coordinates = ToNode(uv);
+            if (cube)
+                return coordinates?.ValueType == MaterialValueType.Vector3
+                    ? ExpressionValue(new(MaterialExpressionOperation.CubeSample, MaterialValueType.Vector4, [coordinates], TextureSlot: slot))
+                    : Value.Unknown;
             if (coordinates is null || coordinates.ValueType != MaterialValueType.Vector2) return Value.Unknown;
             var node = new MaterialExpression(MaterialExpressionOperation.TextureSample, MaterialValueType.Vector4, [coordinates], TextureSlot: slot);
             if (uv.Kind != ValueKind.Coordinates) return ExpressionValue(node);

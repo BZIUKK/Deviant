@@ -28,9 +28,12 @@ public static class MaterialGraphCompiler
         ArgumentNullException.ThrowIfNull(graph);
         availableInputs ??= new HashSet<MaterialInput>
         { MaterialInput.Uv0, MaterialInput.Uv1, MaterialInput.Uv2, MaterialInput.Uv3,
-            MaterialInput.WorldPosition, MaterialInput.VertexColor, MaterialInput.WorldNormal, MaterialInput.ViewDirection, MaterialInput.ViewNormal, MaterialInput.ViewDepth, MaterialInput.SceneViewDepth };
+            MaterialInput.WorldPosition, MaterialInput.VertexColor, MaterialInput.WorldNormal, MaterialInput.ViewDirection, MaterialInput.ViewNormal,
+            MaterialInput.ViewDepth, MaterialInput.SceneViewDepth, MaterialInput.ViewSpaceEyeDirection, MaterialInput.ViewShadingNormal,
+            MaterialInput.WorldShadingNormal, MaterialInput.WorldEyeDirection };
         var diagnostics = new List<string>();
         var slots = new SortedSet<int>();
+        var cubeSlots = new HashSet<int>();
         var requiredInputs = new HashSet<MaterialInput>();
         var output = new StringBuilder();
         var declaredSlots = graph.TextureSlots.ToHashSet();
@@ -54,7 +57,10 @@ public static class MaterialGraphCompiler
         }
         var declarations = new StringBuilder();
         for (int index = 0; index < slotArray.Length; index++)
-            declarations.Append(CultureInfo.InvariantCulture, $"Texture2D<float4> surfaceTexture{index} : register(t{64 + index});\n");
+        {
+            string kind = cubeSlots.Contains(slotArray[index]) ? "TextureCube" : "Texture2D";
+            declarations.Append(CultureInfo.InvariantCulture, $"{kind}<float4> surfaceTexture{index} : register(t{64 + index});\n");
+        }
         if (samplerGroups is null) declarations.AppendLine("SamplerState surfaceGraphSampler : register(s10);");
         else foreach (int sampler in slotArray.Select(slot => samplerGroups[slot]).Distinct().Order())
             declarations.Append(CultureInfo.InvariantCulture, $"SamplerState surfaceSampler{sampler} : register(s{1 + sampler});\n");
@@ -83,8 +89,11 @@ public static class MaterialGraphCompiler
                     throw new InvalidDataException("The role exceeds the texture limit.");
                 if (output.Length + emitter.Statements.Length + 4096 > MaximumSourceCharacters)
                     throw new InvalidDataException("The role exceeds the material program limit.");
+                if (emitter.TextureSlots.Any(slot => slots.Contains(slot) && cubeSlots.Contains(slot) != emitter.CubeSlots.Contains(slot)))
+                    throw new InvalidDataException("Inconsistent texture dimensions between material outputs.");
                 output.Append(emitter.Statements);
                 slots.UnionWith(emitter.TextureSlots);
+                cubeSlots.UnionWith(emitter.CubeSlots);
                 requiredInputs.UnionWith(emitter.Inputs);
                 if (role == "BaseColor") result = expression.ValueType switch
                 {
@@ -109,6 +118,7 @@ public static class MaterialGraphCompiler
         private readonly HashSet<MaterialExpression> visiting = new(ReferenceEqualityComparer.Instance);
         public StringBuilder Statements { get; } = new();
         public HashSet<int> TextureSlots { get; } = [];
+        public HashSet<int> CubeSlots { get; } = [];
         public HashSet<MaterialInput> Inputs { get; } = [];
 
         public string Emit(MaterialExpression expression)
@@ -138,7 +148,7 @@ public static class MaterialGraphCompiler
                 {
                     MaterialExpressionOperation.Constant => Constant(),
                     MaterialExpressionOperation.Input => Input(),
-                    MaterialExpressionOperation.TextureSample => Sample(),
+                    MaterialExpressionOperation.TextureSample or MaterialExpressionOperation.CubeSample => Sample(),
                     MaterialExpressionOperation.Swizzle => Swizzle(),
                     MaterialExpressionOperation.Construct => Construct(),
                     MaterialExpressionOperation.Add => Binary("+"),
@@ -200,7 +210,11 @@ public static class MaterialGraphCompiler
                         MaterialInput.WorldPosition => (MaterialValueType.Vector3, "input.wp.xyz"),
                         MaterialInput.VertexColor => (MaterialValueType.Vector4, "input.c"),
                         MaterialInput.WorldNormal => (MaterialValueType.Vector3, "normalize(input.n)"),
+                        MaterialInput.WorldShadingNormal => (MaterialValueType.Vector3, "normal"),
+                        MaterialInput.WorldEyeDirection => (MaterialValueType.Vector3, "normalize(vEyePos - input.wp.xyz)"),
                         MaterialInput.ViewNormal => (MaterialValueType.Vector3, "normalize(mul(normalize(input.n), (float3x3)mView))"),
+                        MaterialInput.ViewShadingNormal => (MaterialValueType.Vector3, "normalize(mul(normal, (float3x3)mView))"),
+                        MaterialInput.ViewSpaceEyeDirection => (MaterialValueType.Vector3, "normalize(-input.sp.xyz)"),
                         MaterialInput.ViewDirection => (MaterialValueType.Vector3, "normalize(input.vEye.xyz)"),
                         MaterialInput.ViewDepth => (MaterialValueType.Scalar, "-input.sp.z"),
                         MaterialInput.SceneViewDepth => (MaterialValueType.Scalar, "ReadSceneViewDepth(input.p.xy)"),
@@ -212,9 +226,14 @@ public static class MaterialGraphCompiler
                 string Sample()
                 {
                     Count(1);
-                    if (expression.ValueType != MaterialValueType.Vector4 || arguments[0].ValueType != MaterialValueType.Vector2 ||
+                    bool cube = expression.Operation == MaterialExpressionOperation.CubeSample;
+                    if (expression.ValueType != MaterialValueType.Vector4 ||
+                        arguments[0].ValueType != (cube ? MaterialValueType.Vector3 : MaterialValueType.Vector2) ||
                         expression.TextureSlot is not { } slot || slot < 0 || slot > 4095 || !declaredSlots.Contains(slot))
                         throw new InvalidDataException("Invalid texture sample.");
+                    if (TextureSlots.Contains(slot) && CubeSlots.Contains(slot) != cube)
+                        throw new InvalidDataException("Inconsistent texture dimensions.");
+                    if (cube) CubeSlots.Add(slot);
                     TextureSlots.Add(slot);
                     return $"$texture{slot}$.Sample({(!sourceSamplers ? "surfaceGraphSampler" : $"$sampler{slot}$")}, {args[0]})";
                 }

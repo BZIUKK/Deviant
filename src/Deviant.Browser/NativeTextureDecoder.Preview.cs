@@ -37,6 +37,8 @@ public sealed partial class NativeTextureDecoder
         long expansionBytes = plan.OutputEncodedBytes > plan.SelectedEncodedBytes ? checked(2 * outputBytes) : 0;
         if (plan.IsConverted)
         {
+            if (plan.IsCubeMap)
+                return checked(3 * outputBytes + (long)plan.Width * plan.Height * 4 + 2 * 1024 * 1024);
             long decodedBytes = plan.UsesNativeBlocks ? plan.SelectedEncodedBytes : checked((long)plan.Width * plan.Height * 4);
             if (decodedBytes > maximumDecodedBytes) throw Error("NativeTextureDecodeBudget", "Mip data exceeds the decode budget.");
             return checked(decodedBytes * 3 + 1024 * 1024);
@@ -59,6 +61,8 @@ public sealed partial class NativeTextureDecoder
     {
         var selected = SelectPreview(source, maximumPreviewDimension, token);
         _ = EstimatePreviewPlanBytes(selected.Plan);
+        if (selected.Plan.IsConverted && selected.Plan.IsCubeMap)
+            return ReadConvertedCube(source, selected.Plan, token);
         if (selected.Plan.IsConverted) return ReadConverted(source, maximumPreviewDimension, token, validatePayloads: false);
         var plan = selected.Plan; var metadata = source.Metadata;
         var payload = GetPayload(source, selected.Reference, selected.Kind == TextureBufferPatternKind.Raw ? 2229u : 2230u);
@@ -143,6 +147,9 @@ public sealed partial class NativeTextureDecoder
                 reference.Reference.ResourceType != (reference.Sequence == 0 ? 2229u : 2230u))
                 throw Error("AmbiguousNativeTextureReference", "The mip source identity does not match its metadata.");
         }
+        if (IsConvertedCube(metadata))
+            return new(PlanConvertedCube(source, maximumPreviewDimension, false), metadata.References[0],
+                TextureBufferPatternKind.Raw, [], 0);
         if (metadata.PostSelectorBoolean)
         {
             var selected = SelectConvertedMip(source, maximumPreviewDimension, validatePayloads: false);

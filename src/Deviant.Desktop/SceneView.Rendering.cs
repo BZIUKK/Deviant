@@ -733,7 +733,8 @@ public partial class SceneView
         $"Parts {source.Coverage.RenderedParts}, containers {source.Coverage.Containers}, instances {source.Coverage.CatalogInstances}\n" +
         $"Memory {source.MemoryBudget.UsedBytes:N0} / {source.MemoryBudget.MaximumBytes:N0} bytes\nIssues {source.Issues.Count}";
     internal static string FormatTextureDetails(int slot, RenderTexture texture) =>
-        $"Slot {slot}\nNative texture {texture.NativeIdentity.Key}\nSource {texture.SourceIdentity?.Key}\nCatalog {texture.CatalogIdentity?.Key}\nRGBA SHA-256 {texture.RgbaSha256}" +
+        $"Slot {slot}\nNative texture {texture.NativeIdentity.Key}\nSource {texture.SourceIdentity?.Key}\nCatalog {texture.CatalogIdentity?.Key}\n" +
+        (texture.Surface.EncodedDds?.Info.IsCubeMap == true ? "Cube DDS" : "RGBA") + $" SHA-256 {texture.RgbaSha256}" +
         (texture.PreviewWasResized ? "\nPreview resized" : "");
     internal static string FormatIssues(IEnumerable<RenderIssue> issues) => string.Join("\n", issues.Distinct()
         .Select(issue => $"{issue.Code}: {issue.Message}\nResource {issue.Identity.Key}"));
@@ -749,7 +750,8 @@ public partial class SceneView
             var graph = material.Asset.SurfaceGraph;
             var color = UsesSlot(graph?.BaseColor, slot);
             var opacity = UsesSlot(graph?.Opacity, slot) || UsesSlot(graph?.AlphaCutoff, slot);
-            var usage = color && opacity ? "Colour / Opacity" : color ? "Colour" : opacity ? "Opacity" : null;
+            var usage = material.TexturesBySlot.GetValueOrDefault(slot)?.Surface.EncodedDds?.Info.IsCubeMap == true
+                ? "Reflection cube" : color && opacity ? "Colour / Opacity" : color ? "Colour" : opacity ? "Opacity" : null;
             return new RenderTextureRow(material.Asset.Identity, slot, material.TexturesBySlot.GetValueOrDefault(slot), binding, usage)
                 { Failure = string.Join("\n", material.Asset.Diagnostics.Concat(material.Asset.SurfaceGraph?.Diagnostics ?? [])) };
         })).ToArray();
@@ -762,7 +764,8 @@ public partial class SceneView
         int visited = 0;
         while (pending.TryPop(out var node) && ++visited <= 4096)
         {
-            if (node.Operation == MaterialExpressionOperation.TextureSample && node.TextureSlot == slot) return true;
+            if (node.Operation is MaterialExpressionOperation.TextureSample or MaterialExpressionOperation.CubeSample &&
+                node.TextureSlot == slot) return true;
             foreach (var argument in node.Arguments) pending.Push(argument);
         }
         return false;

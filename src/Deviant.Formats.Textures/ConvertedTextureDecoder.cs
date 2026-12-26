@@ -25,14 +25,15 @@ public sealed class ConvertedTextureDecoder
     public static long EstimateDocumentWorkingSetBytes(int width, int height, int chunkCount) =>
         checked(3L * width * height * 4 + chunkCount * 256L + 16 * 1024);
 
-    public ConvertedTextureDocument Read(ReadOnlySpan<byte> body, ushort selector, int width, int height,
-        long maximumDecodedBytes, CancellationToken token = default)
+    public static int MeasurePacket(ReadOnlySpan<byte> body, ushort selector, int width, int height,
+        CancellationToken token = default)
+        => Inspect(body, selector, width, height, token).Consumed;
+
+    private static (Header Header, int Consumed) Inspect(ReadOnlySpan<byte> body, ushort selector, int width, int height,
+        CancellationToken token)
     {
         token.ThrowIfCancellationRequested();
         var header = ReadHeader(body, selector, width, height);
-        var pixelBytes = checked((long)width * height * 4);
-        if (pixelBytes > maximumDecodedBytes || pixelBytes > int.MaxValue)
-            throw Error("ConvertedTextureBudget", "Texture data exceeds the decode budget.");
         var tileEdge = selector is 15 or 17 or 19 or 21 or 22 or 23 ? 8 : 16;
         var normalizedTileBytes = selector is 1 or 15 ? 256 : selector == 7 ? 128 : selector is 22 or 23 ? 64 : 32;
         var expectedTiles = checked((long)width * height / (tileEdge * tileEdge));
@@ -57,6 +58,17 @@ public sealed class ConvertedTextureDecoder
             header.FooterBytes > body.Length - end)
             throw Error("InvalidConvertedTextureSize", "Texture chunk sizes do not match the dimensions.");
 
+        return (header, checked(end + header.FooterBytes));
+    }
+
+    public ConvertedTextureDocument Read(ReadOnlySpan<byte> body, ushort selector, int width, int height,
+        long maximumDecodedBytes, CancellationToken token = default)
+    {
+        var (header, consumed) = Inspect(body, selector, width, height, token);
+        var pixelBytes = checked((long)width * height * 4);
+        if (pixelBytes > maximumDecodedBytes || pixelBytes > int.MaxValue)
+            throw Error("ConvertedTextureBudget", "Texture data exceeds the decode budget.");
+        var tileEdge = selector is 15 or 17 or 19 or 21 or 22 or 23 ? 8 : 16;
         var pixels = new byte[checked((int)pixelBytes)];
         var chunks = new List<ConvertedTextureChunk>(header.ChunkCount);
         Span<short> lumaQuant = stackalloc short[64]; Span<short> chromaQuant = stackalloc short[64];
@@ -115,7 +127,6 @@ public sealed class ConvertedTextureDecoder
                 descriptor.NormalizedLength, bits.Position, Convert.ToHexString(SHA256.HashData(encoded)).ToLowerInvariant()));
         }
         token.ThrowIfCancellationRequested();
-        var consumed = checked(end + header.FooterBytes);
         return new(pixels, new(width, height, selector, header.Quality, header.Scale, header.Bias,
             consumed, body.Length - consumed, chunks.AsReadOnly()));
     }

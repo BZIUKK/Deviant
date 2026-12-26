@@ -4,9 +4,14 @@ public enum MaterialValueType { Scalar = 1, Vector2 = 2, Vector3 = 3, Vector4 = 
 public enum MaterialExpressionOperation
 {
     Constant, Input, TextureSample, Swizzle, Construct, Add, Subtract, Multiply, Divide,
-    Negate, Mix, Clamp, Pow, Min, Max, Abs, Dot, Normalize, Sin, Cos, Floor, Fract, Step, Smoothstep
+    Negate, Mix, Clamp, Pow, Min, Max, Abs, Dot, Normalize, Sin, Cos, Floor, Fract, Step, Smoothstep,
+    CubeSample
 }
-public enum MaterialInput { Uv0, Uv1, Uv2, Uv3, WorldPosition, VertexColor, ViewDepth, WorldNormal, ViewDirection, ViewNormal, SceneViewDepth }
+public enum MaterialInput
+{
+    Uv0, Uv1, Uv2, Uv3, WorldPosition, VertexColor, ViewDepth, WorldNormal, ViewDirection, ViewNormal,
+    SceneViewDepth, ViewSpaceEyeDirection, ViewShadingNormal, WorldShadingNormal, WorldEyeDirection
+}
 
 public sealed record MaterialExpression(MaterialExpressionOperation Operation, MaterialValueType ValueType,
     IReadOnlyList<MaterialExpression> Arguments, IReadOnlyList<float>? Constants = null,

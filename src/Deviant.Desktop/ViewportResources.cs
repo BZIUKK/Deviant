@@ -247,7 +247,9 @@ public sealed partial class AssetViewportService : IDisposable
         dispatcher.VerifyAccess();
         if (source is not null && source.Asset.Revision != snapshot.Revision)
             throw new InvalidDataException("The material belongs to another source revision.");
-        var inputs = new HashSet<MaterialInput> { MaterialInput.WorldPosition, MaterialInput.WorldNormal, MaterialInput.ViewDirection, MaterialInput.ViewNormal, MaterialInput.ViewDepth, MaterialInput.SceneViewDepth };
+        var inputs = new HashSet<MaterialInput> { MaterialInput.WorldPosition, MaterialInput.WorldNormal, MaterialInput.ViewDirection,
+            MaterialInput.ViewNormal, MaterialInput.ViewDepth, MaterialInput.SceneViewDepth, MaterialInput.ViewSpaceEyeDirection,
+            MaterialInput.WorldEyeDirection };
         if (primitive.TextureCoordinates is { } uv)
             for (var index = 0; index < Math.Min(4, uv.Count); index++)
                 if (uv[index].Count == primitive.Positions.Count) inputs.Add((MaterialInput)((int)MaterialInput.Uv0 + index));
@@ -259,6 +261,13 @@ public sealed partial class AssetViewportService : IDisposable
         // vertex data and the final binding checks its actual normal requirements.
         bool normalsAvailable = deferred || ViewportGeometry.HasUsableNormals(primitive, token);
         bool normalFrameAvailable = !deferred && ViewportGeometry.HasUsableTangentFrame(primitive, token);
+        if (normalFrameAvailable && source?.Asset.Bindings.Any(binding => binding.Role == MaterialTextureRole.Normal &&
+            binding.TextureCoordinateSet < 4 && primitiveNormalUvSets.Contains(binding.TextureCoordinateSet) &&
+            source.TexturesBySlot.ContainsKey(binding.SlotOrdinal)) == true)
+        {
+            inputs.Add(MaterialInput.ViewShadingNormal);
+            inputs.Add(MaterialInput.WorldShadingNormal);
+        }
         var state = ViewportMaterialStates.Create(source?.Asset.NativeRenderParameters);
         var key = deferred ? $"deferred/{snapshot.Revision}/{source?.Asset.NativeRenderParameters is not null}/{state.Key}" :
             $"{snapshot.Revision}/{source?.Asset.Identity.Key ?? "neutral"}/{string.Join(',', inputs.Order())}" +
@@ -354,6 +363,11 @@ public sealed partial class AssetViewportService : IDisposable
     private async Task<TextureLease> AcquireTextureAsync(RenderAssetSnapshot snapshot, RenderTexture source,
         bool normalMap, CancellationToken token, TextureReadAhead? ahead)
     {
+        if (source.Surface.EncodedDds is { Info.IsCubeMap: true } cube)
+        {
+            if (normalMap) throw new InvalidDataException("A cube cannot be used as a tangent-space normal map.");
+            return AcquireCubeTexture(snapshot, cube, token);
+        }
         if (source.Surface.PixelSource is null) return AcquireTexture(snapshot, source, normalMap);
         var surface = source.Surface;
         if (surface.IsHdr || surface.DisplayTransform is not null)

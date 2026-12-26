@@ -55,7 +55,8 @@ public sealed record RenderMaterial(MaterialAsset Asset, IReadOnlyDictionary<int
     public bool PreparationComplete => !HasFallback(Asset) && HasRequiredSlots(Asset, TexturesBySlot.Keys,
         Asset.SurfaceGraph?.TextureSlots ?? Array.Empty<int>());
 
-    private static bool HasFallback(MaterialAsset asset) => asset.Profile == "neutral" && asset.Diagnostics.Count > 0;
+    private static bool HasFallback(MaterialAsset asset) => asset.Profile == "neutral" && asset.Diagnostics.Count > 0 ||
+        asset.SurfaceGraph?.Diagnostics.Contains("MaterialBaseColorUnsupported") == true;
 
     // A parsed shader with an unsupported color expression is repeatable for this reader
     // version. Missing source records, failed reads and missing textures must be retried.

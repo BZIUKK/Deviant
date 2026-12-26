@@ -588,5 +588,6 @@ public sealed partial class NativeModelSession
 
     private static bool HasPlacementDependentGraph(MaterialAsset material) => material.SurfaceGraph?.RequiredInputs
         .Any(input => input is MaterialInput.ViewDepth or MaterialInput.SceneViewDepth or MaterialInput.ViewDirection or MaterialInput.ViewNormal or
-            MaterialInput.WorldPosition or MaterialInput.WorldNormal) == true;
+            MaterialInput.ViewSpaceEyeDirection or MaterialInput.ViewShadingNormal or MaterialInput.WorldPosition or MaterialInput.WorldNormal or
+            MaterialInput.WorldShadingNormal or MaterialInput.WorldEyeDirection) == true;
 }

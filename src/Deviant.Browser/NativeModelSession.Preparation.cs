@@ -119,9 +119,12 @@ public sealed partial class NativeModelSession
                 }
             }
             resources.Add(MemoryBudget.Reserve(EstimateMaterialBytes(material), "material metadata"));
-            if (material.Profile == "neutral" && material.SurfaceGraph?.Diagnostics.Contains("MaterialBaseColorUnsupported") == true)
+            if (material.SurfaceGraph?.Diagnostics.Contains("MaterialBaseColorUnsupported") == true)
                 issues.Add(new(identity, "MaterialBaseColorUnsupported",
                     "The shader's color effect is unavailable. This material uses a neutral preview."));
+            if (material.SurfaceGraph?.Diagnostics.Contains("MaterialPreviewUsesUnitExposure") == true)
+                issues.Add(new(identity, "MaterialPreviewUsesUnitExposure",
+                    "Emissive preview uses unit exposure because the live scene exposure is unavailable."));
             var mapped = new Dictionary<int, RenderTexture>();
             var requestedTextures = material.Bindings.ToDictionary(binding => binding.SlotOrdinal, binding => binding.Texture);
             foreach (var slot in material.SurfaceGraph?.TextureSlots ?? [])

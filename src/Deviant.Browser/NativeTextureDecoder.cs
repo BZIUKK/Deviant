@@ -39,6 +39,12 @@ public sealed partial class NativeTextureDecoder
     {
         if (maximumPreviewDimension < 1) throw new ArgumentOutOfRangeException(nameof(maximumPreviewDimension));
         var metadata = ValidateMetadata(source, default);
+        if (IsConvertedCube(metadata))
+        {
+            var plan = PlanConvertedCube(source, source.PreviewDimension ?? maximumPreviewDimension,
+                source.PreviewDimension is null && maximumPreviewDimension == int.MaxValue);
+            return EstimatePreviewPlanBytes(plan);
+        }
         long decodedBytes;
         if (metadata.PostSelectorBoolean)
         {
@@ -72,6 +78,9 @@ public sealed partial class NativeTextureDecoder
         if (source.PreviewDimension is { } previewDimension)
             return ReadPreview(source, previewDimension, token);
         var metadata = ValidateMetadata(source, token);
+        if (IsConvertedCube(metadata))
+            return ReadConvertedCube(source, PlanConvertedCube(source, maximumPreviewDimension,
+                maximumPreviewDimension == int.MaxValue), token);
         if (metadata.PostSelectorBoolean) return maximumPreviewDimension == int.MaxValue ? ReadConvertedChain(source, token) : ReadConverted(source, maximumPreviewDimension, token);
         if (metadata.SizeGroupSelector == 2) return ReadCubemap(source, metadata, token);
 
@@ -265,7 +274,8 @@ public sealed partial class NativeTextureDecoder
         if (metadata.SizeGroupSelector is not (1 or 2) || metadata.SerializedSelector != 1 || metadata.ThirdU16 != 1 ||
             metadata.SkipLodSizeTables || metadata.MipByteLengthGroups.Count != (metadata.SizeGroupSelector == 2 ? 6 : 1) ||
             metadata.MipByteLengthGroups.Any(group => group.Count != metadata.MipSizeCount) ||
-            metadata.SizeGroupSelector == 2 && (metadata.Mip0Width != metadata.Mip0Height || metadata.PostSelectorBoolean))
+            metadata.SizeGroupSelector == 2 && (metadata.Mip0Width != metadata.Mip0Height ||
+                metadata.PostSelectorBoolean && !IsConvertedCube(metadata)))
             throw Error("UnsupportedNativeTextureLayout", "This texture layout is unavailable.");
         if (metadata.PostSelectorBoolean && !IsSupportedConversion(metadata))
             throw Error("UnsupportedNativeTextureConversion", "This texture conversion is unavailable.");

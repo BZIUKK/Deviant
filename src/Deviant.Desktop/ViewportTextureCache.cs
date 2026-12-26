@@ -64,13 +64,16 @@ internal readonly record struct TextureContentKey(SourceRevision Revision, strin
             document.Revision != revision)
             throw new InvalidDataException("The cube texture belongs to another source.");
         var info = document.Info;
-        if (!info.IsCubeMap ||
+        bool supported = info.IsHdr
+            ? !info.IsSrgb && info.Format == TextureStorageFormat.Bc6Unsigned
+            : info.Format == TextureStorageFormat.Luminance8 && !info.IsSrgb && info.FormatName == "R8_UNORM" ||
+              info.Format == TextureStorageFormat.Rgba8 && info.IsSrgb && info.FormatName == "R8G8B8A8_UNORM_SRGB";
+        if (!info.IsCubeMap || !supported || info.Width != info.Height ||
             info.ArrayLayerCount != 1 || info.CubeFaces.Count != 6 ||
-            info.CubeFaces.Distinct().Count() != 6 || !info.IsHdr || info.IsSrgb ||
-            info.Format != TextureStorageFormat.Bc6Unsigned || info.TrailingLength != 0 ||
+            info.CubeFaces.Distinct().Count() != 6 || info.TrailingLength != 0 ||
             document.Subresources.Count != checked(info.MipCount * 6) ||
             document.OriginalBytes.Length != checked(info.HeaderLength + info.EncodedLength))
-            throw new InvalidDataException("The HDR cube texture layout is unavailable.");
+            throw new InvalidDataException("The cube texture layout is unavailable.");
         string hash = Convert.ToHexString(SHA256.HashData(document.OriginalBytes.Span));
         if (!string.Equals(hash, document.ContentSha256, StringComparison.OrdinalIgnoreCase))
             throw new InvalidDataException("The cube texture content changed.");
@@ -85,7 +88,7 @@ internal readonly record struct TextureContentKey(SourceRevision Revision, strin
     public static TextureContentKey CreateCube(DdsTextureDocument document, SourceRevision revision)
     {
         ValidateCube(document, revision);
-        return new(revision, document.ContentSha256.ToUpperInvariant(), document.Info.Width, document.Info.Height, false)
+        return new(revision, document.ContentSha256.ToUpperInvariant(), document.Info.Width, document.Info.Height, document.Info.IsSrgb)
         { IsCube = true, MipCount = document.Info.MipCount, EncodedFormat = document.Info.Format };
     }
 

@@ -44,7 +44,7 @@ public sealed partial class NativeModelSession
         using var preparationTiming = AssetLoadDiagnostics.Measure("TextureSurfacePreparation", source.Metadata.Identity.Key);
         token.ThrowIfCancellationRequested();
         var preparationKey = surfaceDiskCache is null ? null : CreateSurfacePreparationKey(source, maximumPreviewDimension);
-        if (surfaceDiskCache is not null)
+        if (surfaceDiskCache is not null && source.Metadata.SizeGroupSelector != 2)
         {
             var prepared = await PreparedTexturePixelSource.TryAcquireAsync(surfaceDiskCache, preparationKey!, MemoryBudget, token).ConfigureAwait(false);
             AssetLoadDiagnostics.Cache("PreparedTextureSurfaceCache", preparationKey!, prepared is not null);
@@ -73,6 +73,25 @@ public sealed partial class NativeModelSession
             ?? document.MipLevels[^1];
         var selection = document.DefaultSelection with { MipIndex = mip.Index };
         var resize = mip.Width > maximumPreviewDimension || mip.Height > maximumPreviewDimension;
+        if (document.Info.IsCubeMap)
+        {
+            // A cube is one directional resource. A decoded first face would
+            // lose five faces and give unrelated cubes the same cache identity.
+            if (resize || document.Info.ArrayLayerCount != 1 || document.Info.CubeFaces.Count != 6 ||
+                document.Info.Format is not (TextureStorageFormat.Luminance8 or TextureStorageFormat.Rgba8 or TextureStorageFormat.Bc6Unsigned) ||
+                !TextureSurface.CanRetainEncodedDds(document, selection, token))
+                throw new TextureFormatException("MaterialSurfaceFormat", "The complete cube surface is unavailable.");
+            container.EnsureUnchanged();
+            using (MemoryBudget.Reserve(NativeTextureSession.MaximumResourceBytes, "texture validation"))
+                await textures.RevalidateAsync(source, token).ConfigureAwait(false);
+            container.EnsureUnchanged();
+            int originalMip = decoded.SupportedMips.First().MipIndex;
+            var memory = MemoryBudget.Reserve(document.OriginalBytes.Length + 4096L, "cube texture surface");
+            return new SharedSurfacePixels(mip.Width, mip.Height, ReadOnlyMemory<byte>.Empty,
+                document.Info.IsHdr, document.Info.IsSrgb, originalMip, document.Info.Format, document.Info.FormatName,
+                document.ContentSha256, selection with { MipIndex = originalMip }, null, false, document.ContentSha256,
+                memory, encodedDds: document, encodedSelection: selection);
+        }
         var resizeBytes = resize ? checked((long)maximumPreviewDimension * maximumPreviewDimension * 4) : 0;
         var pixelMemory = MemoryBudget.Reserve(
             checked(pixelDecoder.EstimateWorkingSetBytes(document, selection) + resizeBytes + 4096), "texture pixels");

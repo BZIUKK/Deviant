@@ -51,7 +51,9 @@ public static class MaterialSurfaceMapBaker
             foreach (var root in new[] { graph.BaseColor, graph.Opacity, graph.AlphaCutoff }.OfType<MaterialExpression>()) Gather(root);
             graphTiming?.Dispose();
             using var preflightTiming = AssetLoadDiagnostics.Measure("BakePreflight", diagnosticKey);
-            if (inputs.Any(input => input is MaterialInput.ViewDepth or MaterialInput.ViewDirection or MaterialInput.ViewNormal or MaterialInput.SceneViewDepth))
+            if (inputs.Any(input => input is MaterialInput.ViewDepth or MaterialInput.ViewDirection or MaterialInput.ViewNormal or
+                MaterialInput.SceneViewDepth or MaterialInput.ViewSpaceEyeDirection or MaterialInput.ViewShadingNormal or
+                MaterialInput.WorldEyeDirection or MaterialInput.WorldShadingNormal))
                 throw new InvalidDataException("The surface depends on the viewing position or camera; it cannot be represented by a fixed UV map.");
             foreach (var slot in slots)
                 if (!textures.TryGetValue(slot, out var texture) || texture.Surface.IsHdr || texture.Sampling.ComparisonEnabled)
@@ -278,6 +280,8 @@ public static class MaterialSurfaceMapBaker
                     if (!visited.Add(node)) continue;
                     diagnosticNodes?.Add(node);
                     if (visited.Count > 4096) throw new InvalidDataException("The material graph exceeds the bake limit.");
+                    if (node.Operation == MaterialExpressionOperation.CubeSample)
+                        throw new InvalidDataException("A reflection cube cannot be baked as a fixed UV map.");
                     if (node.Input is { } input) inputs.Add(input);
                     if (node.TextureSlot is { } slot) slots.Add(slot);
                     foreach (var argument in node.Arguments) pending.Push(argument);
