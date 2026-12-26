@@ -124,6 +124,37 @@ public sealed partial class FeatureStore
                 evidenceValidator, read, transaction, cancellation);
         });
 
+    public TextureDiscoveryEntry? ReadPublishedTextureDetails(string profile, SourceRevision sourceRevision,
+        ResourceIdentity identity, Func<TextureEvidence, TextureProjectionOwnerCheckpoint?, bool> evidenceValidator,
+        CancellationToken token = default)
+    {
+        if (identity.IndexContentId != sourceRevision.IndexContentId ||
+            SourceIdentity.DerivedCacheKey(sourceRevision.IndexContentId, sourceRevision.PhysicalSourceStamp) != revision)
+            throw new ArchiveException("TextureBrowseSourceMismatch", "The texture belongs to another archive revision.");
+        return WithTextureBrowseConnection(token, (read, transaction, cancellation) =>
+        {
+            long generation = ValidateTextureBrowseGeneration(read, transaction, profile, null, cancellation);
+            var checkpoints = new Dictionary<ResourceIdentity, TextureProjectionOwnerCheckpoint?>();
+            bool Valid(TextureEvidence evidence) => evidenceValidator(evidence,
+                ReadBrowseCheckpoint(read, transaction, profile, evidence.Source, checkpoints));
+            if (InvalidTextureProjectionRows(profile, generation, [identity], Valid, false, cancellation, read, transaction).Count > 0)
+                throw new TextureBrowseEvidenceException([identity], generation);
+            return ReadTextureDetails(read, transaction, profile, generation, identity);
+        });
+    }
+
+    private TextureProjectionOwnerCheckpoint? ReadBrowseCheckpoint(SqliteConnection read, SqliteTransaction transaction,
+        string profile, ResourceIdentity source, Dictionary<ResourceIdentity, TextureProjectionOwnerCheckpoint?> checkpoints)
+    {
+        if (checkpoints.TryGetValue(source, out var checkpoint)) return checkpoint;
+        using var owner = ReadTextureCommand(read, transaction,
+            "SELECT CASE WHEN length(payload)<=16384 THEN payload END FROM texture_projection_owners WHERE revision=$revision AND profile=$profile AND identity=$identity",
+            revision, profile);
+        owner.Parameters.AddWithValue("$identity", source.Key);
+        if (owner.ExecuteScalar() is string json) checkpoint = ReadTextureCheckpoint(json, source.Key);
+        return checkpoints[source] = checkpoint;
+    }
+
     private TextureBrowseResponse ReadTextureBrowseSnapshot(TextureBrowseToken pin, TextureDiscoveryQuery query,
         Func<TextureEvidence, TextureProjectionOwnerCheckpoint?, bool>? evidenceValidator,
         SqliteConnection read, SqliteTransaction transaction, CancellationToken cancellation)
@@ -157,18 +188,8 @@ public sealed partial class FeatureStore
         var entries = new List<TextureDiscoveryEntry>();
         var checkpoints = new Dictionary<ResourceIdentity, TextureProjectionOwnerCheckpoint?>();
         var invalid = new List<ResourceIdentity>();
-        bool Valid(TextureEvidence evidence)
-        {
-            if (!checkpoints.TryGetValue(evidence.Source, out var checkpoint))
-            {
-                using var owner = ReadTextureCommand(read, transaction,
-                    "SELECT payload FROM texture_projection_owners WHERE revision=$revision AND profile=$profile AND identity=$identity", revision, pin.Profile);
-                owner.Parameters.AddWithValue("$identity", evidence.Source.Key);
-                if (owner.ExecuteScalar() is string json) checkpoint = ReadTextureCheckpoint(json, evidence.Source.Key);
-                checkpoints[evidence.Source] = checkpoint;
-            }
-            return evidenceValidator!(evidence, checkpoint);
-        }
+        bool Valid(TextureEvidence evidence) => evidenceValidator!(evidence,
+            ReadBrowseCheckpoint(read, transaction, pin.Profile, evidence.Source, checkpoints));
 
         // Limit the indexed identity scan before reading row payloads and proofs.
         // Alias-only versions keep the original data generation.

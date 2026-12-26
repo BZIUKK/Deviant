@@ -21,10 +21,13 @@ public sealed partial class FeatureStore
         }
         using var diagnostic = TextureDiagnostic("TextureBrowser.Store.HistoryIndex", TextureDiagnosticKey());
         using var append = TextureCommand("""
+            -- Seek the history tail once per changed identity. A tuple IN
+            -- predicate on the outer table can scan the entire revision.
             UPDATE texture_projection_history_index AS h SET next_generation=$generation
-                WHERE h.revision=$revision AND h.profile=$profile AND h.next_generation IS NULL
-                AND (h.identity,h.generation) IN(SELECT d.identity,(SELECT MAX(t.generation) FROM texture_projection_history_index t
-                    WHERE t.revision=d.revision AND t.profile=d.profile AND t.identity=d.identity)
+                WHERE h.next_generation IS NULL AND h.row_id IN (
+                    SELECT (SELECT t.row_id FROM texture_projection_history_index t
+                        WHERE t.revision=d.revision AND t.profile=d.profile AND t.identity=d.identity
+                        ORDER BY t.generation DESC LIMIT 1)
                     FROM texture_projection_history_dirty d WHERE d.revision=$revision AND d.profile=$profile);
             INSERT INTO texture_projection_history_index(revision,profile,identity,generation,next_generation,ordinal,name_kind,kind,label,sort_key,search,
                 width,height,format,context_key,context_label,has_owner,has_conflict,has_metadata,alias,name_rank,effective_sort,search_fold,data_generation)

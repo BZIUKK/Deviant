@@ -343,13 +343,29 @@ public sealed partial class FeatureStore
 
     public long CommitTextureProjectionOwner(string profile, TextureProjectionOwnerCheckpoint checkpoint,
         IReadOnlyList<TextureDiscoveryEntry> rows, CancellationToken token = default, long? completedRebuildRequest = null)
+        => CommitTextureProjectionOwners(profile, [checkpoint], rows, null, token, completedRebuildRequest);
+
+    // The submitted rows already contain the merged contributions. A single
+    // generation publishes all participants and their provenance together.
+    public long CommitTextureProjectionOwners(string profile, IReadOnlyList<TextureProjectionOwnerCheckpoint> checkpoints,
+        IReadOnlyList<TextureDiscoveryEntry> rows, IReadOnlyDictionary<ResourceIdentity, HashSet<ResourceIdentity>>? contributors,
+        CancellationToken token = default, long? completedRebuildRequest = null, Action? validateSource = null)
     {
-        ArgumentNullException.ThrowIfNull(checkpoint); ArgumentNullException.ThrowIfNull(rows);
+        ArgumentNullException.ThrowIfNull(checkpoints); ArgumentNullException.ThrowIfNull(rows);
+        if (checkpoints.Count is < 1 or > 16 || checkpoints.Count > 1 && (contributors is null || completedRebuildRequest.HasValue))
+            throw new ArgumentException("Invalid texture owner batch.", nameof(checkpoints));
+        var checkpoint = checkpoints[0];
+        var owners = new HashSet<ResourceIdentity>();
         if (completedRebuildRequest is < 1) throw new ArgumentOutOfRangeException(nameof(completedRebuildRequest));
-        if (revision != SourceIdentity.DerivedCacheKey(checkpoint.Revision.IndexContentId, checkpoint.Revision.PhysicalSourceStamp) ||
-            checkpoint.Identity.IndexContentId != checkpoint.Revision.IndexContentId || checkpoint.Identity.MemberPath is not null ||
-            checkpoint.MetadataExtent.Length < 1 || checkpoint.MetadataExtent.PayloadSha256 is not { Length: 64 } digest || !digest.All(Uri.IsHexDigit))
-            throw new InvalidDataException("TextureProjectionSourceMismatch");
+        foreach (var item in checkpoints)
+        {
+            ArgumentNullException.ThrowIfNull(item);
+            if (revision != SourceIdentity.DerivedCacheKey(item.Revision.IndexContentId, item.Revision.PhysicalSourceStamp) ||
+                item.Identity.IndexContentId != item.Revision.IndexContentId || item.Identity.MemberPath is not null ||
+                item.MetadataExtent.Length < 1 || item.MetadataExtent.PayloadSha256 is not { Length: 64 } digest ||
+                !digest.All(Uri.IsHexDigit) || !owners.Add(item.Identity))
+                throw new InvalidDataException("TextureProjectionSourceMismatch");
+        }
         var diagnosticKey = TextureDiagnosticKey();
         using var diagnostic = TextureDiagnostic("TextureBrowser.Store.OwnerPublish", diagnosticKey);
         using var waitDiagnostic = TextureDiagnostic("TextureBrowser.Store.OwnerPublishWait", diagnosticKey);
@@ -361,25 +377,41 @@ public sealed partial class FeatureStore
             EnsureTextureSchema(); using var transaction = connection.BeginTransaction();
             using var transactionDiagnostic = TextureDiagnostic("TextureBrowser.Store.OwnerTransaction", diagnosticKey);
             bool historyWasClean = TextureHistoryIsClean(profile, transaction);
+            bool summaryWasClean = false;
+            if (rows.Count > TextureBrowseSummaryBatchSize)
+            {
+                using var clean = TextureCommand("""
+                    SELECT 1 FROM texture_browse_summary_state s
+                    WHERE s.revision=$revision AND s.profile=$profile AND s.seed_complete=1 AND s.version=1
+                    AND NOT EXISTS(SELECT 1 FROM texture_browse_summary_dirty d WHERE d.revision=s.revision AND d.profile=s.profile)
+                    """, profile, transaction);
+                summaryWasClean = clean.ExecuteScalar() is not null;
+            }
             using var current = TextureCommand("SELECT generation FROM texture_projection_heads WHERE revision=$revision AND profile=$profile", profile, transaction);
             long headGeneration = Convert.ToInt64(current.ExecuteScalar() ?? throw new InvalidOperationException("Texture projection baseline is unavailable."));
-            bool sameCheckpoint = completedRebuildRequest is null && TextureOwnerCheckpointUnchanged(profile, checkpoint, transaction);
+            bool sameCheckpoint = checkpoints.Count == 1 && completedRebuildRequest is null &&
+                TextureOwnerCheckpointUnchanged(profile, checkpoint, transaction);
             int reused = 0;
             long generation = checked(headGeneration + 1);
+            using var writer = new TextureRowWriter(this, profile, generation, transaction);
             foreach (var row in rows)
             {
                 token.ThrowIfCancellationRequested();
                 if (row.Identity.IndexContentId != checkpoint.Revision.IndexContentId) throw new InvalidDataException("TextureProjectionSourceMismatch");
+                var data = new TextureRowData(row, true);
                 if ((sameCheckpoint || completedRebuildRequest.HasValue) &&
-                    TextureRowUnchanged(profile, checkpoint, row, headGeneration, transaction, token))
+                    TextureRowUnchanged(profile, checkpoint, data, headGeneration, transaction, token))
                 {
                     reused++;
                     continue;
                 }
-                WriteTextureRow(profile, generation, row, true, transaction);
-                using var provenance = TextureCommand("INSERT OR IGNORE INTO texture_projection_links VALUES($revision,$profile,$identity,$generation,4,$owner,'','',1)", profile, transaction);
-                provenance.Parameters.AddWithValue("$identity", row.Identity.Key); provenance.Parameters.AddWithValue("$generation", generation);
-                provenance.Parameters.AddWithValue("$owner", checkpoint.Identity.Key); provenance.ExecuteNonQuery();
+                if (contributors is null) writer.Write(data, [checkpoint.Identity], token);
+                else
+                {
+                    if (!contributors.TryGetValue(row.Identity, out var sources) || sources.Count == 0 || !sources.IsSubsetOf(owners))
+                        throw new InvalidDataException("TextureProjectionSourceMismatch");
+                    writer.Write(data, sources, token);
+                }
             }
             if (sameCheckpoint && reused == rows.Count)
             {
@@ -390,14 +422,28 @@ public sealed partial class FeatureStore
             }
             AssetLoadDiagnostics.Counters("TextureBrowser.Store.OwnerPublication", diagnosticKey,
                 new Dictionary<string, long> { ["Reused"] = reused, ["Written"] = rows.Count - reused });
-            using var owner = TextureCommand("INSERT OR REPLACE INTO texture_projection_owners VALUES($revision,$profile,$identity,$generation,$payload)", profile, transaction);
-            owner.Parameters.AddWithValue("$identity", checkpoint.Identity.Key); owner.Parameters.AddWithValue("$generation", generation);
-            owner.Parameters.AddWithValue("$payload", JsonSerializer.Serialize(checkpoint)); owner.ExecuteNonQuery();
+            foreach (var item in checkpoints)
+            {
+                token.ThrowIfCancellationRequested();
+                using var owner = TextureCommand("INSERT OR REPLACE INTO texture_projection_owners VALUES($revision,$profile,$identity,$generation,$payload)", profile, transaction);
+                owner.Parameters.AddWithValue("$identity", item.Identity.Key); owner.Parameters.AddWithValue("$generation", generation);
+                owner.Parameters.AddWithValue("$payload", JsonSerializer.Serialize(item)); owner.ExecuteNonQuery();
+            }
             using var head = TextureCommand("UPDATE texture_projection_heads SET generation=$generation WHERE revision=$revision AND profile=$profile", profile, transaction);
             head.Parameters.AddWithValue("$generation", generation); head.ExecuteNonQuery();
             RefreshTextureHistoryAfterAppend(profile, headGeneration, generation, historyWasClean, transaction);
+            // A reader of a just-published generation should not have to scan
+            // every row to reconstruct its counts. Finish only our own deltas.
+            if (summaryWasClean)
+                for (int remaining = rows.Count - reused - TextureBrowseSummaryBatchSize; remaining > 0; remaining -= TextureBrowseSummaryBatchSize)
+                {
+                    token.ThrowIfCancellationRequested();
+                    if (RefreshTextureSummaryDirty(profile, transaction, token) < TextureBrowseSummaryBatchSize) break;
+                }
             token.ThrowIfCancellationRequested();
             CompleteTextureOwnerRebuild(profile, checkpoint.Identity, completedRebuildRequest, transaction);
+            validateSource?.Invoke();
+            token.ThrowIfCancellationRequested();
             using (TextureDiagnostic("TextureBrowser.Store.OwnerCommit", diagnosticKey)) transaction.Commit();
             return generation;
         });
@@ -405,34 +451,89 @@ public sealed partial class FeatureStore
 
     private void WriteTextureRow(string profile, long generation, TextureDiscoveryEntry entry, bool evidence, SqliteTransaction transaction)
     {
-        var thin = ThinTextureProjection(entry);
-        byte[]? encoded = evidence ? JsonSerializer.SerializeToUtf8Bytes(entry with { Alias = null }) : null;
-        if (encoded?.Length > MaximumTextureEvidenceBytes) throw new InvalidDataException("TextureProjectionEvidenceLimit");
-        using var command = TextureCommand("INSERT OR REPLACE INTO texture_projection_rows VALUES($revision,$profile,$identity,$generation,$ordinal,$nameKind,$kind,$label,$sort,$search,$width,$height,$format,$context,$contextLabel,$owner,$conflict,$metadata,$thin)", profile, transaction);
-        Add("$identity", entry.Identity.Key); Add("$generation", generation);
-        foreach (var value in TextureProjectionScalars(entry)) Add(value.Parameter, value.Value);
-        Add("$thin", JsonSerializer.Serialize(thin)); command.ExecuteNonQuery();
-        WriteCurrentTextureRoles(profile, entry.Identity.Key, generation,
-            entry.Owners.Where(owner => owner.Verified && !string.IsNullOrEmpty(owner.Role)).Select(owner => owner.Role!).Distinct(StringComparer.Ordinal), transaction);
-        void Add(string name, object? value) => command.Parameters.AddWithValue(name, value ?? DBNull.Value);
-        foreach (var item in TextureProjectionLinks(entry)) Link(item.Relation, item.Key, item.Role, item.Label, item.Verified);
-        void Link(int relation, string key, string role, string label, bool verified)
+        using var writer = new TextureRowWriter(this, profile, generation, transaction);
+        writer.Write(new(entry, evidence), null, CancellationToken.None);
+    }
+
+    // SQLite retains the prepared statements for the duration of one owner.
+    // Keep only the current row's payloads, even for very large catalogs.
+    private sealed class TextureRowWriter(FeatureStore store, string profile, long generation, SqliteTransaction transaction) : IDisposable
+    {
+        private readonly Dictionary<string, SqliteCommand> commands = new(StringComparer.Ordinal);
+
+        private SqliteCommand Bind(string sql, string identity)
         {
-            using var write = TextureCommand("INSERT OR IGNORE INTO texture_projection_links VALUES($revision,$profile,$identity,$generation,$relation,$key,$role,$label,$verified)", profile, transaction);
-            write.Parameters.AddWithValue("$identity", entry.Identity.Key); write.Parameters.AddWithValue("$generation", generation);
-            write.Parameters.AddWithValue("$relation", relation); write.Parameters.AddWithValue("$key", key); write.Parameters.AddWithValue("$role", role);
-            write.Parameters.AddWithValue("$label", label); write.Parameters.AddWithValue("$verified", verified ? 1 : 0); write.ExecuteNonQuery();
+            if (!commands.TryGetValue(sql, out var command))
+            {
+                command = store.TextureCommand(sql, profile, transaction);
+                commands.Add(sql, command);
+                command.Parameters.AddWithValue("$generation", generation);
+                command.Parameters.Add("$identity", SqliteType.Text);
+            }
+            command.Parameters["$identity"].Value = identity;
+            return command;
         }
-        if (encoded is not null)
+
+        private static void Set(SqliteCommand command, string key, object? value)
         {
-            using var write = TextureCommand("INSERT OR REPLACE INTO texture_projection_evidence VALUES($revision,$profile,$identity,$generation,$payload,$sha)", profile, transaction);
-            write.Parameters.AddWithValue("$identity", entry.Identity.Key); write.Parameters.AddWithValue("$generation", generation); write.Parameters.AddWithValue("$payload", encoded);
-            string evidenceSha = Convert.ToHexString(SHA256.HashData(encoded)).ToLowerInvariant();
-            write.Parameters.AddWithValue("$sha", evidenceSha); write.ExecuteNonQuery();
-            byte[] proof = EncodeTextureProjectionNameProof(entry, thin);
-            using var name = TextureCommand("INSERT OR REPLACE INTO texture_projection_name_proofs VALUES($revision,$profile,$identity,$generation,$payload,$sha,$evidence)", profile, transaction);
-            name.Parameters.AddWithValue("$identity", entry.Identity.Key); name.Parameters.AddWithValue("$generation", generation); name.Parameters.AddWithValue("$payload", proof);
-            name.Parameters.AddWithValue("$sha", Convert.ToHexString(SHA256.HashData(proof)).ToLowerInvariant()); name.Parameters.AddWithValue("$evidence", evidenceSha); name.ExecuteNonQuery();
+            var parameters = command.Parameters;
+            if (parameters.Contains(key)) parameters[key].Value = value ?? DBNull.Value;
+            else parameters.AddWithValue(key, value ?? DBNull.Value);
+        }
+
+        public void Write(TextureRowData data, IEnumerable<ResourceIdentity>? owners, CancellationToken token)
+        {
+            var entry = data.Entry;
+            string identity = entry.Identity.Key;
+            var row = Bind("INSERT OR REPLACE INTO texture_projection_rows VALUES($revision,$profile,$identity,$generation,$ordinal,$nameKind,$kind,$label,$sort,$search,$width,$height,$format,$context,$contextLabel,$owner,$conflict,$metadata,$thin)", identity);
+            foreach (var scalar in data.Scalars) Set(row, scalar.Parameter, scalar.Value);
+            Set(row, "$thin", data.ThinJson);
+            row.ExecuteNonQuery();
+
+            Bind("DELETE FROM texture_projection_current_roles WHERE revision=$revision AND profile=$profile AND identity=$identity", identity).ExecuteNonQuery();
+            foreach (var role in entry.Owners.Where(link => link.Verified && !string.IsNullOrEmpty(link.Role))
+                         .Select(link => link.Role!).Distinct(StringComparer.Ordinal))
+            {
+                var write = Bind("INSERT INTO texture_projection_current_roles VALUES($revision,$profile,$identity,$generation,$role)", identity);
+                Set(write, "$role", role);
+                write.ExecuteNonQuery();
+            }
+            Bind("INSERT OR REPLACE INTO texture_projection_current_role_rows VALUES($revision,$profile,$identity,$generation)", identity).ExecuteNonQuery();
+
+            foreach (var link in TextureProjectionLinks(entry))
+                Link(link.Relation, link.Key, link.Role, link.Label, link.Verified);
+            if (owners is not null)
+                foreach (var owner in owners) Link(4, owner.Key, "", "", true);
+
+            void Link(int relation, string key, string role, string label, bool verified)
+            {
+                token.ThrowIfCancellationRequested();
+                var write = Bind("INSERT OR IGNORE INTO texture_projection_links VALUES($revision,$profile,$identity,$generation,$relation,$key,$role,$label,$verified)", identity);
+                Set(write, "$relation", relation);
+                Set(write, "$key", key);
+                Set(write, "$role", role);
+                Set(write, "$label", label);
+                Set(write, "$verified", verified ? 1 : 0);
+                write.ExecuteNonQuery();
+            }
+
+            if (data.Encoded is not { } encoded) return;
+            var evidence = Bind("INSERT OR REPLACE INTO texture_projection_evidence VALUES($revision,$profile,$identity,$generation,$payload,$sha)", identity);
+            string digest = Convert.ToHexString(SHA256.HashData(encoded)).ToLowerInvariant();
+            Set(evidence, "$payload", encoded);
+            Set(evidence, "$sha", digest);
+            evidence.ExecuteNonQuery();
+            Set(evidence, "$payload", null);
+            var proof = Bind("INSERT OR REPLACE INTO texture_projection_name_proofs VALUES($revision,$profile,$identity,$generation,$payload,$sha,$evidence)", identity);
+            Set(proof, "$payload", data.Proof);
+            Set(proof, "$sha", Convert.ToHexString(SHA256.HashData(data.Proof)).ToLowerInvariant());
+            Set(proof, "$evidence", digest);
+            proof.ExecuteNonQuery();
+        }
+
+        public void Dispose()
+        {
+            foreach (var command in commands.Values) command.Dispose();
         }
     }
 
@@ -561,7 +662,7 @@ public sealed partial class FeatureStore
                     entry.Width is not null || entry.Height is not null || entry.Format is not null || entry.ResourceName is not null || entry.ResourcePath is not null)
                     throw new InvalidDataException("TextureProjectionBaselineInvalid");
             }
-            var owners = new HashSet<ResourceIdentity>();
+            var owners = new Dictionary<ResourceIdentity, HashSet<string>>();
             using var transaction = connection.BeginTransaction();
             foreach (var identity in targets)
             {
@@ -582,7 +683,12 @@ public sealed partial class FeatureStore
                         if (parts.Length != 3 || parts[0] != identity.IndexContentId || !long.TryParse(parts[1],
                             System.Globalization.NumberStyles.None, System.Globalization.CultureInfo.InvariantCulture, out long ordinal)) continue;
                         var owner = new ResourceIdentity(identity.IndexContentId, ordinal);
-                        if (!owners.Contains(owner) && CanQueueTextureOwnerRebuild(profile, owner, canRebuildOwner, transaction)) owners.Add(owner);
+                        if (!owners.TryGetValue(owner, out var affected))
+                        {
+                            if (!CanQueueTextureOwnerRebuild(profile, owner, canRebuildOwner, transaction)) continue;
+                            owners.Add(owner, affected = new(StringComparer.Ordinal));
+                        }
+                        affected.Add(identity.Key);
                     }
                 }
                 // This identity alone is damaged; do not traverse its connected owner/texture graph.
@@ -600,7 +706,7 @@ public sealed partial class FeatureStore
             { update.Parameters.AddWithValue("$generation", checked(head + 1)); update.ExecuteNonQuery(); }
             token.ThrowIfCancellationRequested();
             using (TextureDiagnostic("TextureBrowser.Store.QuarantineCommit", diagnosticKey)) transaction.Commit();
-            return new TextureProjectionQuarantine(targets, owners.OrderBy(identity => identity.Ordinal).ToArray());
+            return new TextureProjectionQuarantine(targets, owners.Keys.OrderBy(identity => identity.Ordinal).ToArray());
         });
     }
 
@@ -1031,21 +1137,31 @@ public sealed partial class FeatureStore
             using var holdDiagnostic = TextureDiagnostic("TextureBrowser.Store.EvidenceHold", diagnosticKey);
             EnsureTextureSchema(); using var transaction = connection.BeginTransaction(deferred: true);
             _ = ReadTextureProjectionHead(connection, transaction, profile, generation);
-            using var command = TextureCommand("SELECT length(e.payload),CASE WHEN length(e.payload)<=$maximum THEN e.payload ELSE NULL END,e.sha256 FROM texture_projection_evidence e WHERE e.revision=$revision AND e.profile=$profile AND e.identity=$identity AND e.generation=(SELECT MAX(p.generation) FROM texture_projection_rows p WHERE p.revision=e.revision AND p.profile=e.profile AND p.identity=e.identity AND p.generation<=$generation)", profile, transaction);
-            command.Parameters.AddWithValue("$identity", identity.Key); command.Parameters.AddWithValue("$generation", generation);
-            command.Parameters.AddWithValue("$maximum", MaximumTextureEvidenceBytes);
-            using var reader = command.ExecuteReader();
-            if (!reader.Read())
-            {
-                reader.Close(); token.ThrowIfCancellationRequested(); transaction.Commit(); return null;
-            }
-            if (reader.GetInt64(0) > MaximumTextureEvidenceBytes || reader.IsDBNull(1)) throw new InvalidDataException("TextureProjectionEvidenceLimit");
-            var payload = (byte[])reader.GetValue(1);
-            if (Convert.ToHexString(SHA256.HashData(payload)).ToLowerInvariant() != reader.GetString(2))
-                throw new InvalidDataException("TextureProjectionEvidenceChecksum");
-            var result = JsonSerializer.Deserialize<TextureDiscoveryEntry>(payload);
-            reader.Close(); token.ThrowIfCancellationRequested(); transaction.Commit(); return result;
+            var result = ReadTextureDetails(connection, transaction, profile, generation, identity);
+            token.ThrowIfCancellationRequested(); transaction.Commit(); return result;
         });
+    }
+
+    private TextureDiscoveryEntry? ReadTextureDetails(SqliteConnection read, SqliteTransaction transaction,
+        string profile, long generation, ResourceIdentity identity)
+    {
+        using var command = ReadTextureCommand(read, transaction, """
+            SELECT length(e.payload),CASE WHEN length(e.payload)<=$maximum THEN e.payload ELSE NULL END,e.sha256
+            FROM texture_projection_evidence e WHERE e.revision=$revision AND e.profile=$profile AND e.identity=$identity
+            AND e.generation=(SELECT MAX(p.generation) FROM texture_projection_rows p WHERE p.revision=e.revision
+                AND p.profile=e.profile AND p.identity=e.identity AND p.generation<=$generation)
+            """, revision, profile);
+        command.Parameters.AddWithValue("$identity", identity.Key); command.Parameters.AddWithValue("$generation", generation);
+        command.Parameters.AddWithValue("$maximum", MaximumTextureEvidenceBytes);
+        using var reader = command.ExecuteReader();
+        if (!reader.Read()) return null;
+        if (reader.GetInt64(0) > MaximumTextureEvidenceBytes || reader.IsDBNull(1)) throw new InvalidDataException("TextureProjectionEvidenceLimit");
+        var payload = (byte[])reader.GetValue(1);
+        if (!StringComparer.OrdinalIgnoreCase.Equals(Convert.ToHexString(SHA256.HashData(payload)), reader.GetString(2)))
+            throw new InvalidDataException("TextureProjectionEvidenceChecksum");
+        var result = JsonSerializer.Deserialize<TextureDiscoveryEntry>(payload);
+        if (result?.Identity != identity) throw new InvalidDataException("TextureProjectionEvidenceIdentity");
+        return result;
     }
 
     public TextureDiscoveryFilterOptions TextureProjectionFilters(string profile, long generation, CancellationToken token = default)

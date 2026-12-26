@@ -62,13 +62,33 @@ public sealed partial class FeatureStore
         return true;
     }
 
-    private bool TextureRowUnchanged(string profile, TextureProjectionOwnerCheckpoint checkpoint,
-        TextureDiscoveryEntry entry, long head, SqliteTransaction transaction, CancellationToken token)
+    private sealed class TextureRowData
     {
-        var thin = ThinTextureProjection(entry);
-        byte[] encoded = JsonSerializer.SerializeToUtf8Bytes(entry with { Alias = null });
-        if (encoded.Length > MaximumTextureEvidenceBytes) return false;
-        var scalars = TextureProjectionScalars(entry);
+        private readonly TextureDiscoveryEntry thin;
+        private byte[]? proof;
+        public TextureDiscoveryEntry Entry { get; }
+        public byte[]? Encoded { get; }
+        public string ThinJson { get; }
+        public (string Column, string Parameter, object? Value)[] Scalars { get; }
+        public byte[] Proof => proof ??= EncodeTextureProjectionNameProof(Entry, thin);
+
+        public TextureRowData(TextureDiscoveryEntry entry, bool evidence)
+        {
+            Entry = entry;
+            Encoded = evidence ? JsonSerializer.SerializeToUtf8Bytes(entry with { Alias = null }) : null;
+            if (Encoded?.Length > MaximumTextureEvidenceBytes) throw new InvalidDataException("TextureProjectionEvidenceLimit");
+            thin = ThinTextureProjection(entry);
+            ThinJson = JsonSerializer.Serialize(thin);
+            Scalars = TextureProjectionScalars(entry);
+        }
+    }
+
+    private bool TextureRowUnchanged(string profile, TextureProjectionOwnerCheckpoint checkpoint,
+        TextureRowData data, long head, SqliteTransaction transaction, CancellationToken token)
+    {
+        var entry = data.Entry;
+        var encoded = data.Encoded!;
+        var scalars = data.Scalars;
         using var read = TextureCommand($$"""
             SELECT p.thin,CASE WHEN length(e.payload)<=$maximum THEN e.payload ELSE NULL END,e.sha256,
                 CASE WHEN length(n.payload)<=$proofMaximum THEN n.payload ELSE NULL END,n.sha256,n.evidence_sha256,{{string.Join(",", scalars.Select(value => "p." + value.Column))}}
@@ -85,13 +105,13 @@ public sealed partial class FeatureStore
         read.Parameters.AddWithValue("$maximum", MaximumTextureEvidenceBytes); read.Parameters.AddWithValue("$proofMaximum", MaximumTextureNameProofBytes);
         using (var rows = read.ExecuteReader())
         {
-            if (!rows.Read() || rows.IsDBNull(1) || rows.IsDBNull(3) || rows.GetString(0) != JsonSerializer.Serialize(thin) ||
+            if (!rows.Read() || rows.IsDBNull(1) || rows.IsDBNull(3) || rows.GetString(0) != data.ThinJson ||
                 !encoded.AsSpan().SequenceEqual((byte[])rows[1])) return false;
             string evidenceHash = Convert.ToHexString(SHA256.HashData(encoded)).ToLowerInvariant();
             if (rows.GetString(2) != evidenceHash || rows.GetString(5) != evidenceHash) return false;
             var proof = (byte[])rows[3];
             if (rows.GetString(4) != Convert.ToHexString(SHA256.HashData(proof)).ToLowerInvariant() ||
-                !proof.AsSpan().SequenceEqual(EncodeTextureProjectionNameProof(entry, thin))) return false;
+                !proof.AsSpan().SequenceEqual(data.Proof)) return false;
             for (int index = 0; index < scalars.Length; index++)
             {
                 object expected = scalars[index].Value is int number ? (long)number : scalars[index].Value ?? DBNull.Value;
