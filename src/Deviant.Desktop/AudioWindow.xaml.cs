@@ -22,7 +22,7 @@ public partial class AudioWindow : Window, IAssetNavigator
     private readonly AliasStore aliases = new();
     private readonly AudioToolPaths tools;
     private readonly Player player = new();
-    private readonly DispatcherTimer filterTimer = new() { Interval = TimeSpan.FromMilliseconds(250) };
+    private readonly DispatcherTimer filterTimer = new() { Interval = TimeSpan.FromMilliseconds(90) };
     private readonly DispatcherTimer playbackTimer = new() { Interval = TimeSpan.FromMilliseconds(120) };
     private readonly DispatcherTimer seekTimer = new() { Interval = TimeSpan.FromMilliseconds(150) };
     private readonly HashSet<string> selectedIdentities = new(StringComparer.Ordinal);
@@ -327,7 +327,19 @@ public partial class AudioWindow : Window, IAssetNavigator
         try
         {
             await opened.PrepareBrowseAsync(token);
-            if (!opened.IsEnrichmentComplete) await opened.EnrichmentTask;
+            if (opened.IsEnrichmentComplete)
+            {
+                // The entering page awaits the same browse head. Requerying here
+                // would replace the rows again just as the user can select one.
+                if (ReferenceEquals(session, opened) && !closingInProgress)
+                {
+                    UpdateFilterChoices(opened);
+                    UpdateExplorerGroups();
+                    RefreshActivity();
+                }
+                return;
+            }
+            await opened.EnrichmentTask;
         }
         catch (OperationCanceledException) { }
         catch (Exception ex) { WorkflowDiagnostics.Failure("Audio.Operation", ex); _ = Dispatcher.BeginInvoke(() => { if (ReferenceEquals(session, opened)) HomeStatus.Text = StatusText.Text = ex.Message; }); }
@@ -410,7 +422,7 @@ public partial class AudioWindow : Window, IAssetNavigator
             suppressSelectionTracking = true;
             try
             {
-                MediaList.ItemsSource = page.Rows;
+                MediaList.ItemsSource = new ObservableCollection<AudioExplorerRow>(page.Rows);
                 foreach (var row in page.Rows.Where(row => selectedIdentities.Contains(row.Identity.Key))) selectedAudioRows[row.Identity.Key] = row;
                 foreach (var row in page.Rows.Where(row => selectedIdentities.Contains(row.Identity.Key))) MediaList.SelectedItems.Add(row);
                 if (focusIdentity is not null && page.Rows.FirstOrDefault(row => row.Identity.Key == focusIdentity) is { } focused)
@@ -507,11 +519,22 @@ public partial class AudioWindow : Window, IAssetNavigator
         filterTimer.Stop(); filterTimer.Start();
     }
     private void FilterChanged(object sender, SelectionChangedEventArgs e) => FilterChanged(sender, new RoutedEventArgs());
-    private void ResetFilters_Click(object sender, RoutedEventArgs e)
+    private void ResetFilters_Click(object sender, RoutedEventArgs e) => ResetAudioFilters("");
+
+    private void ResetAudioFilters(string search)
     {
-        syncingControls = true; SearchBox.Clear(); MinimumDurationBox.Clear(); MaximumDurationBox.Clear();
-        if (BankBox.Items.Count > 0) BankBox.SelectedIndex = 0; LanguageBox.SelectedIndex = CodecBox.SelectedIndex = ChannelsBox.SelectedIndex = 0;
-        CategoryBox.SelectedIndex = AvailabilityBox.SelectedIndex = CompletenessBox.SelectedIndex = 0; syncingControls = false; _ = QueryAsync(true);
+        syncingControls = true;
+        try
+        {
+            SearchBox.Text = search;
+            MinimumDurationBox.Clear();
+            MaximumDurationBox.Clear();
+            if (BankBox.Items.Count > 0) BankBox.SelectedIndex = 0;
+            LanguageBox.SelectedIndex = CodecBox.SelectedIndex = ChannelsBox.SelectedIndex = 0;
+            CategoryBox.SelectedIndex = AvailabilityBox.SelectedIndex = CompletenessBox.SelectedIndex = 0;
+        }
+        finally { syncingControls = false; }
+        _ = QueryAsync(true);
     }
 
     private async void Previous_Click(object sender, RoutedEventArgs e)
@@ -571,6 +594,7 @@ public partial class AudioWindow : Window, IAssetNavigator
         var row = CurrentRow;
         DetailName.Text = row?.Label ?? "Select a clip";
         DetailMetadata.Text = row is null ? "" : AudioMediaPresentation.Details(row);
+        ShowClipEvents(row);
         DetailDiagnostic.Text = row?.UnavailableReason ?? "";
         updatingAlias=true;
         try { aliasEditorIdentity=row?.Identity; AliasBox.Text=row is null?"":aliasDrafts.Read(row.Identity,row.UserAlias); }

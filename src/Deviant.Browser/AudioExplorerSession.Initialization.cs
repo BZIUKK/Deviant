@@ -56,9 +56,16 @@ public sealed partial class AudioExplorerSession
         Interlocked.Exchange(ref enrichmentProgressTotal, result.Catalog.Media.Count);
         lock (disposeGate)
             if (ready && enrichmentTask?.IsValueCreated != true) enrichmentTask = null;
-        if (ready && cachedBrowseDependencies is not null)
+        if (ready && cachedBrowseDependencies is not null && browseSummary is null)
         {
-            await PublishBrowseAsync(cachedBrowseDependencies, token).ConfigureAwait(false);
+            try { await PublishBrowseAsync(cachedBrowseDependencies, token).ConfigureAwait(false); }
+            catch (IOException error) when (!token.IsCancellationRequested &&
+                (Equals(error.Data["ErrorCode"], "CacheStorageLimit") ||
+                 error.InnerException is Microsoft.Data.Sqlite.SqliteException { SqliteErrorCode: 13 }))
+            {
+                // The restored catalog is usable even when its optional page index cannot be saved.
+                WorkflowDiagnostics.Failure("Audio.BrowseCache", error, partial: true, phase: "Saving audio pages");
+            }
         }
         PublishUpdate("Loaded cached audio metadata", null);
     }

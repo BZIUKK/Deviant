@@ -479,6 +479,12 @@ public sealed partial class AudioExplorerSession : IAsyncDisposable
             store.LoadItems<Diagnostic>("audio.diagnostics", SnapshotVersion, token),
             store.LoadItems<MediaSourceEvidence>("audio.source-declarations", SnapshotVersion, token)), token).ConfigureAwait(false);
         catalog.Banks.AddRange(loads.Banks); catalog.Media.AddRange(loads.Media); catalog.Events.AddRange(loads.Events);
+        CatalogRelationships.RestoreDialogueLinks(catalog, token);
+        foreach (var entry in catalog.Events)
+        {
+            token.ThrowIfCancellationRequested();
+            AudioEventNameRecovery.CheckExecutableName(entry);
+        }
         foreach (var media in catalog.Media)
             if (media.Completeness == MediaCompleteness.Unverified &&
                 media.State is (MediaState.CompleteEmbedded or MediaState.CompleteExternal) && MediaPolicy.CanPreview(media))
@@ -1088,6 +1094,7 @@ public sealed partial class AudioExplorerSession : IAsyncDisposable
 
     private static string? StoredUserLabel(MediaEntry media)
     {
+        if (AudioMediaNaming.PreferredCachedEventLabel(media) is { } preferred) return preferred;
         var stored = media.NameKind is NameKind.Stored or NameKind.Verified or NameKind.Description
             ? new[] { media.DisplayLabel, media.Name }.FirstOrDefault(value => !string.IsNullOrWhiteSpace(value) && !LooksLikeNumericId(value, media.Id))
             : null;

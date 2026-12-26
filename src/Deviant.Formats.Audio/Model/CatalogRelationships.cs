@@ -2,6 +2,32 @@ namespace Deviant.Formats.Audio.Model;
 
 public static class CatalogRelationships
 {
+    // Dialogue headers link individual language occurrences to events. Older snapshots
+    // retained only this direction. Rebuild the inverse without reopening bank graphs.
+    public static void RestoreDialogueLinks(AudioCatalog catalog, CancellationToken token = default)
+    {
+        token.ThrowIfCancellationRequested();
+        var dialogue = catalog.Events.Where(item => item.IsDialogue).ToArray();
+        if (dialogue.Length == 0) return;
+        var links = dialogue.ToDictionary(item => item.Key, _ => new HashSet<string>(StringComparer.Ordinal),
+            StringComparer.Ordinal);
+        foreach (var media in catalog.Media)
+        {
+            token.ThrowIfCancellationRequested();
+            foreach (var key in media.EventKeys)
+                if (links.TryGetValue(key, out var clips)) clips.Add(media.Key);
+        }
+        foreach (var item in dialogue)
+        {
+            token.ThrowIfCancellationRequested();
+            var clips = links[item.Key];
+            item.MediaKeys = clips.Order(StringComparer.Ordinal).ToList();
+            item.MediaLinks = item.MediaKeys.ConvertAll(key => new EventMediaLink(key, EventLinkKind.Direct));
+            item.Behavior = EventBehavior.Playback;
+            item.LinkStatus = clips.Count == 0 ? EventLinkStatus.Empty : EventLinkStatus.Resolved;
+        }
+    }
+
     public static void Build(AudioCatalog catalog, CancellationToken token = default)
     {
         token.ThrowIfCancellationRequested();
@@ -14,13 +40,13 @@ public static class CatalogRelationships
                 return complete.Length > 0 ? complete : group.ToArray();
             });
         var eventKeys = catalog.Events.Where(entry => !entry.IsDialogue).Select(entry => entry.Key).ToHashSet();
-        var linkedDialogue = catalog.Media.SelectMany(entry => entry.EventKeys).ToHashSet();
+        RestoreDialogueLinks(catalog, token);
         foreach (var entry in catalog.Media) entry.EventKeys.RemoveAll(eventKeys.Contains);
         var playback = new List<(AudioEvent Event, GraphObject Action, GraphTraversal Traversal)>();
         foreach (var entry in catalog.Events)
         {
             token.ThrowIfCancellationRequested();
-            if (entry.IsDialogue) { entry.Behavior = EventBehavior.Playback; entry.LinkStatus = entry.MediaKeys.Count > 0 || linkedDialogue.Contains(entry.Key) ? EventLinkStatus.Resolved : EventLinkStatus.Empty; continue; }
+            if (entry.IsDialogue) continue;
             entry.MediaKeys.Clear(); entry.MediaLinks.Clear(); entry.StateValues.Clear(); entry.RelatedPlayEventKeys.Clear(); entry.Diagnostics.Clear();
             if (!banks.TryGetValue(entry.BankKey, out var bank) || !bank.Objects.TryGetValue(entry.Id, out var eventObject))
             { entry.LinkStatus = EventLinkStatus.Missing; continue; }

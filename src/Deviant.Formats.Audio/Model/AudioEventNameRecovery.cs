@@ -25,6 +25,20 @@ public static partial class AudioEventNameRecovery
 {
     private const int MaximumUniqueIdentifiers = 500_000;
     private const string HashMethod = "FNV-1 lowercase UTF-8";
+    public const string ExecutableSource = "Executable data";
+
+    // A matching executable string is candidate evidence. Keep it available for
+    // inspection without letting it name a clip on its own, including on restore.
+    public static void CheckExecutableName(AudioEvent entry)
+    {
+        if (entry.Names.Any(item => item.Kind == NameKind.Candidate && item.Source == ExecutableSource &&
+                item.Namespace == "WwiseEvent" && item.Id == entry.Id &&
+                string.Equals(item.Text, entry.Name, StringComparison.OrdinalIgnoreCase)) &&
+            !entry.Names.Any(item => item.Namespace == "WwiseEvent" && item.Id == entry.Id &&
+                (item.Source != ExecutableSource || item.Kind is NameKind.Stored or NameKind.Verified) &&
+                string.Equals(item.Text, entry.Name, StringComparison.OrdinalIgnoreCase)))
+            entry.Name = entry.Id.ToString(CultureInfo.InvariantCulture);
+    }
 
     public static void Apply(AudioCatalog catalog, CancellationToken token = default)
     {
@@ -95,9 +109,11 @@ public static partial class AudioEventNameRecovery
         foreach (var entry in catalog.Events)
         {
             token.ThrowIfCancellationRequested();
+            CheckExecutableName(entry);
             var hasMeaningfulName = IsMeaningful(entry.Name);
             var eventNames = entry.Names
-                .Where(name => name.Namespace == "WwiseEvent" && name.Id == entry.Id && IsMeaningful(name.Text))
+                .Where(name => name.Namespace == "WwiseEvent" && name.Id == entry.Id && IsMeaningful(name.Text) &&
+                    !(name.Kind == NameKind.Candidate && name.Source == ExecutableSource))
                 .ToArray();
             var unique = eventNames
                 .Select(name => name.Text.Trim())

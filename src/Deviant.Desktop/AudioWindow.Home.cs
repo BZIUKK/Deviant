@@ -71,7 +71,7 @@ public partial class AudioWindow
             switch (view)
             {
                 case "audio":
-                    ShowBrowse("audio");
+                    ShowBrowse("audio", queryOnEntry: false);
                     await QueryAsync(true);
                     break;
                 case "strings": await ShowStringsAsync(linked.Token); break;

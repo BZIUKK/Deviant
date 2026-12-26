@@ -129,7 +129,7 @@ public partial class AudioWindow
         foreach (var language in stringsView.CurrentSession?.Languages ?? [])
             if (!stringLanguageNodes.ContainsKey(language)) { var node = new NavigationItem(language,"strings") { Language=language }; stringLanguageNodes.Add(language,node); stringLanguageNavigation.Children.Add(node); }
     }
-    private void ShowBrowse(string view, RenderTextureSelection? linkedTexture = null)
+    private void ShowBrowse(string view, RenderTextureSelection? linkedTexture = null, bool queryOnEntry = true)
     {
         if (!RequireWorkspaceNavigation()) return;
         var enteringAudio = view == "audio" && currentView != "audio";
@@ -148,7 +148,7 @@ public partial class AudioWindow
         if (view == "audio")
         {
             EnsureAudioEnrichment();
-            if (enteringAudio) _ = TrackLibraryTask(QueryAsync(resetOffset: false));
+            if (enteringAudio && queryOnEntry) _ = TrackLibraryTask(QueryAsync(resetOffset: false));
         }
         HomeHost.Visibility = LibraryHost.Visibility = Visibility.Collapsed; ContentHost.Visibility = Visibility.Visible;
         AudioLayout.Visibility = view == "audio" ? Visibility.Visible : Visibility.Collapsed;
@@ -301,7 +301,7 @@ public partial class AudioWindow
             if(node.View=="strings") { await ShowStringsAsync(navigation.Token);if(navigation.Generation!=navigationGeneration)return;if(node.Language is not null) await stringsView.ApplyFilterAsync(new Dictionary<string,string>{{"language",node.Language}},navigation.Token); }
             else
             {
-                ShowBrowse("audio"); syncingControls=true;
+                ShowBrowse("audio", queryOnEntry: false); syncingControls=true;
                 try { BankBox.SelectedItem=node.Group is null?BankBox.Items[0]:BankBox.Items.Cast<AudioBankChoice>().FirstOrDefault(bank=>bank.Key==node.Group);LanguageBox.SelectedItem=node.Language??"Any"; }
                 finally { syncingControls=false; }
                 await QueryAsync(true);
@@ -429,7 +429,7 @@ public partial class AudioWindow
         if(view=="scenes"){await ShowScenesAsync(token);if(generation!=navigationGeneration)return;await sceneView.SelectResourceAsync(identity,token);return;}
         if(view=="shader"){await InspectShaderResourceAsync(identity,token);if(generation!=navigationGeneration)return;await shaderView.SelectResourceAsync(identity,token);return;}
         if(view=="strings"){await ShowStringsAsync(token);if(generation!=navigationGeneration)return;await stringsView.SelectRecordAsync(identity,token);return;}
-        ShowBrowse("audio");StatusText.Text="Finding saved item…";
+        ShowBrowse("audio", queryOnEntry: false);StatusText.Text="Finding saved item…";
         var row=await current.PrepareSelectedMediaAsync(identity,token);
         if(generation!=navigationGeneration||!ReferenceEquals(current,session))return;
         filterTimer.Stop();queryCancellation?.Cancel();++queryGeneration;
@@ -455,7 +455,7 @@ public partial class AudioWindow
         var values=filter.Values;
         if(values.GetValueOrDefault("category","Any")!="Any")await current.PrepareCategoryChoicesAsync(token);
         if(generation!=navigationGeneration||!ReferenceEquals(current,session))return;
-        UpdateFilterChoices(current);ShowBrowse("audio");
+        UpdateFilterChoices(current);ShowBrowse("audio", queryOnEntry: false);
         foreach(var pair in new[]{("category",CategoryBox),("language",LanguageBox),("codec",CodecBox),("channels",ChannelsBox)})
             if(!pair.Item2.Items.Cast<object>().Any(item=>item.ToString()==values.GetValueOrDefault(pair.Item1,"Any")))throw new InvalidOperationException($"The saved {pair.Item1} is unavailable.");
         var sort=Enum.TryParse<AssetSort>(values.GetValueOrDefault("sort","Name"),out var parsed)?parsed:throw new InvalidOperationException("The saved sort is unavailable.");

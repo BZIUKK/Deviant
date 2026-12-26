@@ -169,7 +169,8 @@
                 <StackPanel>
                     <GroupBox Header="Browse" Padding="8" Margin="0,0,0,8">
                         <StackPanel>
-                            <TextBox x:Name="SearchBox" ToolTip="Search names and aliases" TextChanged="FilterChanged" />
+                            <TextBlock Text="Search clips and events" Margin="0,0,0,2"/>
+                            <TextBox x:Name="SearchBox" ToolTip="Search clip names, event names and aliases" TextChanged="FilterChanged" />
                             <TextBlock Text="Type" Margin="0,8,0,2"/><ComboBox x:Name="CategoryBox" SelectionChanged="FilterChanged" DropDownOpened="CategoryBox_DropDownOpened" AutomationProperties.Name="Audio type" />
                             <TextBlock Text="Bank" Margin="0,8,0,2"/><ComboBox x:Name="BankBox" SelectionChanged="FilterChanged"><ComboBox.ItemTemplate><DataTemplate><TextBlock Text="{Binding Label}" /></DataTemplate></ComboBox.ItemTemplate></ComboBox>
                             <TextBlock Text="Language" Margin="0,8,0,2"/><ComboBox x:Name="LanguageBox" SelectionChanged="FilterChanged" />
@@ -200,14 +201,47 @@
             <Grid Grid.Column="2" Margin="8,0">
                 <Grid.RowDefinitions><RowDefinition Height="*"/><RowDefinition Height="Auto"/></Grid.RowDefinitions>
                 <ListView x:Name="MediaList" SelectionMode="Extended" SelectionChanged="MediaList_SelectionChanged">
+                    <!-- These rows always have a GridView. Avoid building a second, hidden
+                         content presenter for the full clip and its source evidence. -->
+                    <ListView.ItemContainerStyle>
+                        <Style TargetType="ListViewItem" BasedOn="{StaticResource {x:Type ListViewItem}}">
+                            <Setter Property="Template">
+                                <Setter.Value>
+                                    <ControlTemplate TargetType="ListViewItem">
+                                        <Border x:Name="Row" Background="{TemplateBinding Background}"
+                                                BorderBrush="{DynamicResource GridLineBrush}" BorderThickness="0,0,0,1">
+                                            <GridViewRowPresenter Content="{TemplateBinding Content}"
+                                                Columns="{TemplateBinding GridView.ColumnCollection}" VerticalAlignment="Center"/>
+                                        </Border>
+                                        <ControlTemplate.Triggers>
+                                            <Trigger Property="IsMouseOver" Value="True">
+                                                <Setter TargetName="Row" Property="Background" Value="{DynamicResource ControlHoverBackground}"/>
+                                            </Trigger>
+                                            <Trigger Property="IsSelected" Value="True">
+                                                <Setter TargetName="Row" Property="Background" Value="{DynamicResource SelectionBackground}"/>
+                                                <Setter Property="Foreground" Value="{DynamicResource SelectionForeground}"/>
+                                            </Trigger>
+                                            <Trigger Property="IsKeyboardFocusWithin" Value="True">
+                                                <Setter TargetName="Row" Property="BorderBrush" Value="{DynamicResource FocusBorder}"/>
+                                            </Trigger>
+                                            <Trigger Property="IsEnabled" Value="False">
+                                                <Setter Property="Foreground" Value="{DynamicResource ControlDisabledForeground}"/>
+                                            </Trigger>
+                                        </ControlTemplate.Triggers>
+                                    </ControlTemplate>
+                                </Setter.Value>
+                            </Setter>
+                        </Style>
+                    </ListView.ItemContainerStyle>
                     <ListView.View>
                         <GridView>
                             <GridViewColumn Header="Name" Width="300"><GridViewColumn.CellTemplate><DataTemplate><TextBlock Text="{Binding Label}" ToolTip="{Binding Label}" TextTrimming="CharacterEllipsis"/></DataTemplate></GridViewColumn.CellTemplate></GridViewColumn>
-                            <GridViewColumn Header="Bank" Width="180"><GridViewColumn.CellTemplate><DataTemplate><TextBlock Text="{Binding Bank}" ToolTip="{Binding Bank}" TextTrimming="CharacterEllipsis"/></DataTemplate></GridViewColumn.CellTemplate></GridViewColumn>
-                            <GridViewColumn Header="Language" DisplayMemberBinding="{Binding Media.Language}" Width="100"/>
-                            <GridViewColumn Header="Codec" DisplayMemberBinding="{Binding Media.Codec, Converter={StaticResource AudioMetadataText}}" Width="110"/>
-                            <GridViewColumn Header="Duration" DisplayMemberBinding="{Binding Media.DurationText}" Width="80"/>
-                            <GridViewColumn Header="Ch" DisplayMemberBinding="{Binding Media.Channels, Converter={StaticResource AudioMetadataText}}" Width="48"/>
+                            <GridViewColumn Header="Type" DisplayMemberBinding="{Binding Category, Converter={StaticResource AudioMetadataText}}" Width="80"/>
+                            <GridViewColumn Header="Bank" Width="160"><GridViewColumn.CellTemplate><DataTemplate><TextBlock Text="{Binding Bank}" ToolTip="{Binding Bank}" TextTrimming="CharacterEllipsis"/></DataTemplate></GridViewColumn.CellTemplate></GridViewColumn>
+                            <GridViewColumn Header="Language" DisplayMemberBinding="{Binding Descriptor.Language}" Width="90"/>
+                            <GridViewColumn Header="Codec" DisplayMemberBinding="{Binding Descriptor.Codec, Converter={StaticResource AudioMetadataText}}" Width="110"/>
+                            <GridViewColumn Header="Duration" DisplayMemberBinding="{Binding DurationText}" Width="80"/>
+                            <GridViewColumn Header="Ch" DisplayMemberBinding="{Binding Descriptor.Channels, Converter={StaticResource AudioMetadataText}}" Width="48"/>
 
                         </GridView>
                     </ListView.View>
@@ -248,6 +282,23 @@
                             <Button x:Name="ExportBankButton" Content="Export original bank" Click="ExportBank_Click" />
                             <Button x:Name="ExportPartialButton" Content="Export original fragment" Click="ExportPartial_Click" />
                             <Expander Header="Advanced" Margin="0,10,0,0"><TextBlock x:Name="AdvancedDetails" FontFamily="Consolas" FontSize="11" TextWrapping="Wrap" /></Expander>
+                        </StackPanel>
+                    </GroupBox>
+                    <GroupBox Header="Events" Padding="8" Margin="0,8,0,0">
+                        <StackPanel>
+                            <TextBlock x:Name="ClipEventStatus" Text="Select a clip" TextWrapping="Wrap" />
+                            <ListBox x:Name="ClipEvents" MaxHeight="145" Margin="0,5,0,0" Visibility="Collapsed"
+                                     ScrollViewer.HorizontalScrollBarVisibility="Disabled" AutomationProperties.Name="Clip events"
+                                     SelectionChanged="ClipEvents_SelectionChanged">
+                                <ListBox.ItemTemplate>
+                                    <DataTemplate>
+                                        <TextBlock Text="{Binding Label}" TextWrapping="Wrap" ToolTip="{Binding Label}" Margin="0,2"/>
+                                    </DataTemplate>
+                                </ListBox.ItemTemplate>
+                            </ListBox>
+                            <Button x:Name="EventSearchButton" Content="Search all clips by name" Click="EventSearch_Click"
+                                    Visibility="Collapsed" HorizontalAlignment="Left" Margin="0,4,0,0"
+                                    ToolTip="Clear the audio filters and search for this event name"/>
                         </StackPanel>
                     </GroupBox>
                     <GroupBox Header="Dialogue" Padding="8" Margin="0,8,0,0">

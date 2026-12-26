@@ -1,3 +1,4 @@
+using System.Collections.ObjectModel;
 using Deviant.Assets;
 using Deviant.Browser;
 
@@ -62,7 +63,7 @@ public partial class AudioWindow
 
     private void RefreshSavedAudioFilters(AudioExplorerSession owner)
     {
-        if (owner.IsCatalogLoaded || currentView != "audio" ||
+        if (owner.IsCatalogLoaded || (owner.IsEnrichmentComplete && owner.Categories.Count > 0) || currentView != "audio" ||
             ReferenceEquals(recoveryFilterOwner, owner) && recoveryFilterTask is { IsCompleted: false }) return;
         recoveryFilterCancellation?.Cancel();
         var cancellation = CancellationTokenSource.CreateLinkedTokenSource(navigationCancellation.Token);
@@ -119,20 +120,19 @@ public partial class AudioWindow
             if (cancellation.IsCancellationRequested || generation != selectedAudioDetailsGeneration ||
                 !ReferenceEquals(owner, session) || CurrentRow?.Identity != identity) return;
             selectedAudioRows[identity.Key] = row;
-            var visible = CurrentRows;
-            if (visible.Any(item => item.Identity == identity))
+            if (MediaList.ItemsSource is ObservableCollection<AudioExplorerRow> visible &&
+                visible.FirstOrDefault(item => item.Identity == identity) is { } previous)
             {
-                var focused = (MediaList.SelectedItem as AudioExplorerRow)?.Identity;
-                var rows = visible.Select(item => item.Identity == identity ? row : item).ToArray();
+                var selected = MediaList.SelectedItems.Cast<AudioExplorerRow>()
+                    .Select(item => item.Identity == identity ? row : item).ToArray();
                 suppressSelectionTracking = true;
                 try
                 {
-                    MediaList.ItemsSource = rows;
+                    visible[visible.IndexOf(previous)] = row;
+                    // A replacement removes the selected item in WPF. Keep the
+                    // primary selection first, including in extended selections.
                     MediaList.SelectedItems.Clear();
-                    foreach (var item in rows.Where(item => selectedIdentities.Contains(item.Identity.Key)))
-                        MediaList.SelectedItems.Add(item);
-                    if (focused is not null && rows.FirstOrDefault(item => item.Identity == focused) is { } focus)
-                        MediaList.SelectedItem = focus;
+                    foreach (var item in selected) MediaList.SelectedItems.Add(item);
                 }
                 finally { suppressSelectionTracking = false; }
             }

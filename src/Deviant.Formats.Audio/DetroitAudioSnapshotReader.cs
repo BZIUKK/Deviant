@@ -456,6 +456,7 @@ public sealed partial class DetroitAudioSnapshotReader(ISourceRevisionProvider? 
         var catalog = CreateSnapshot(cached, copyMediaMetadata: false);
         if (cached.EventMediaVersion >= 1)
         {
+            CatalogRelationships.RestoreDialogueLinks(catalog, cancellationToken);
             AudioEventNameRecovery.Apply(catalog, cancellationToken);
             AudioMediaNaming.Apply(catalog, cancellationToken);
             MarkNameCollisions(catalog);
@@ -1399,16 +1400,13 @@ public sealed partial class DetroitAudioSnapshotReader(ISourceRevisionProvider? 
         foreach (var item in candidates)
         {
             var evidence = new NameEvidence(item.Text, item.Namespace, item.Id, NameKind.Candidate,
-                "Executable data", item.Offset, "Medium", "FNV-1 lowercase UTF-8", InputSha256: item.Sha256);
+                AudioEventNameRecovery.ExecutableSource, item.Offset, "Medium", "FNV-1 lowercase UTF-8", InputSha256: item.Sha256);
             if (!catalog.Names.Contains(evidence)) catalog.Names.Add(evidence);
             if (item.Namespace == "WwiseEvent")
             {
                 foreach (var entry in catalog.Events.Where(entry => !entry.IsDialogue && entry.Id == item.Id))
                 {
                     if (!entry.Names.Contains(evidence)) entry.Names.Add(evidence);
-                    var names = entry.Names.Select(name => name.Text).Where(name => !IsNumericId(name, entry.Id))
-                        .Distinct(StringComparer.OrdinalIgnoreCase).ToArray();
-                    if (IsNumericId(entry.Name, entry.Id) && names.Length == 1) entry.Name = names[0];
                 }
             }
             else if (item.Namespace == "WwiseBank")

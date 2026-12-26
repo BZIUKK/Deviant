@@ -3,6 +3,18 @@ namespace Deviant.Formats.Audio.Model;
 /// <summary>Projects resolved event names onto linked media rows for browser display.</summary>
 public static class AudioMediaNaming
 {
+    public static bool IsEventLabel(NameEvidence item) => item.Namespace == "MediaLabel" &&
+        item.Kind == NameKind.Description && item.Source != AudioEventNameRecovery.ExecutableSource &&
+        !string.IsNullOrWhiteSpace(item.Text);
+
+    public static string? PreferredCachedEventLabel(MediaEntry media)
+    {
+        if (media.NameKind != NameKind.Description || !media.Names.Any(item =>
+            item.Namespace == "MediaLabel" && item.Source == AudioEventNameRecovery.ExecutableSource &&
+            item.Text == media.DisplayLabel)) return null;
+        return media.Names.FirstOrDefault(IsEventLabel)?.Text;
+    }
+
     public static void Apply(AudioCatalog catalog, CancellationToken token = default)
     {
         ArgumentNullException.ThrowIfNull(catalog);
@@ -17,7 +29,8 @@ public static class AudioMediaNaming
                 .Where(entry => entry.Behavior is EventBehavior.StateChange or EventBehavior.Playback or EventBehavior.Mixed)
                 .Where(entry => IsMeaningful(entry.Name))
                 .Select(entry => (Label: entry.Name.Trim(), Event: entry,
-                    Evidence: entry.Names.FirstOrDefault(name => string.Equals(name.Text, entry.Name, StringComparison.OrdinalIgnoreCase))))
+                    Evidence: entry.Names.Where(name => string.Equals(name.Text, entry.Name, StringComparison.OrdinalIgnoreCase))
+                        .OrderBy(name => name.Source == AudioEventNameRecovery.ExecutableSource).FirstOrDefault()))
                 .GroupBy(link => link.Label, StringComparer.OrdinalIgnoreCase)
                 .Select(group => group.OrderBy(link => EventRank(link.Event))
                     .ThenBy(link => link.Event.Name, StringComparer.OrdinalIgnoreCase)

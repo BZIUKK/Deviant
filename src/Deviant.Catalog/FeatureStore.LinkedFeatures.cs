@@ -52,7 +52,8 @@ public sealed partial class FeatureStore
         var columns = new HashSet<string>(StringComparer.Ordinal);
         schema.CommandText = "PRAGMA table_info(linked_feature_heads)";
         using (var rows = schema.ExecuteReader()) while (rows.Read()) columns.Add(rows.GetString(1));
-        foreach (var column in new[] { (Name: "additional_features", Type: "TEXT NOT NULL DEFAULT '[]'"), (Name: "additional_epoch", Type: "INTEGER NOT NULL DEFAULT 0") })
+        foreach (var column in new[] { (Name: "additional_features", Type: "TEXT NOT NULL DEFAULT '[]'"),
+            (Name: "additional_epoch", Type: "INTEGER NOT NULL DEFAULT 0"), (Name: "publication_delta", Type: "INTEGER NOT NULL DEFAULT 0") })
             if (!columns.Contains(column.Name))
             { schema.CommandText = "ALTER TABLE linked_feature_heads ADD COLUMN " + column.Name + " " + column.Type; schema.ExecuteNonQuery(); }
         schema.CommandText = "SELECT 1 FROM linked_feature_schema WHERE version=2";
@@ -209,12 +210,12 @@ public sealed partial class FeatureStore
         if (expected.Revision != revision) throw new InvalidDataException("LinkedFeatureDependenciesInvalid");
         var scope = expected.Scope;
         string payload = BoundedFeatureWrite.Create(scope.Key, scope.Version, head, MaximumLinkedFeatureHeadBytes).Payload;
-        var identities = new HashSet<string>(StringComparer.Ordinal); var keys = new HashSet<string>(StringComparer.Ordinal);
+        var identities = new Dictionary<string, string>(StringComparer.Ordinal); var keys = new HashSet<string>(StringComparer.Ordinal);
         foreach (var item in references)
         {
             token.ThrowIfCancellationRequested();
             if (item?.Identity is null || item.FeatureKey is null || !item.FeatureKey.StartsWith(scope.Collection + "/item/", StringComparison.Ordinal) ||
-                !identities.Add(item.Identity.Key) || !keys.Add(item.FeatureKey)) throw new InvalidDataException("LinkedFeatureMappingInvalid");
+                !identities.TryAdd(item.Identity.Key, item.FeatureKey) || !keys.Add(item.FeatureKey)) throw new InvalidDataException("LinkedFeatureMappingInvalid");
         }
         lock (gate) return CatalogService.ExecuteInterruptible<long?>(connection, token, () =>
         {
@@ -222,12 +223,17 @@ public sealed partial class FeatureStore
             using var transaction = connection.BeginTransaction();
             if (LinkedDependencies(scope, transaction) != expected) return null;
             using var previous = LinkedCommand(connection, transaction, scope,
-                "SELECT generation FROM linked_feature_heads WHERE revision=$revision AND projection_key=$key AND projection_version=$version");
+                "SELECT generation+publication_delta FROM linked_feature_heads WHERE revision=$revision AND projection_key=$key AND projection_version=$version");
             long generation = checked(Convert.ToInt64(previous.ExecuteScalar() ?? 0L) + 1);
-            using (var clear = LinkedCommand(connection, transaction, scope,
-                "DELETE FROM linked_feature_links WHERE revision=$revision AND projection_key=$key AND projection_version=$version")) clear.ExecuteNonQuery();
-            using (var write = LinkedCommand(connection, transaction, scope, "INSERT INTO linked_feature_links VALUES($revision,$key,$version,$generation,$identity,$feature)"))
+            // Labels can change while the identity-to-evidence mapping is unchanged.
+            // Compare every pair before reusing it. Readers still see a new generation.
+            long? mapping = generation > 1 ? MatchingMapping(scope, identities, transaction, token) : null;
+            if (mapping is null)
             {
+                using var clear = LinkedCommand(connection, transaction, scope,
+                    "DELETE FROM linked_feature_links WHERE revision=$revision AND projection_key=$key AND projection_version=$version");
+                clear.ExecuteNonQuery();
+                using var write = LinkedCommand(connection, transaction, scope, "INSERT INTO linked_feature_links VALUES($revision,$key,$version,$generation,$identity,$feature)");
                 write.Parameters.AddWithValue("$generation", generation);
                 var identity = write.Parameters.Add("$identity", SqliteType.Text); var feature = write.Parameters.Add("$feature", SqliteType.Text);
                 foreach (var item in references)
@@ -244,18 +250,49 @@ public sealed partial class FeatureStore
                 if (!rows.Read() || rows.GetInt64(0) != references.Count || rows.GetInt64(1) != references.Count)
                     throw new InvalidDataException("LinkedFeatureMappingIncomplete");
             using var publish = LinkedCommand(connection, transaction, scope, """
-                INSERT INTO linked_feature_heads(revision,projection_key,projection_version,collection,collection_version,family,generation,collection_epoch,family_epoch,row_count,payload,additional_features,additional_epoch)
-                VALUES($revision,$key,$version,$collection,$collectionVersion,$family,$generation,$collectionEpoch,$familyEpoch,$count,$payload,$additionalFeatures,$additionalEpoch)
+                INSERT INTO linked_feature_heads(revision,projection_key,projection_version,collection,collection_version,family,generation,collection_epoch,family_epoch,row_count,payload,additional_features,additional_epoch,publication_delta)
+                VALUES($revision,$key,$version,$collection,$collectionVersion,$family,$generation,$collectionEpoch,$familyEpoch,$count,$payload,$additionalFeatures,$additionalEpoch,$delta)
                 ON CONFLICT(revision,projection_key,projection_version) DO UPDATE SET collection=excluded.collection,collection_version=excluded.collection_version,
                     family=excluded.family,generation=excluded.generation,collection_epoch=excluded.collection_epoch,family_epoch=excluded.family_epoch,
-                    row_count=excluded.row_count,payload=excluded.payload,additional_features=excluded.additional_features,additional_epoch=excluded.additional_epoch
+                    row_count=excluded.row_count,payload=excluded.payload,additional_features=excluded.additional_features,additional_epoch=excluded.additional_epoch,
+                    publication_delta=excluded.publication_delta
                 """);
-            publish.Parameters.AddWithValue("$generation", generation); publish.Parameters.AddWithValue("$collectionEpoch", expected.CollectionEpoch);
+            // Keep the stored generation equal to every link for older readers.
+            // A legacy rewrite increments it in place and preserves this delta.
+            publish.Parameters.AddWithValue("$delta", generation - (mapping ?? generation));
+            publish.Parameters.AddWithValue("$generation", mapping ?? generation); publish.Parameters.AddWithValue("$collectionEpoch", expected.CollectionEpoch);
             publish.Parameters.AddWithValue("$familyEpoch", expected.FamilyEpoch); publish.Parameters.AddWithValue("$count", references.Count);
             publish.Parameters.AddWithValue("$payload", payload); publish.Parameters.AddWithValue("$additionalEpoch", expected.AdditionalEpoch); publish.ExecuteNonQuery();
             AssetLoadDiagnostics.Counters("LinkedFeatures.PublishPrepared", scope.Key, new Dictionary<string, long> { ["Generation"] = generation, ["Rows"] = references.Count });
             token.ThrowIfCancellationRequested(); transaction.Commit(); return generation;
         });
+    }
+
+    private long? MatchingMapping(LinkedFeatureScope scope, Dictionary<string, string> expected,
+        SqliteTransaction transaction, CancellationToken token)
+    {
+        using var header = LinkedCommand(connection, transaction, scope, """
+            SELECT generation FROM linked_feature_heads
+            WHERE revision=$revision AND projection_key=$key AND projection_version=$version
+              AND collection=$collection AND collection_version=$collectionVersion AND family=$family
+              AND row_count=$count
+            """);
+        header.Parameters.AddWithValue("$count", expected.Count);
+        if (header.ExecuteScalar() is not long mapping || mapping < 1) return null;
+        using var command = LinkedCommand(connection, transaction, scope, """
+            SELECT generation,identity,feature_key FROM linked_feature_links
+            WHERE revision=$revision AND projection_key=$key AND projection_version=$version
+            """);
+        using var rows = command.ExecuteReader();
+        int count = 0;
+        while (rows.Read())
+        {
+            token.ThrowIfCancellationRequested();
+            if (rows.GetInt64(0) != mapping || !expected.TryGetValue(rows.GetString(1), out var key) ||
+                key != rows.GetString(2)) return null;
+            count++;
+        }
+        return count == expected.Count ? mapping : null;
     }
 
     public LinkedFeatureHead<THead>? ReadLinkedFeatureHead<THead>(LinkedFeatureScope scope, CancellationToken token = default)
@@ -284,8 +321,15 @@ public sealed partial class FeatureStore
             if (head is null) return null;
             AssetLoadDiagnostics.Counters("LinkedFeatures.ReadSnapshot", scope.Key, new Dictionary<string, long> { ["Generation"] = head.Generation });
             cancellation.ThrowIfCancellationRequested();
-            long total;
-            using (var count = AssetCommand(query, "COUNT(*)", read, transaction, allowNameIndex: false)) total = Convert.ToInt64(count.ExecuteScalar());
+            // Publication verifies the family count, and ReadLinkedHead checks all dependency
+            // epochs in this read transaction. Only filters change that count.
+            long total = head.RowCount;
+            if (query != new AssetQuery(Family: scope.Family, Offset: query.Offset, Limit: query.Limit,
+                    Sort: query.Sort, Descending: query.Descending))
+            {
+                using var count = AssetCommand(query, "COUNT(*)", read, transaction, allowNameIndex: false);
+                total = Convert.ToInt64(count.ExecuteScalar());
+            }
             var identities = new List<string>();
             using (var page = AssetPageCommand(query, "identity", read, transaction, prepareIndexes: false))
             using (var rows = page.ExecuteReader()) while (rows.Read()) { cancellation.ThrowIfCancellationRequested(); identities.Add(rows.GetString(0)); }
@@ -305,7 +349,7 @@ public sealed partial class FeatureStore
                     cancellation.ThrowIfCancellationRequested(); identity.Value = key;
                     using var rows = sizes.ExecuteReader();
                     if (!rows.Read() || rows.IsDBNull(0) || rows.IsDBNull(1) || rows.IsDBNull(2) || rows.IsDBNull(3) ||
-                        rows.GetString(2) != scope.CollectionVersion || rows.GetInt64(3) != head.Generation)
+                        rows.GetString(2) != scope.CollectionVersion || rows.GetInt64(3) != head.MappingGeneration)
                         throw new InvalidDataException("LinkedFeatureMappingInvalid");
                     long serializedBytes = checked(rows.GetInt64(0) + rows.GetInt64(1));
                     rowBytes.Add(key, serializedBytes); bytes = checked(bytes + serializedBytes);
@@ -341,11 +385,12 @@ public sealed partial class FeatureStore
         });
     }
 
-    private sealed record LinkedHeadRow(long Generation, string Payload, long Bytes);
+    private sealed record LinkedHeadRow(long Generation, string Payload, long Bytes, long RowCount, long MappingGeneration);
     private LinkedHeadRow? ReadLinkedHead(LinkedFeatureScope scope, SqliteConnection read, SqliteTransaction transaction, CancellationToken token)
     {
         using var command = LinkedCommand(read, transaction, scope, """
-            SELECT h.generation,length(CAST(h.payload AS BLOB)),CASE WHEN length(CAST(h.payload AS BLOB))<=$maximum THEN h.payload ELSE NULL END
+            SELECT h.generation+h.publication_delta,length(CAST(h.payload AS BLOB)),CASE WHEN length(CAST(h.payload AS BLOB))<=$maximum THEN h.payload ELSE NULL END,
+                h.row_count,h.generation
             FROM linked_feature_heads h JOIN linked_feature_dependencies c ON c.revision=h.revision AND c.kind=0 AND c.dependency_key=h.collection AND c.epoch=h.collection_epoch
                 JOIN linked_feature_dependencies a ON a.revision=h.revision AND a.kind=1 AND a.dependency_key=h.family AND a.epoch=h.family_epoch
             WHERE h.revision=$revision AND h.projection_key=$key AND h.projection_version=$version
@@ -360,7 +405,8 @@ public sealed partial class FeatureStore
         if (!rows.Read()) return null;
         if (rows.GetInt64(1) < 1 || rows.GetInt64(1) > MaximumLinkedFeatureHeadBytes || rows.IsDBNull(2))
             throw new InvalidDataException("LinkedFeatureHeadLimit");
-        return new(rows.GetInt64(0), rows.GetString(2), rows.GetInt64(1));
+        if (rows.GetInt64(3) < 0) throw new InvalidDataException("LinkedFeatureMappingInvalid");
+        return new(rows.GetInt64(0), rows.GetString(2), rows.GetInt64(1), rows.GetInt64(3), rows.GetInt64(4));
     }
 
     private T WithLinkedRead<T>(CancellationToken token, Func<SqliteConnection, SqliteTransaction, CancellationToken, T> action)

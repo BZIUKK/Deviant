@@ -160,7 +160,9 @@ public sealed partial class AudioExplorerSession
         var checkpoint=new AudioRecoveryCheckpoint(new(Snapshot.IndexContentId,Snapshot.PhysicalSourceStamp),media,label)
             { SelectedScope=scope };
         var serialized=BoundedFeatureWrite.Create(RecoveryFeaturePrefix+key,RecoveryVersion,checkpoint,MaximumRecoveryPayloadBytes).Utf8ByteCount;
-        if(persist)
+        // A verified row in the published catalog already has durable evidence.
+        // Rewriting its descriptor as a recovery row invalidates every cached page.
+        if(persist && !(IsEnrichmentComplete && browseSummary is not null))
         {
             operation?.Progress("Checking optional checkpoint writer");
             var writerAvailable=await featureGate.WaitAsync(0,token).ConfigureAwait(false);

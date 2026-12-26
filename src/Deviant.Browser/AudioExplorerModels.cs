@@ -52,6 +52,8 @@ public sealed record AudioExplorerRow
     public string PlayableLabel => Label;
     public string NaturalSortKey => Descriptor.SortKey ?? NaturalOrder.Key(PlayableLabel);
     public string IdText => SourceMedia?.IdText ?? "";
+    public string Category => Descriptor.Metadata.GetValueOrDefault("audio.category") ?? SourceMedia?.Category ?? "";
+    public string DurationText => SourceMedia?.DurationText ?? "";
     public string Bank => BankLabel ?? (SourceMedia is { } media && !string.IsNullOrWhiteSpace(media.BankName) ? media.BankName : "Standalone");
     public string CompletenessBadge => SourceMedia?.Completeness switch
     {
