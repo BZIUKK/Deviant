@@ -31,7 +31,7 @@ public partial class AssetViewport : UserControl, IAsyncDisposable
     private readonly HashSet<Key> flyKeys = [];
     private readonly List<RenderIssue> rendererIssues = [];
     private readonly Stopwatch flyClock = Stopwatch.StartNew();
-    private readonly DispatcherTimer flyTimer;
+    private bool flyRendering;
     private readonly DispatcherTimer hiddenTimer;
     private AssetViewportService? service;
     private RenderAssetSnapshot? snapshot;
@@ -43,6 +43,8 @@ public partial class AssetViewport : UserControl, IAsyncDisposable
     private WpfPoint pointerStart;
     private WpfPoint flyPointer;
     private bool flyDragging;
+    private int manuallyHiddenCount;
+    private HashSet<string>? isolatedObjects;
     private double lastFlyTime;
     private string? selection;
     private readonly HashSet<RenderMeshSelection> meshSelections = [];
@@ -60,8 +62,6 @@ public partial class AssetViewport : UserControl, IAsyncDisposable
             binding.Key == Key.D && binding.Modifiers == ModifierKeys.None &&
             binding.Command == ViewportCommands.BottomView).ToArray())
             RenderView.InputBindings.Remove(binding);
-        flyTimer = new DispatcherTimer(TimeSpan.FromMilliseconds(16), DispatcherPriority.Input, FlyTick, Dispatcher);
-        flyTimer.Stop();
         hiddenTimer = new DispatcherTimer(TimeSpan.FromMilliseconds(33), DispatcherPriority.Render, HiddenTick, Dispatcher);
         hiddenTimer.Stop();
         InitializeMaterialResidency();
@@ -88,6 +88,7 @@ public partial class AssetViewport : UserControl, IAsyncDisposable
 
     public event EventHandler<string?>? SelectionChanged;
     public event EventHandler<IReadOnlyList<RenderMeshSelection>>? MeshSelectionChanged;
+    public event EventHandler? VisibilityChangedByUser;
     public IReadOnlyList<RenderMeshSelection> SelectedMeshes => meshSelections.ToArray();
     internal bool UseSelectionTint { get; set; } = true;
     public event EventHandler<RenderLoadProgress>? LoadProgressChanged;
@@ -98,6 +99,7 @@ public partial class AssetViewport : UserControl, IAsyncDisposable
     public int RenderedPartCount => parts.Sum(x => x.Occurrences.Count);
     public int VisibleOccurrenceCount => occurrences.Keys.Count(visibility.IsVisible);
     public int VisiblePartCount => parts.Sum(part => part.Occurrences.Count(row => visibility.IsVisible(row.Key)));
+    public bool HasVisibleGeometry => parts.Any(part => part.Model.Visibility == Visibility.Visible);
     public int VisibleMeshCount => parts.Where(part => part.Occurrences.Any(row => visibility.IsVisible(row.Key)))
         .Select(part => part.GeometryKey ?? part.PrimitiveKey).Distinct(StringComparer.Ordinal).Count();
     public bool IsHiddenAnimationRunning => hiddenTimer.IsEnabled;
@@ -162,6 +164,11 @@ public partial class AssetViewport : UserControl, IAsyncDisposable
             }
             else leases.Add(source.AcquireLease());
             snapshot = source;
+            if (append && firstBatch && source.Materials.Count != 0)
+            {
+                FrameRegion();
+                FrameSceneContent(source);
+            }
             if (!append) await service.RestoreShaderBundleAsync(source, cancellation.Token);
             if (source.Occurrences.Select(x => x.Key).Distinct().Count() != source.Occurrences.Count)
                 throw new InvalidDataException("Duplicate occurrence keys.");
@@ -174,6 +181,12 @@ public partial class AssetViewport : UserControl, IAsyncDisposable
                 if (occurrences.TryAdd(occurrence.Key, occurrence))
                 {
                     visibility.Add(occurrence.Key, occurrence.SourceVisible);
+                    if (isolatedObjects is not null && !isolatedObjects.Contains(occurrence.Key) &&
+                        visibility.SetManualVisibility(occurrence.Key, false))
+                    {
+                        manuallyHiddenCount++;
+                        UpdateInteractionButtons();
+                    }
                     changedInstances.Add(occurrence.GeometryKey);
                 }
                 else
@@ -212,9 +225,7 @@ public partial class AssetViewport : UserControl, IAsyncDisposable
                         InstancingMeshGeometryModel3D model = new SurfaceInstancingModel(job.Material.TechniqueName);
                         model.Geometry = geometry.Geometry; model.Material = job.Material.Material;
                         model.IsTransparent = job.Material.IsTransparent;
-                        model.Instances = job.Rows.Select(x => ViewportGeometry.NativeMatrix(x.World)).ToArray();
-                        model.InstanceParamArray = job.Rows.Select(x => InstanceAppearance(x.Key)).ToArray();
-                        model.InstanceIdentifiers = keys; model.OctreeManager = new InstancingModel3DOctreeManager();
+                        model.OctreeManager = new InstancingModel3DOctreeManager();
                         model.CullMode = SharpDX.Direct3D11.CullMode.None; model.IsHitTestVisible = true;
                         var partMaterial = job.Material.Retain(); leases.Add(partMaterial);
                         var part = new Part(model, job.Rows, keys, job.Primitive.Key, job.Mesh.Key, job.Submesh, geometry, partMaterial);
@@ -223,8 +234,9 @@ public partial class AssetViewport : UserControl, IAsyncDisposable
                         RenderView.Items.Add(model);
                         if (--pendingMaterialUses[job.Material] == 0)
                         { pendingMaterialUses.Remove(job.Material); leases.Remove(job.Material); job.Material.Dispose(); }
-                        Progress("Loading", ++completed, total);
+                        completed++;
                 }
+                Progress("Loading", completed, total);
                 pendingGeometry.Clear();
                 uploadsSinceFrame += queuedUploads;
                 bytesSinceFrame += queuedUploadBytes;
@@ -258,14 +270,15 @@ public partial class AssetViewport : UserControl, IAsyncDisposable
                     RenderMaterial? materialSource = null;
                     if (mesh.MaterialsByPrimitive?.TryGetValue(primitive.Key, out var identity) == true)
                         source.Materials.TryGetValue(identity, out materialSource);
-                    var material = await service.AcquireMaterialAsync(source, materialSource, primitive, cancellation.Token);
+                    var material = await service.AcquireMaterialAsync(source, materialSource, primitive, cancellation.Token,
+                        deferred: append && materialSource is not null);
                     leases.Add(material);
                     if (material.RequiresSceneDepth)
                     {
                         previousDepthMsaa ??= RenderView.MSAA;
                         if (RenderView.MSAA == MSAALevel.Disable) RenderView.MSAA = MSAALevel.Two;
                     }
-                    if (materialSource is not null)
+                    if (!append && materialSource is not null)
                         foreach (string diagnostic in material.Diagnostics)
                             rendererIssues.Add(new(materialSource.Asset.Identity,
                                 material.IsUnavailable ? AssetViewportService.UnsupportedMaterialPassIssueCode : "MaterialRenderer", diagnostic));
@@ -298,7 +311,7 @@ public partial class AssetViewport : UserControl, IAsyncDisposable
             await FlushUploadsAsync();
             await instanceBatch.FlushAsync(cancellation.Token);
             CheckCurrent();
-            if (!append || firstBatch || !cameraEdited)
+            if (!append || !cameraEdited && source.Materials.Count == 0)
             {
                 FrameRegion();
                 if (!append || firstBatch)
@@ -403,8 +416,8 @@ public partial class AssetViewport : UserControl, IAsyncDisposable
                 snapshot!.Meshes[occurrence.GeometryKey].Geometry.Primitives.Any(p => p.Key == item.PrimitiveKey)))
                 meshSelections.Add(item);
         selection = meshSelections.LastOrDefault()?.OccurrenceKey;
-        foreach (var part in parts)
-            part.Model.InstanceParamArray = part.Model.InstanceIdentifiers!.Select(id => InstanceAppearance(instanceKeys[id], part.PrimitiveKey)).ToArray();
+        UpdateInteractionButtons();
+        foreach (var part in parts) UpdateAppearance(part);
         RenderView.InvalidateRender();
         MarkMaterialResidencyDirty();
     }
@@ -415,26 +428,63 @@ public partial class AssetViewport : UserControl, IAsyncDisposable
         if (!occurrences.ContainsKey(occurrenceKey)) return;
         bool changed = visibility.SetManualVisibility(occurrenceKey, visible);
         if (!changed) return;
+        if (isolatedObjects is not null)
+        {
+            if (visible) isolatedObjects.Add(occurrenceKey);
+            else isolatedObjects.Remove(occurrenceKey);
+        }
+        manuallyHiddenCount += visible ? -1 : 1;
         foreach (var part in parts.Where(p => p.Occurrences.Any(x => x.Key == occurrenceKey)))
             ApplyInstances(part);
         UpdateVisibleStatus(); RefreshHiddenAnimation(); RenderView.InvalidateRender();
         MarkMaterialResidencyDirty();
+        UpdateInteractionButtons();
     }
 
     public bool IsOccurrenceVisible(string key) => visibility.IsVisible(key);
     public bool IsOccurrenceManuallyVisible(string key) => visibility.IsManuallyVisible(key);
+
+    internal void RestoreObjectVisibility(IReadOnlySet<string> hidden)
+    {
+        isolatedObjects = null;
+        SetObjectVisibility(key => !hidden.Contains(key));
+    }
 
     private void UpdateVisibleStatus()
     { if (snapshot is not null) StatusText.Text = $"{VisibleOccurrenceCount:N0} objects"; }
 
     private bool IsSelected(string key, string? primitiveKey) => meshSelections.Contains(new(key)) ||
         primitiveKey is not null && meshSelections.Contains(new(key, primitiveKey));
-    private InstanceParameter InstanceAppearance(string key, string? primitiveKey = null) => new()
+    private void InspectionModeChanged(object sender, SelectionChangedEventArgs e)
     {
-        DiffuseColor = UseSelectionTint && IsSelected(key, primitiveKey) ? new Color4(.95f, .64f, .22f, 1) : new Color4(.62f, .65f, .68f, 1),
+        if (snapshot is null) return;
+        foreach (var part in parts) UpdateAppearance(part);
+        RenderView.InvalidateRender();
+    }
+
+    private void UpdateAppearance(Part part)
+    {
+        int mode = Math.Max(0, InspectionMode.SelectedIndex);
+        part.Model.FillMode = mode == 4 ? SharpDX.Direct3D11.FillMode.Wireframe : SharpDX.Direct3D11.FillMode.Solid;
+        var color = new Color4(.62f, .65f, .68f, 1);
+        if (mode == 5 && part.GeometryKey is { } geometry &&
+            snapshot?.Meshes.GetValueOrDefault(geometry)?.MaterialsByPrimitive?.GetValueOrDefault(part.PrimitiveKey) is { } id)
+        {
+            uint hash = 2166136261;
+            foreach (char c in id.Key) hash = unchecked((hash ^ c) * 16777619);
+            color = new Color4(.2f + (hash & 255) / 320f, .2f + ((hash >> 8) & 255) / 320f,
+                .2f + ((hash >> 16) & 255) / 320f, 1);
+        }
+        part.Model.InstanceParamArray = part.Model.InstanceIdentifiers!.Select(id =>
+            InstanceAppearance(instanceKeys[id], part.PrimitiveKey, color, mode)).ToArray();
+    }
+
+    private InstanceParameter InstanceAppearance(string key, string primitiveKey, Color4 color, int mode) => new()
+    {
+        DiffuseColor = mode == 0 && UseSelectionTint && IsSelected(key, primitiveKey) ? new Color4(.95f, .64f, .22f, 1) : color,
         EmissiveColor = UseSelectionTint && IsSelected(key, primitiveKey)
-            ? new Color4(.1f, .06f, 0, occurrences[key].SourceVisible ? 0 : 1)
-            : new Color4(0, 0, 0, occurrences[key].SourceVisible ? 0 : 1),
+            ? new Color4(.1f, .06f, 0, occurrences[key].SourceVisible ? -mode : 1)
+            : new Color4(0, 0, 0, occurrences[key].SourceVisible ? -mode : 1),
         TexCoordOffset = Numerics.Vector2.Zero
     };
 
@@ -443,7 +493,7 @@ public partial class AssetViewport : UserControl, IAsyncDisposable
         var indices = Enumerable.Range(0, part.Occurrences.Count).Where(i => visibility.IsVisible(part.Occurrences[i].Key)).ToArray();
         part.Model.Instances = indices.Select(i => ViewportGeometry.NativeMatrix(part.Occurrences[i].World)).ToArray();
         part.Model.InstanceIdentifiers = indices.Select(i => part.Identifiers[i]).ToArray();
-        part.Model.InstanceParamArray = indices.Select(i => InstanceAppearance(part.Occurrences[i].Key, part.PrimitiveKey)).ToArray();
+        UpdateAppearance(part);
         part.Model.Visibility = indices.Length == 0 ? Visibility.Collapsed : Visibility.Visible;
     }
     public void FrameSelection()
@@ -564,19 +614,28 @@ public partial class AssetViewport : UserControl, IAsyncDisposable
         if (FlyToggle.IsChecked != true) return;
         e.Handled = true;
         if (flyKeys.Count == 0) lastFlyTime = flyClock.Elapsed.TotalSeconds;
-        flyKeys.Add(e.Key); flyTimer.Start();
+        flyKeys.Add(e.Key);
+        if (!flyRendering)
+        {
+            CompositionTarget.Rendering += FlyTick;
+            flyRendering = true;
+        }
+        RenderView.InvalidateRender();
     }
     private void KeyUpHandler(object sender, KeyEventArgs e)
     {
         if (flyKeys.Remove(e.Key) || FlyToggle.IsChecked == true &&
             e.Key is Key.W or Key.A or Key.S or Key.D or Key.Q or Key.E) e.Handled = true;
-        if (flyKeys.Count == 0) flyTimer.Stop();
+        if (flyKeys.Count == 0) StopFlightFrames();
     }
     private void FlyTick(object? sender, EventArgs e)
     {
         if (FlyToggle.IsChecked != true || RenderView.Camera is not PerspectiveCamera camera) { StopFlight(); return; }
-        double now = flyClock.Elapsed.TotalSeconds, elapsed = Math.Clamp(now - lastFlyTime, 0, .05); lastFlyTime = now;
-        var forward = new Vector3D(camera.LookDirection.X, camera.LookDirection.Y, camera.LookDirection.Z); forward.Normalize();
+        if (!IsVisible || !IsKeyboardFocusWithin) { StopFlight(); return; }
+        double now = flyClock.Elapsed.TotalSeconds, elapsed = Math.Clamp(now - lastFlyTime, 0, .1); lastFlyTime = now;
+        var forward = new Vector3D(camera.LookDirection.X, camera.LookDirection.Y, camera.LookDirection.Z);
+        if (!double.IsFinite(forward.LengthSquared) || forward.LengthSquared < 1e-12) forward = new(0, 0, -1);
+        else forward.Normalize();
         var right = Vector3D.CrossProduct(forward, new(0, 1, 0));
         if (right.LengthSquared < 1e-8) right = new(1, 0, 0); else right.Normalize();
         var direction = new Vector3D();
@@ -586,14 +645,63 @@ public partial class AssetViewport : UserControl, IAsyncDisposable
         if (flyKeys.Contains(Key.A)) direction -= right;
         if (flyKeys.Contains(Key.E)) direction += new Vector3D(0, 1, 0);
         if (flyKeys.Contains(Key.Q)) direction -= new Vector3D(0, 1, 0);
-        if (direction.LengthSquared == 0) return;
+        if (direction.LengthSquared == 0) { RenderView.InvalidateRender(); return; }
         direction.Normalize();
-        double speed = Math.Max(camera.LookDirection.Length * .12, .1);
+        double distance = camera.LookDirection.Length;
+        double speed = (double.IsFinite(distance) ? Math.Max(distance * .12, .1) : 1) * FlySpeed.Value;
         if (Keyboard.Modifiers.HasFlag(ModifierKeys.Shift)) speed *= 4;
         camera.Position += direction * (speed * elapsed);
+        RenderView.InvalidateRender();
+    }
+    private void StopFlightFrames()
+    {
+        if (!flyRendering) return;
+        CompositionTarget.Rendering -= FlyTick;
+        flyRendering = false;
     }
     private void StopFlight()
-    { flyKeys.Clear(); flyTimer.Stop(); flyDragging = false; if (RenderView.IsMouseCaptured) RenderView.ReleaseMouseCapture(); }
+    { flyKeys.Clear(); StopFlightFrames(); flyDragging = false; if (RenderView.IsMouseCaptured) RenderView.ReleaseMouseCapture(); }
+
+    private void HideSelectedClicked(object sender, RoutedEventArgs e) => ChangeSelectedVisibility(isolate: false);
+    private void IsolateSelectedClicked(object sender, RoutedEventArgs e) => ChangeSelectedVisibility(isolate: true);
+    private void RestoreVisibilityClicked(object sender, RoutedEventArgs e)
+    {
+        isolatedObjects = null;
+        SetObjectVisibility(_ => true);
+    }
+
+    private void ChangeSelectedVisibility(bool isolate)
+    {
+        var selected = meshSelections.Select(item => item.OccurrenceKey).ToHashSet(StringComparer.Ordinal);
+        if (selected.Count == 0) return;
+        if (isolate) isolatedObjects = selected;
+        else isolatedObjects?.ExceptWith(selected);
+        SetObjectVisibility(key => isolate ? selected.Contains(key) : !selected.Contains(key) && visibility.IsManuallyVisible(key));
+    }
+
+    private void SetObjectVisibility(Func<string, bool> shouldShow)
+    {
+        Dispatcher.VerifyAccess();
+        bool changed = false;
+        foreach (var key in occurrences.Keys)
+        {
+            bool visible = shouldShow(key);
+            if (!visibility.SetManualVisibility(key, visible)) continue;
+            manuallyHiddenCount += visible ? -1 : 1;
+            changed = true;
+        }
+        if (!changed) { UpdateInteractionButtons(); return; }
+        foreach (var part in parts) ApplyInstances(part);
+        UpdateVisibleStatus(); RefreshHiddenAnimation(); RenderView.InvalidateRender();
+        MarkMaterialResidencyDirty(); UpdateInteractionButtons();
+        VisibilityChangedByUser?.Invoke(this, EventArgs.Empty);
+    }
+
+    private void UpdateInteractionButtons()
+    {
+        HideObjectsButton.IsEnabled = IsolateObjectsButton.IsEnabled = meshSelections.Count > 0;
+        RestoreObjectsButton.IsEnabled = manuallyHiddenCount > 0 || isolatedObjects is not null;
+    }
 
     private bool ShouldAnimateHidden() => !disposed && renderException is null && IsLoaded && IsVisible &&
         RenderView.IsLoaded && RenderView.IsVisible && snapshot is not null &&
@@ -611,7 +719,8 @@ public partial class AssetViewport : UserControl, IAsyncDisposable
         ClearPoseGeometry();
         hiddenTimer.Stop();
         foreach (var part in parts) { RenderView.Items.Remove(part.Model); part.Model.Dispose(); }
-        parts.Clear(); loadedGeometryKeys.Clear(); instanceKeys.Clear(); occurrences.Clear(); visibility.Clear(); rendererIssues.Clear(); selection = null; meshSelections.Clear();
+        parts.Clear(); loadedGeometryKeys.Clear(); instanceKeys.Clear(); occurrences.Clear(); visibility.Clear(); manuallyHiddenCount = 0; isolatedObjects = null; rendererIssues.Clear(); selection = null; meshSelections.Clear();
+        UpdateInteractionButtons();
         for (int i = leases.Count - 1; i >= 0; i--) leases[i].Dispose();
         leases.Clear(); residencyRetirements.Clear(); snapshot = null; StatusText.Text = "";
         streamingSourceLease?.Dispose(); streamingSourceLease = null;

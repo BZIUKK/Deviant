@@ -49,6 +49,12 @@ public sealed class RenderTreeRow : INotifyPropertyChanged
             foreach (var child in Children) child.IsVisible = value;
         }
     }
+    internal void ReflectVisibility(bool value)
+    {
+        if (visible == value) return;
+        visible = value;
+        PropertyChanged?.Invoke(this, new(nameof(IsVisible)));
+    }
     public event PropertyChangedEventHandler? PropertyChanged;
 }
 
@@ -103,6 +109,7 @@ public partial class SceneView
     private void InitializeRendering()
     {
         SceneViewport.MeshSelectionChanged += (_, selected) => SelectMeshes(selected);
+        SceneViewport.VisibilityChangedByUser += (_, _) => SyncObjectVisibility();
         SceneViewport.RenderFailed += (_, error) => { SceneViewport.PauseMaterialStreaming(); WorkflowDiagnostics.Failure("Scene.Render", error, section?.Descriptor.Identity.Key); RenderStatus.Text = "Unable to render scene"; Advanced.Text = error.ToString(); SetActivityTerminal("Failed"); };
         SceneViewport.LoadProgressChanged += (_, progress) => UpdateRenderLoadingProgress(progress);
         SceneViewport.MaterialResidencyChanged += (_, _) => UpdateMaterialStreamingActivity();
@@ -312,7 +319,8 @@ public partial class SceneView
             BuildRenderHierarchy(renderSnapshot);
             RenderedTab.IsSelected = true;
             UpdateRenderedCount();
-            Advanced.Text = FormatCoverage(renderSnapshot) + "\n" + FormatIssues(renderSnapshot.Issues.Concat(SceneViewport.RendererIssues));
+            if (SceneViewport.SelectedMeshes.Count > 0) SelectMeshes(SceneViewport.SelectedMeshes);
+            else Advanced.Text = FormatCoverage(renderSnapshot) + "\n" + FormatIssues(renderSnapshot.Issues.Concat(SceneViewport.RendererIssues));
             lastSuccessfulSceneRenderRequest = request;
             lastSuccessfulRenderBudget = renderSnapshot.MemoryBudget;
             if (HasIncompleteRenderedMaterials)
@@ -395,7 +403,12 @@ public partial class SceneView
                     return;
                 }
                 renderSnapshot = previousSnapshot;
-                await LoadViewportSnapshotAsync(previousSnapshot, CancellationToken.None);
+                if (StreamingRenderProvider is not null && previousSnapshot.Occurrences.Count > 0)
+                {
+                    await SceneViewport.AppendSnapshotAsync(previousSnapshot, CancellationToken.None);
+                    await SceneViewport.CompleteSnapshotAsync(previousSnapshot, CancellationToken.None);
+                }
+                else await LoadViewportSnapshotAsync(previousSnapshot, CancellationToken.None);
                 if (previousCamera is not null && SceneViewport.Viewport.Camera is HelixToolkit.Wpf.SharpDX.PerspectiveCamera camera)
                 {
                     camera.Position = previousCamera.Position;
@@ -499,6 +512,13 @@ public partial class SceneView
         }
     }
 
+    private void SyncObjectVisibility()
+    {
+        foreach (var row in renderRows.Values)
+            row.ReflectVisibility(row.Node.OccurrenceKey is not { } key || SceneViewport.IsOccurrenceManuallyVisible(key));
+        UpdateRenderedCount();
+    }
+
     private void BuildRenderHierarchy(RenderAssetSnapshot source)
     {
         renderRows.Clear();
@@ -517,6 +537,7 @@ public partial class SceneView
             else roots.Add(row);
         Disambiguate(roots);
         foreach (var row in renderRows.Values) Disambiguate(row.Children);
+        SyncObjectVisibility();
         RenderHierarchy.ItemsSource = roots;
 
         static void Disambiguate(IEnumerable<RenderTreeRow> siblings)

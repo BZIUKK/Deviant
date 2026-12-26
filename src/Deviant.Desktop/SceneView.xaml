@@ -36,6 +36,7 @@
    <WrapPanel Margin="0,4,0,0">
     <TextBlock Text="Region" VerticalAlignment="Center" Margin="0,0,5,0"/>
     <ComboBox x:Name="RenderRegionChoice" DisplayMemberPath="Label" Width="220" SelectionChanged="RenderRegionChoice_SelectionChanged" Margin="0,0,8,0"/>
+    <Button x:Name="FindRegionsButton" Content="Find regions" Click="FindRegions_Click" IsEnabled="False"/>
     <Button x:Name="LoadRegionButton" Content="Load region" Click="LoadRegion_Click" IsEnabled="False"/>
     <Button x:Name="LoadAllButton" Content="Load all instances" Click="LoadAll_Click" IsEnabled="False"/>
     <CheckBox x:Name="ShowHidden" Content="Show hidden" VerticalAlignment="Center" Margin="8,0" Checked="ShowHidden_Changed" Unchecked="ShowHidden_Changed"/>

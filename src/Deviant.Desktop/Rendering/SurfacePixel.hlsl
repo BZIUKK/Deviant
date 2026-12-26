@@ -23,12 +23,13 @@ float4 main(PSInput input) : SV_Target
     float3 normal = normalize(input.n);
     if (bHasNormalMap)
     {
-        float2 normalUv = mul(float2x4(uvTransformR1, uvTransformR2), float4(input.t, 0, 1)).xy;
+        float2 normalUv = mul(float2x4(uvTransformR1, uvTransformR2), float4(NORMAL_UV_INPUT, 0, 1)).xy;
         float3 signedNormal = 2.0 * texNormalMap.Sample(samplerSurface, normalUv).rgb - 1.0;
         normal = normalize(normal * signedNormal.z + normalize(input.t1) * signedNormal.x
             + normalize(input.t2) * signedNormal.y);
     }
     // MATERIAL_BODY
+    if (input.c2.a < -0.5) return float4(InspectionColor(input, normal, EncodeSrgb(surfaceColor)), surfaceOpacity);
     if (surfaceUnlit) return float4(EncodeSrgb(surfaceColor), surfaceOpacity);
     float3 color = vLightAmbient.rgb * surfaceColor + input.c2.rgb;
     float3 view = normalize(input.vEye.xyz);

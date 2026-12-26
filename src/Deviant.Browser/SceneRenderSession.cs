@@ -118,7 +118,8 @@ public sealed class SceneRenderSession : IAsyncDisposable
         if (preparedCache is not null)
         {
             var cached = await preparedCache.TryAcquirePreparedAsync("scenes", key, ".scene",
-                (path, cancellation) => PreparedSceneCodec.ValidateAsync(path, key, Revision, cancellation, budget), token).ConfigureAwait(false);
+                (path, cancellation) => PreparedSceneCodec.ValidateAsync(path, key, Revision, cancellation, budget,
+                    checkViewerCapacity: geometryReady is not null && !request.AllowLargeData), token).ConfigureAwait(false);
             if (cached is not null)
             {
                 using var cacheOwner = new RenderResourceGroup();
@@ -130,11 +131,8 @@ public sealed class SceneRenderSession : IAsyncDisposable
                     result.OwnPreparedResource(cacheOwner.AcquireLease());
                     if (geometryReady is not null && result.Occurrences.Count > 0)
                     {
-                        // Use the same deferred GPU material path as a streamed archive load.
-                        using var geometry = new RenderAssetSnapshot(Revision, result.Meshes, result.Occurrences,
-                            new Dictionary<ResourceIdentity, RenderMaterial>(), result.Region, [], result.Hierarchy,
-                            result.Coverage, result.SourceExtents, budget, [result.AcquireLease()]);
-                        await geometryReady(geometry, token).ConfigureAwait(false);
+                        // The viewport can create the correct deferred pass during the first upload.
+                        await geometryReady(result, token).ConfigureAwait(false);
                         token.ThrowIfCancellationRequested();
                         sourceSession.Session.EnsureCurrent();
                     }

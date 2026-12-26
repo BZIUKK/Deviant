@@ -6,6 +6,8 @@ namespace Deviant.Catalog;
 public sealed record CacheSettings(string Location, long LimitBytes = CacheSettings.DefaultLimitBytes, int Workers = 0,IReadOnlyList<string>? PreviousLocations=null)
 {
     public const long DefaultLimitBytes = 100L * 1024 * 1024 * 1024;
+    public int GraphicsMaximumMiB { get; init; }
+    public int AssetMemoryMiB { get; init; } = 512;
 }
 public sealed class CacheLease(string path, Func<ValueTask> release) : IAsyncDisposable, IDisposable
 {
@@ -37,6 +39,8 @@ public sealed partial class CacheManager : IDisposable
     }
     public string Location => settings.Location;
     public long LimitBytes => settings.LimitBytes;
+    public int GraphicsMaximumMiB => settings.GraphicsMaximumMiB is >= 512 and <= 131072 ? settings.GraphicsMaximumMiB : 0;
+    public int AssetMemoryMiB => settings.AssetMemoryMiB is >= 512 and <= 2048 ? settings.AssetMemoryMiB : 512;
     public int Workers => settings.Workers;
     public int EffectiveWorkers => Workers == 0 ? Math.Clamp(Environment.ProcessorCount / 4, 1, 2) : Workers;
     public IReadOnlyList<string> PreviousLocations => settings.PreviousLocations??[];
@@ -66,6 +70,14 @@ public sealed partial class CacheManager : IDisposable
     {
         ValidateLimit(bytes); await operation.WaitAsync(token).ConfigureAwait(false);
         try { await SaveSettingsAsync(settings with { LimitBytes = bytes }, token).ConfigureAwait(false); Evict(0, null); }
+        finally { operation.Release(); }
+    }
+    public async Task SetViewerMemoryAsync(int graphicsMiB, int assetMiB, CancellationToken token = default)
+    {
+        if (graphicsMiB != 0 && graphicsMiB is < 512 or > 131072) throw new ArgumentOutOfRangeException(nameof(graphicsMiB));
+        if (assetMiB is < 512 or > 2048) throw new ArgumentOutOfRangeException(nameof(assetMiB));
+        await operation.WaitAsync(token).ConfigureAwait(false);
+        try { await SaveSettingsAsync(settings with { GraphicsMaximumMiB = graphicsMiB, AssetMemoryMiB = assetMiB }, token).ConfigureAwait(false); }
         finally { operation.Release(); }
     }
     public async Task SetWorkersAsync(int workers, CancellationToken token = default)
@@ -183,7 +195,8 @@ public sealed partial class CacheManager : IDisposable
         var previous = settings;
         var relocated = !string.Equals(previous.Location, next.Location, StringComparison.OrdinalIgnoreCase);
         var policy = relocated ? CacheStorageBudget.AttachManager(next.Location, next.LimitBytes) : storagePolicy;
-        if (!relocated) policy.UpdateLimit(next.LimitBytes);
+        bool limitChanged = !relocated && previous.LimitBytes != next.LimitBytes;
+        if (limitChanged) policy.UpdateLimit(next.LimitBytes);
         try
         {
             await File.WriteAllTextAsync(temp, JsonSerializer.Serialize(next), token).ConfigureAwait(false);
@@ -192,7 +205,7 @@ public sealed partial class CacheManager : IDisposable
         }
         catch
         {
-            if (relocated) policy.Dispose(); else policy.UpdateLimit(previous.LimitBytes);
+            if (relocated) policy.Dispose(); else if (limitChanged) policy.UpdateLimit(previous.LimitBytes);
             throw;
         }
         finally { if (File.Exists(temp)) File.Delete(temp); }

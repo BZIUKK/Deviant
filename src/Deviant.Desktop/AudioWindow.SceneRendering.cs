@@ -72,6 +72,7 @@ public partial class AudioWindow
     private void EnsureViewportService()
     {
         viewportService ??= new(Dispatcher);
+        viewportService.SetGpuMaximum(cache.GraphicsMaximumMiB * 1048576L);
         viewportService.ConfigureShaderBytecodeCache(cache);
         sceneView.SetViewportService(viewportService);
         modelView.SetViewportService(viewportService);

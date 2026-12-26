@@ -32,18 +32,24 @@ public partial class AssetViewport
             await loadGate.WaitAsync(token); entered = true;
             leases.Add(source.AcquireLease());
             streamingSourceLease?.Dispose(); streamingSourceLease = null;
+            bool preparedUpload = ReferenceEquals(snapshot, source);
             snapshot = source;
             await service.RestoreShaderBundleAsync(source, token);
             if (source.Occurrences.Select(row => row.Key).Distinct(StringComparer.Ordinal).Count() != source.Occurrences.Count)
                 throw new InvalidDataException("Duplicate occurrence keys.");
             var instanceBatch = new InstanceRetirementBatch(this);
             foreach (var group in source.Occurrences.GroupBy(row => row.GeometryKey))
+            {
+                token.ThrowIfCancellationRequested();
+                if (group.All(row => occurrences.TryGetValue(row.Key, out var prior) &&
+                    prior.GeometryKey == row.GeometryKey && prior.World == row.World && prior.SourceVisible == row.SourceVisible))
+                    continue;
                 await ReconcileGeometryInstancesBatchedAsync(source, group.Key, group.ToArray(), token, instanceBatch);
+            }
             await instanceBatch.FlushAsync(token);
-            if (!cameraEdited) FrameSceneContent(source);
-            await InitializeSceneMaterialsAsync(source, current, token);
+            if (!cameraEdited && !preparedUpload) FrameSceneContent(source);
+            await InitializeSceneMaterialsAsync(source, current, token, preparedUpload);
             UpdateVisibleStatus(); RefreshHiddenAnimation();
-            await service.PrepareShaderBundleAsync(source, token);
         }
         finally
         {
@@ -76,7 +82,21 @@ public partial class AssetViewport
         if (!float.IsFinite(focus) || focus <= 0 || focus * 6 >= extent) return;
         Frame(new(minimum, maximum));
         if (RenderView.Camera is PerspectiveCamera camera)
+        {
             camera.FarPlaneDistance = Math.Max(camera.FarPlaneDistance, extent * 2);
+            // For enclosed rooms the overview can put the eye above the ceiling.
+            // Keep the viewing ray and bring the eye inside the common object envelope.
+            var target = camera.Position + camera.LookDirection;
+            var direction = camera.LookDirection;
+            if (camera.Position.Y > source.Region.Maximum.Y && direction.Y < 0 &&
+                target.Y < source.Region.Maximum.Y && target.Y > source.Region.Minimum.Y)
+            {
+                var distance = Math.Min((source.Region.Maximum.Y - target.Y) * .45,
+                    Math.Max((maximum.Y - minimum.Y) / 3, focus * .05)) / -direction.Y;
+                camera.LookDirection = direction * distance;
+                camera.Position = target - camera.LookDirection;
+            }
+        }
     }
 
     private Task ReconcileGeometryInstancesAsync(RenderAssetSnapshot source, string geometryKey,

@@ -1,3 +1,14 @@
+// Instance emissive alpha carries the hidden flag or the negative inspection mode.
+float3 InspectionColor(PSInput input, float3 normal, float3 baseColor)
+{
+    int mode = (int)round(-input.c2.a);
+    if (mode == 2) return normal * 0.5 + 0.5;
+    if (mode == 3) return float3(frac(input.t), 0.25);
+    if (mode == 4) return float3(0.78, 0.87, 1.0);
+    if (mode == 5) return input.cDiffuse.rgb;
+    return baseColor;
+}
+
 float4 DrawHiddenGrid(PSInput input)
 {
     float3 axis = abs(input.n);

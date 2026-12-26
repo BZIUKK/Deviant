@@ -48,7 +48,26 @@ public sealed partial class AssetViewportService : IDisposable
     public IEffectsManager EffectsManager => effects;
     public long GpuBytes => gpuBytes;
     public long GpuLimitBytes => ReadGpuLimit();
-    public long ReportedGpuBudgetBytes => ReadGpuBudget();
+    public long ReportedGpuBudgetBytes => ReadGpuMemory().Budget;
+    public long ReportedGpuUsageBytes => ReadGpuMemory().Usage;
+    private (long Budget, long Usage, long Tracked) gpuSample;
+    private long gpuSampleTime;
+    private long gpuMaximum;
+    internal event Action? GraphicsLimitChanged;
+
+    public void SetGpuMaximum(long bytes)
+    {
+        dispatcher.VerifyAccess();
+        ArgumentOutOfRangeException.ThrowIfNegative(bytes);
+        if (bytes == gpuMaximum) return;
+        gpuMaximum = bytes;
+        if (gpuBytes > 0)
+        {
+            long limit = ReadGpuLimit();
+            unusedGeometries.TrimUntil(() => gpuBytes <= limit);
+        }
+        GraphicsLimitChanged?.Invoke();
+    }
 
     public ViewportResourceCacheStatistics GeometryReturnCacheStatistics
     {
@@ -81,6 +100,7 @@ public sealed partial class AssetViewportService : IDisposable
 
     private void OnGeometryDeviceInvalidated(object? sender, EventArgs args)
     {
+        Interlocked.Exchange(ref gpuSampleTime, 0);
         Interlocked.Increment(ref geometryDeviceGeneration);
         if (dispatcher.CheckAccess()) ReleaseUnusedResources();
         else if (!dispatcher.HasShutdownStarted) dispatcher.BeginInvoke((Action)ReleaseUnusedResources, DispatcherPriority.Send);
@@ -110,19 +130,31 @@ public sealed partial class AssetViewportService : IDisposable
     }
 
     private long ReadGpuLimit()
-        => Math.Min(512L * 1024 * 1024, ReadGpuBudget() / 4);
+    {
+        var sample = ReadGpuMemory();
+        // DXGI's process budget already reflects pressure from other applications.
+        // Subtract only usage outside our tracked buffers at the time of sampling.
+        long other = Math.Max(0, sample.Usage - sample.Tracked);
+        long target = Math.Min(sample.Budget / 10 * 7, Math.Max(0, sample.Budget / 5 * 4 - other));
+        return gpuMaximum > 0 ? Math.Min(gpuMaximum, target) : target;
+    }
 
-    private long ReadGpuBudget()
+    private (long Budget, long Usage, long Tracked) ReadGpuMemory()
     {
         dispatcher.VerifyAccess();
         ObjectDisposedException.ThrowIf(disposed, this);
+        var last = Interlocked.Read(ref gpuSampleTime);
+        if (last != 0 && System.Diagnostics.Stopwatch.GetElapsedTime(last).TotalMilliseconds < 250)
+            return gpuSample;
         // Query the adapter backing the actual Helix device, including OS pressure.
         using var dxgiDevice = effects.Device!.QueryInterface<SharpDX.DXGI.Device>();
         using var adapter = dxgiDevice.Adapter;
         using var adapter3 = adapter.QueryInterface<Adapter3>();
-        var budget = adapter3.QueryVideoMemoryInfo(0, MemorySegmentGroup.Local).Budget;
-        if (budget <= 0) throw new InvalidOperationException("The graphics memory budget is unavailable.");
-        return budget;
+        var info = adapter3.QueryVideoMemoryInfo(0, MemorySegmentGroup.Local);
+        if (info.Budget <= 0) throw new InvalidOperationException("The graphics memory budget is unavailable.");
+        gpuSample = (info.Budget, info.CurrentUsage, gpuBytes);
+        Interlocked.Exchange(ref gpuSampleTime, System.Diagnostics.Stopwatch.GetTimestamp());
+        return gpuSample;
     }
 
     internal IDisposable ReserveGpu(long bytes, string category)
@@ -209,7 +241,7 @@ public sealed partial class AssetViewportService : IDisposable
         var state = ViewportMaterialStates.Create(source?.Asset.NativeRenderParameters);
         var key = $"{snapshot.Revision}/{source?.Asset.Identity.Key ?? "neutral"}/{string.Join(',', inputs.Order())}" +
             $"/normal-uv/{string.Join(',', primitiveNormalUvSets.Order())}/normals/{normalsAvailable}/tbn/{normalFrameAvailable}" +
-            $"/samplers/{string.Join(';', source?.TexturesBySlot.OrderBy(pair => pair.Key).Select(pair => $"{pair.Key}:{pair.Value.Sampling?.RawWord}") ?? [])}/state/{state.Key}/deferred/{deferred}";
+            $"/samplers/{string.Join(';', source?.TexturesBySlot.OrderBy(pair => pair.Key).Select(pair => $"{pair.Key}:{pair.Value.Sampling?.RawWord}:{pair.Value.Surface.MipIndex}:{pair.Value.RgbaSha256}") ?? [])}/state/{state.Key}/deferred/{deferred}";
         bool materialHit = materials.TryGetValue(key, out var cached);
         AssetLoadDiagnostics.Cache("MaterialCache", key, materialHit);
         if (materialHit) { TrackMaterialShaderUse(snapshot, cached!.GraphTechnique); cached.References++; return new(this, key, cached); }
@@ -229,7 +261,8 @@ public sealed partial class AssetViewportService : IDisposable
                 var availableGraph = RestrictMissingTextures(graph, source.TexturesBySlot, diagnostics);
                 try
                 {
-                    graphTechnique = await AcquireGraphTechniqueAsync(snapshot, availableGraph, inputs, source.TexturesBySlot, state, diagnostics, token);
+                    var normalUv = source.Asset.Bindings.FirstOrDefault(binding => binding.Role == MaterialTextureRole.Normal)?.TextureCoordinateSet ?? 0;
+                    graphTechnique = await AcquireGraphTechniqueAsync(snapshot, availableGraph, inputs, source.TexturesBySlot, state, diagnostics, normalUv, token);
                 }
                 catch (UnsupportedMaterialPassException error)
                 {
@@ -250,7 +283,7 @@ public sealed partial class AssetViewportService : IDisposable
             else if (graphTechnique is null && source?.Asset.NativeRenderParameters is not null)
                 graphTechnique = AcquireNormalTechnique(snapshot, state,
                     includeDepthPrepass: !deferred || state.Depth.DepthWriteMask != SharpDX.Direct3D11.DepthWriteMask.Zero);
-            var availableNormalUvSets = primitiveNormalUvSets.Where(index => graphTechnique?.IsSurfaceGraph != true || index == 0).ToHashSet();
+            var availableNormalUvSets = primitiveNormalUvSets.Where(index => graphTechnique?.IsSurfaceGraph != true || index < 4).ToHashSet();
             var normalTexture = unavailableReason is null && !deferred
                 ? ViewportMaterials.FindUsableNormalTexture(source, availableNormalUvSets, normalFrameAvailable) : null;
             if (normalTexture is not null) texture = await AcquireTextureAsync(snapshot, normalTexture, normalMap: true, token);
@@ -306,8 +339,9 @@ public sealed partial class AssetViewportService : IDisposable
         bool srgb = !normalMap && surface.IsSrgb;
         var key = TextureContentKey.Create(source, snapshot.Revision, srgb);
         if (textures.TryAcquire(key, out var existing)) return new(this, existing!);
-        EnsureResourceAdmission(snapshot.MemoryBudget, surface.PixelSource.ByteLength, surface.PixelSource.ByteLength);
-        IDisposable? gpu = ReserveGpu(surface.PixelSource.ByteLength, "texture buffers");
+        var gpuSize = RgbaUploadBytes(surface.Width, surface.Height);
+        EnsureResourceAdmission(snapshot.MemoryBudget, surface.PixelSource.ByteLength, gpuSize);
+        IDisposable? gpu = ReserveGpu(gpuSize, "texture buffers");
         IDisposable? held = null;
         RawTextureLoader? loader = null;
         try
@@ -360,7 +394,7 @@ public sealed partial class AssetViewportService : IDisposable
         var key = TextureContentKey.Create(source, snapshot.Revision, srgb);
         return new(this, textures.Acquire(key, () =>
         {
-            var gpu = ReserveGpu(s.Rgba8.Length, "texture buffers");
+            var gpu = ReserveGpu(RgbaUploadBytes(s.Width, s.Height), "texture buffers");
             AssetMemoryBudget.Reservation? cpu = null;
             IDisposable? sourceLease = null;
             try
@@ -384,6 +418,18 @@ public sealed partial class AssetViewportService : IDisposable
             }
             catch { gpu.Dispose(); cpu?.Dispose(); sourceLease?.Dispose(); throw; }
         }));
+    }
+
+    private static long RgbaUploadBytes(int width, int height)
+    {
+        long total = 0;
+        while (true)
+        {
+            total = checked(total + (long)width * height * 4);
+            if (width == 1 && height == 1) return total;
+            width = Math.Max(1, width / 2);
+            height = Math.Max(1, height / 2);
+        }
     }
 
     private void ReleaseGeometry(string key)
@@ -538,7 +584,7 @@ public sealed partial class AssetViewportService : IDisposable
                         bytes = rgba.ToArray();
                     }
                     var info = new TextureInfo(bytes, srgb ? Format.R8G8B8A8_UNorm_SRgb : Format.R8G8B8A8_UNorm,
-                        width, height, generateMipMaps: false);
+                        width, height, generateMipMaps: true);
                     uploads.Add(id, (leased, copy)); leased = null; copy = null;
                     return info;
                 }
@@ -547,7 +593,7 @@ public sealed partial class AssetViewportService : IDisposable
             return compressedStream
                 ? new TextureInfo(new MemoryStream(bytes, writable: false), generateMipMaps: false)
                 : new TextureInfo(bytes, srgb ? Format.R8G8B8A8_UNorm_SRgb : Format.R8G8B8A8_UNorm,
-                    width, height, generateMipMaps: false);
+                    width, height, generateMipMaps: true);
             }
         }
         public void Complete(Guid id, TextureInfo? info, bool succeeded)

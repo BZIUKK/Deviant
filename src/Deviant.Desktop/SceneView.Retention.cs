@@ -123,12 +123,15 @@ public partial class SceneView
             }
 
             var savedItems = state.TreeItems.ToDictionary(item => item.Key, StringComparer.Ordinal);
+            SceneViewport.RestoreObjectVisibility(renderRows.Values.Where(row =>
+                row.Node.OccurrenceKey is not null && savedItems.TryGetValue(row.Node.Key, out var saved) && !saved.IsVisible)
+                .Select(row => row.Node.OccurrenceKey!).ToHashSet(StringComparer.Ordinal));
             foreach (var root in RenderHierarchy.Items.OfType<RenderTreeRow>()) RestoreTree(root);
             void RestoreTree(RenderTreeRow row)
             {
                 if (savedItems.TryGetValue(row.Node.Key, out var saved))
                 {
-                    row.IsVisible = saved.IsVisible;
+                    row.ReflectVisibility(saved.IsVisible);
                     row.IsExpanded = saved.IsExpanded;
                     row.IsSelected = saved.IsSelected;
                 }

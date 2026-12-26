@@ -41,7 +41,7 @@ public sealed partial class AssetViewportService
 
     private async Task<GraphTechniqueLease?> AcquireGraphTechniqueAsync(RenderAssetSnapshot snapshot,
         MaterialSurfaceGraph graph, IReadOnlySet<MaterialInput> inputs, IReadOnlyDictionary<int, RenderTexture> textures,
-        ViewportMaterialState state, List<string> diagnostics, CancellationToken token)
+        ViewportMaterialState state, List<string> diagnostics, int normalUv, CancellationToken token)
     {
         using var timing = AssetLoadDiagnostics.Measure("ShaderPreparation");
         using var scratch = snapshot.MemoryBudget.Reserve(1024 * 1024, "material program conversion");
@@ -65,7 +65,8 @@ public sealed partial class AssetViewportService
             throw new UnsupportedMaterialPassException("This material requires scene depth in an unsupported opaque pass.");
         diagnostics.AddRange(program.Diagnostics);
         if (!program.HasBaseColor && !program.HasOpacity && !program.HasAlphaCutoff) return null;
-        string techniqueKey = program.Signature + "-" + state.Key;
+        var normalInput = normalUv switch { 1 => "input.uv1", 2 => "input.uv2", 3 => "input.uv3", _ => "input.t" };
+        string techniqueKey = program.Signature + "-" + state.Key + "-normal" + normalUv;
         bool shaderHit = graphTechniques.TryGetValue(techniqueKey, out var cached);
         AssetLoadDiagnostics.Cache("ShaderCache", techniqueKey, shaderHit);
         if (shaderHit)
@@ -75,6 +76,7 @@ public sealed partial class AssetViewportService
         string layouts = ReadShader("SurfaceLayouts");
         string vertexSource = layouts + ReadShader("SurfaceVertex");
         string pixelSource = layouts + program.Declarations + ReadShader("SurfacePixel")
+            .Replace("NORMAL_UV_INPUT", normalInput, StringComparison.Ordinal)
             .Replace("// HIDDEN_GRID_HELPER", ReadShader("HiddenGrid"), StringComparison.Ordinal)
             .Replace("// MATERIAL_BODY", program.Body, StringComparison.Ordinal);
         const ShaderFlags flags = ShaderFlags.OptimizationLevel3;

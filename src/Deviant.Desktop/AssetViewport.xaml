@@ -17,11 +17,26 @@
    <h:DirectionalLight3D Color="#E8E8E8" Direction="-1,-2,-1" />
    <h:DirectionalLight3D Color="#707E98" Direction="1,-0.3,1" />
   </h:Viewport3DX>
-  <StackPanel HorizontalAlignment="Left" VerticalAlignment="Top" Orientation="Horizontal" Margin="8">
+  <WrapPanel HorizontalAlignment="Left" VerticalAlignment="Top" Margin="8">
+   <ComboBox x:Name="InspectionMode" Width="112" SelectedIndex="0" Margin="0,0,4,0"
+             ToolTip="Viewport shading" AutomationProperties.Name="Viewport shading" SelectionChanged="InspectionModeChanged">
+    <ComboBoxItem Content="Material"/>
+    <ComboBoxItem Content="Unlit"/>
+    <ComboBoxItem Content="Normals"/>
+    <ComboBoxItem Content="UV"/>
+    <ComboBoxItem Content="Wireframe"/>
+    <ComboBoxItem Content="Material ID"/>
+   </ComboBox>
    <Button Content="Frame" Padding="10,4" Click="FrameClicked" />
    <Button Content="Selection" Padding="10,4" Margin="4,0,0,0" Click="SelectionClicked" />
-   <ToggleButton x:Name="FlyToggle" Content="Fly" Padding="10,4" Margin="4,0,0,0" Checked="FlyEnabled" Unchecked="FlyDisabled" />
-  </StackPanel>
+   <ToggleButton x:Name="FlyToggle" Content="Fly" ToolTip="Hold the right mouse button to look. Use W, A, S, D, Q and E to move, and Shift to move faster." Padding="10,4" Margin="4,0,0,0" Checked="FlyEnabled" Unchecked="FlyDisabled" />
+   <TextBlock Text="Speed" Foreground="#DFE6EF" VerticalAlignment="Center" Margin="8,0,4,0" />
+   <Slider x:Name="FlySpeed" Minimum="0.1" Maximum="5" Value="1" Width="80" VerticalAlignment="Center"
+           IsEnabled="{Binding IsChecked, ElementName=FlyToggle}" ToolTip="Flight speed" />
+   <Button x:Name="HideObjectsButton" Content="Hide objects" ToolTip="Hide the selected objects" Padding="10,4" Margin="8,0,0,0" Click="HideSelectedClicked" IsEnabled="False" />
+   <Button x:Name="IsolateObjectsButton" Content="Isolate" ToolTip="Show only the selected objects" Padding="10,4" Margin="4,0,0,0" Click="IsolateSelectedClicked" IsEnabled="False" />
+   <Button x:Name="RestoreObjectsButton" Content="Restore" ToolTip="Restore manually hidden objects" Padding="10,4" Margin="4,0,0,0" Click="RestoreVisibilityClicked" IsEnabled="False" />
+  </WrapPanel>
   <TextBlock x:Name="StatusText" HorizontalAlignment="Left" VerticalAlignment="Bottom" Margin="10"
    Foreground="#DFE6EF" IsHitTestVisible="False" />
  </Grid>

@@ -16,6 +16,8 @@ public sealed partial class AssetViewportService
     {
         public readonly HashSet<string> Keys = new(StringComparer.Ordinal);
         public Task<bool>? Restore;
+        public string? BundleKey;
+        public int SavedCount;
     }
 
     private void TrackShaderUse(RenderAssetSnapshot snapshot, IDisposable consumer)
@@ -42,8 +44,22 @@ public sealed partial class AssetViewportService
             .Where(shader => use.Keys.Contains(shader.Key)).ToList();
         if (invariantSurfaceVertex is not null && use.Keys.Contains(invariantSurfaceVertex.Key)) consumers.Add(invariantSurfaceVertex);
         if (consumers.Select(shader => shader.Key).Distinct(StringComparer.Ordinal).Count() != use.Keys.Count) return Task.FromResult(false);
-        return shaderBytecodeCache.PrepareBundleAsync(ShaderBundleKey(snapshot, surfaceCompilerIdentity, token), consumers,
+        return shaderBytecodeCache.PrepareBundleAsync(use.BundleKey ??= ShaderBundleKey(snapshot, surfaceCompilerIdentity, token), consumers,
             snapshot.MemoryBudget, token);
+    }
+
+    internal async Task SaveVisibleShadersAsync(RenderAssetSnapshot snapshot, CancellationToken token)
+    {
+        if (!shaderBundleUses.TryGetValue(snapshot, out var use) || use.Keys.Count <= use.SavedCount) return;
+        int count = use.Keys.Count;
+        try
+        {
+            if (await PrepareShaderBundleAsync(snapshot, token)) use.SavedCount = count;
+        }
+        catch (Exception error) when (error is IOException or UnauthorizedAccessException or InvalidDataException)
+        {
+            WorkflowDiagnostics.Failure("Viewport.ShaderBundle", error, snapshot.Revision.IndexContentId, partial: true);
+        }
     }
 
     /// <summary>Call before the first prepared-scene upload; each snapshot performs at most one bundle read.</summary>
@@ -56,9 +72,16 @@ public sealed partial class AssetViewportService
         if (use.Restore is not null) return use.Restore.WaitAsync(token);
         shaderBytecodeCache ??= new(shaderDiskCache);
         surfaceCompilerIdentity ??= ShaderCompilerIdentity.FromLoadedCompiler();
-        use.Restore = shaderBytecodeCache.RestoreBundleAsync(ShaderBundleKey(snapshot, surfaceCompilerIdentity, token),
-            snapshot.MemoryBudget, token);
+        use.Restore = RestoreAsync(shaderBytecodeCache, surfaceCompilerIdentity);
         return use.Restore;
+
+        async Task<bool> RestoreAsync(ShaderBytecodeCache cache, ShaderCompilerIdentity compiler)
+        {
+            using var lease = snapshot.AcquireLease();
+            use.BundleKey ??= await Task.Run(() => ShaderBundleKey(snapshot, compiler, token), token);
+            token.ThrowIfCancellationRequested();
+            return await cache.RestoreBundleAsync(use.BundleKey, snapshot.MemoryBudget, token);
+        }
     }
 
     internal static string ShaderBundleKey(RenderAssetSnapshot snapshot, ShaderCompilerIdentity compiler, CancellationToken token = default)
@@ -78,7 +101,8 @@ public sealed partial class AssetViewportService
         foreach (var pair in snapshot.Materials.OrderBy(pair => pair.Key.Key, StringComparer.Ordinal))
         {
             var material = pair.Value; Add(new { material.Asset.Identity, material.Asset.Revision, material.Asset.Profile,
-                material.Asset.NativeRenderParameters });
+                material.Asset.NativeRenderParameters, NormalUv = material.Asset.Bindings
+                    .FirstOrDefault(binding => binding.Role == MaterialTextureRole.Normal)?.TextureCoordinateSet });
             foreach (var texture in material.TexturesBySlot.OrderBy(pair => pair.Key))
                 Add(new { Slot = texture.Key, texture.Value.NativeIdentity, Sampler = texture.Value.Sampling?.RawWord });
             if (material.Asset.SurfaceGraph is not { } graph) { Add("no-graph"); continue; }

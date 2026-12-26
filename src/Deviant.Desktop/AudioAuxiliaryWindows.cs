@@ -150,10 +150,11 @@ internal sealed class AudioCacheWindow : Window
     private readonly ComboBox workers = new() { Width = 100, ItemsSource = new[] { "Auto", "1", "2", "4" } };
 
     public AudioCacheWindow(CacheManager cache, string? sourceRoot,
-        Func<CancellationToken, Task> drain, Func<CancellationToken, Task> reopen)
+        Func<CancellationToken, Task> drain, Func<CancellationToken, Task> reopen,
+        Func<AssetViewportService?>? renderer = null, AssetMemoryBudget? assets = null)
     {
         this.cache = cache; this.sourceRoot = sourceRoot; this.drain = drain; this.reopen = reopen;
-        Title = "Cache"; Width = 580; SizeToContent = SizeToContent.Height; WindowStartupLocation = WindowStartupLocation.CenterOwner;
+        Title = "Cache & memory"; Width = 580; SizeToContent = SizeToContent.Height; WindowStartupLocation = WindowStartupLocation.CenterOwner;
         FontFamily = new System.Windows.Media.FontFamily("Segoe UI");
         var panel = new StackPanel { Margin = new Thickness(18) };
         panel.Children.Add(new TextBlock { Text = "Location", FontWeight = FontWeights.SemiBold });
@@ -168,6 +169,7 @@ internal sealed class AudioCacheWindow : Window
         workers.SelectedItem = cache.Workers==0?"Auto":cache.Workers.ToString(CultureInfo.InvariantCulture); workerPanel.Children.Add(workers);
         var saveWorkers = new Button { Content = "Save", Margin = new Thickness(8, 0, 0, 0) };
         saveWorkers.Click += async (_, _) => await SaveWorkersAsync(); workerPanel.Children.Add(saveWorkers); panel.Children.Add(workerPanel);
+        AddViewerSettings(panel, renderer, assets);
         var actions = new StackPanel { Orientation = Orientation.Horizontal };
         var move = new Button { Content = "Move cache" }; move.Click += async (_, _) => await MoveAsync();
         var clear = new Button { Content = "Clear cache" }; clear.Click += async (_, _) => await ClearAsync();
@@ -189,13 +191,66 @@ internal sealed class AudioCacheWindow : Window
         Content = panel; _ = RefreshTextAsync();
     }
 
+    private void AddViewerSettings(StackPanel panel, Func<AssetViewportService?>? renderer, AssetMemoryBudget? assets)
+    {
+        int[] presets = [0, 512, 1024, 2048, 4096, 8192];
+        var choice = new ComboBox { Width = 110, ItemsSource = new[] { "Auto", "512 MiB", "1 GiB", "2 GiB", "4 GiB", "8 GiB", "Custom" } };
+        var custom = new TextBox { Width = 76, Margin = new Thickness(6, 0, 0, 0),
+            Text = Math.Max(512, cache.GraphicsMaximumMiB).ToString(CultureInfo.InvariantCulture), ToolTip = "Maximum in MiB" };
+        var units = new TextBlock { Text = " MiB", VerticalAlignment = VerticalAlignment.Center };
+        choice.SelectionChanged += (_, _) => custom.Visibility = units.Visibility =
+            choice.SelectedIndex == presets.Length ? Visibility.Visible : Visibility.Collapsed;
+        int selected = Array.IndexOf(presets, cache.GraphicsMaximumMiB);
+        choice.SelectedIndex = selected < 0 ? presets.Length : selected;
+        var cpu = new ComboBox { Width = 110, ItemsSource = new[] { 512, 768, 1024, 1536, 2048, cache.AssetMemoryMiB }.Distinct().Order().ToArray(),
+            SelectedItem = cache.AssetMemoryMiB };
+        var status = new TextBlock { Margin = new Thickness(0, 4, 0, 14), TextWrapping = TextWrapping.Wrap };
+        var apply = new Button { Content = "Apply", Margin = new Thickness(8, 0, 0, 0) };
+        panel.Children.Add(new TextBlock { Text = "3D viewer", FontWeight = FontWeights.SemiBold, Margin = new Thickness(0, 6, 0, 4) });
+        AddRow("Graphics memory", choice, custom, units);
+        AddRow("Asset memory (MiB)", cpu, apply);
+        panel.Children.Add(status);
+        ShowUsage();
+        apply.Click += async (_, _) =>
+        {
+            if (choice.SelectedIndex < 0 || cpu.SelectedItem is not int assetLimit) return;
+            int graphics;
+            if (choice.SelectedIndex < presets.Length) graphics = presets[choice.SelectedIndex];
+            else if (!int.TryParse(custom.Text, NumberStyles.None, CultureInfo.InvariantCulture, out graphics) || graphics is < 512 or > 131072)
+            { status.Text = "Enter a graphics limit from 512 to 131072 MiB."; return; }
+            apply.IsEnabled = false;
+            try
+            {
+                await cache.SetViewerMemoryAsync(graphics, assetLimit);
+                renderer?.Invoke()?.SetGpuMaximum(graphics * 1048576L);
+                ShowUsage();
+            }
+            catch (Exception error) { status.Text = error.Message; }
+            finally { apply.IsEnabled = true; }
+        };
+        void ShowUsage()
+        {
+            status.Text = renderer?.Invoke() is { } service
+                ? $"GPU buffers {service.GpuBytes / 1048576d:N0} / {service.GpuLimitBytes / 1048576d:N0} MiB · Assets {(assets?.UsedBytes ?? 0) / 1048576d:N0} MiB"
+                : "Auto adjusts to the graphics memory available on this device.";
+            status.Text += "\nAsset memory changes take effect on restart.";
+        }
+        void AddRow(string text, params UIElement[] controls)
+        {
+            var row = new StackPanel { Orientation = Orientation.Horizontal, Margin = new Thickness(0, 3, 0, 3) };
+            row.Children.Add(new TextBlock { Text = text, Width = 156, VerticalAlignment = VerticalAlignment.Center });
+            foreach (var control in controls) row.Children.Add(control);
+            panel.Children.Add(row);
+        }
+    }
+
     private async Task RefreshTextAsync()
     {
         location.Text = cache.Location;
         try
         {
-            var values = await Task.Run(() => (Preview: cache.PreviewUsageBytes, Metadata: cache.MetadataUsageBytes, Total:cache.UsageBytes, Free: cache.AvailableBytes));
-            usage.Text = $"Previews {values.Preview / 1048576d:N1} MiB · Metadata {values.Metadata / 1048576d:N1} MiB\nTotal {values.Total / 1048576d:N1} MiB · Free {values.Free / 1073741824d:N1} GiB";
+            var values = await Task.Run(() => (Preview: cache.PreviewUsageBytes, Prepared: cache.PreparedUsageBytes, Metadata: cache.MetadataUsageBytes, Total:cache.UsageBytes, Free: cache.AvailableBytes));
+            usage.Text = $"Previews {values.Preview / 1048576d:N1} MiB · Prepared {values.Prepared / 1048576d:N1} MiB · Metadata {values.Metadata / 1048576d:N1} MiB\nTotal {values.Total / 1048576d:N1} MiB · Free {values.Free / 1073741824d:N1} GiB";
         }
         catch (Exception ex) { usage.Text = ex.Message; }
     }

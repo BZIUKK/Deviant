@@ -164,7 +164,7 @@ public partial class SceneView
         else if (largeLoadDecision is not null) { stage = "Continue loading this scene?"; known = false; }
         var update = new SceneActivityProgress(IsLoading, stage, completed, known ? total : 0);
         var viewportLoading = sectionLoadingActive || renderLoadingActive || scenePipelineActive || regionsLoadingActive || IsStreamingSceneMaterials;
-        var hasGeometry = SceneViewport.VisiblePartCount > 0;
+        var hasGeometry = SceneViewport.HasVisibleGeometry;
         ViewportLoadingOverlay.Visibility = viewportLoading ? Visibility.Visible : Visibility.Collapsed;
         ViewportLoadingOverlay.IsHitTestVisible = false;
         SceneViewport.IsEnabled = !viewportLoading || hasGeometry;

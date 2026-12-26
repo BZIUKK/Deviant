@@ -149,6 +149,7 @@ float4 main(PSInput input) : SV_Target
             + normalize(input.t2) * signedNormal.y);
     }
     float4 diffuse = lerp(input.cDiffuse, input.c, vertColorBlending);
+    if (input.c2.a < -0.5) return float4(InspectionColor(input, normal, diffuse.rgb), diffuse.a);
     float3 view = normalize(input.vEye.xyz);
     float3 color = vLightAmbient.rgb * vMaterialAmbient.rgb + input.c2.rgb;
     for (int i = 0; i < NumLights; ++i)

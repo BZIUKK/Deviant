@@ -18,7 +18,7 @@ namespace Deviant.Desktop;
 
 public partial class AudioWindow : Window, IAssetNavigator
 {
-    private readonly CacheManager cache = new();
+    private readonly CacheManager cache;
     private readonly AliasStore aliases = new();
     private readonly AudioToolPaths tools;
     private readonly Player player = new();
@@ -87,7 +87,8 @@ public partial class AudioWindow : Window, IAssetNavigator
 
     public AudioWindow(CacheManager? cacheManager = null, AliasStore? aliasStore = null, AudioToolPaths? audioTools = null, Player? playbackPlayer = null,IAudioOutputDeviceProvider? outputDeviceProvider=null)
     {
-        if (cacheManager is not null) cache = cacheManager;
+        cache = cacheManager ?? new();
+        renderMemoryBudget = new(cache.AssetMemoryMiB * 1048576L);
         if (aliasStore is not null) aliases = aliasStore;
         cache.RegisterProtectedDirectory(aliases.LibraryRoot);
         if (playbackPlayer is not null) player = playbackPlayer;
@@ -876,7 +877,8 @@ public partial class AudioWindow : Window, IAssetNavigator
     {
         try{await ShowStringsAsync();}catch(Exception error){StatusText.Text=error.Message;}
     }
-    private void Cache_Click(object sender, RoutedEventArgs e) => new AudioCacheWindow(cache, session?.Snapshot.SourceRoot, DrainCacheUsersAsync, ReopenAfterCacheChangeAsync) { Owner = this }.ShowDialog();
+    private void Cache_Click(object sender, RoutedEventArgs e) => new AudioCacheWindow(cache, session?.Snapshot.SourceRoot,
+        DrainCacheUsersAsync, ReopenAfterCacheChangeAsync, () => viewportService, renderMemoryBudget) { Owner = this }.ShowDialog();
 
     private async Task DrainCacheUsersAsync(CancellationToken token)
     {

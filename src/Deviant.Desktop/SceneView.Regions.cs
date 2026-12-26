@@ -75,13 +75,8 @@ public partial class SceneView
             var loaded = await TrackLoadAsync(identity, cancellation.Token);
             cancellation.Token.ThrowIfCancellationRequested();
             if (generation != scenePipelineGeneration || !ReferenceEquals(section, loaded)) throw new OperationCanceledException(cancellation.Token);
-            var regions = await DescribeRegionsAsync(loaded, cancellation.Token);
-            cancellation.Token.ThrowIfCancellationRequested();
-            if (generation != scenePipelineGeneration || !ReferenceEquals(section, loaded)) throw new OperationCanceledException(cancellation.Token);
-            if (regions.Regions.Count == 0) { RenderStatus.Text = "No geometry found"; return; }
-            var selected = regions.Regions.OrderByDescending(region => region.VisibleOccurrenceCount ?? region.OccurrenceCount).ThenBy(region => region.InstanceIdentity.Ordinal).First();
-            ChooseRegion(selected);
-            await LoadRegionAsync(cancellation.Token, maximumPreviewDimension: 256);
+            if (BranchChoice.SelectedItem is null) { RenderStatus.Text = "No scene instances found"; return; }
+            await LoadRegionAsync(cancellation.Token, SceneRenderScope.Scene);
         }
         catch (OperationCanceledException) { SetActivityTerminal("Cancelled"); throw; }
         catch { SetActivityTerminal("Failed"); throw; }
@@ -151,7 +146,9 @@ public partial class SceneView
             updatingRegions = true;
             try { RenderRegionChoice.ItemsSource = result.Regions.Select(region => new SceneRegionChoice(region)).ToArray(); }
             finally { updatingRegions = false; }
-            Advanced.Text = FormatIssues(result.Issues);
+            Advanced.Text = renderSnapshot is { } snapshot
+                ? FormatCoverage(snapshot) + "\n" + FormatIssues(snapshot.Issues.Concat(result.Issues).Concat(SceneViewport.RendererIssues))
+                : FormatIssues(result.Issues);
             return result;
         }
         finally { regionsLoadingActive = false; UpdateLoadingProgress(); }
@@ -193,11 +190,9 @@ public partial class SceneView
         scenePipelineActive = true; UpdateRegionButtons(); UpdateLoadingProgress();
         try
         {
-            var regions = await DescribeRegionsAsync(loaded, cancellation.Token);
             cancellation.Token.ThrowIfCancellationRequested();
             if (generation != scenePipelineGeneration || !ReferenceEquals(section, loaded)) throw new OperationCanceledException(cancellation.Token);
-            if (regions.Regions.Count == 0) { RenderStatus.Text = "No geometry found"; return; }
-            if (BranchChoice.SelectedItem is null) ChooseRegion(regions.Regions.OrderByDescending(region => region.VisibleOccurrenceCount ?? region.OccurrenceCount).First());
+            if (BranchChoice.SelectedItem is null) { RenderStatus.Text = "No scene instances found"; return; }
             await LoadRegionAsync(cancellation.Token, SceneRenderScope.Scene);
         }
         catch (OperationCanceledException) { SetActivityTerminal("Cancelled"); throw; }
@@ -205,6 +200,52 @@ public partial class SceneView
         finally
         {
             if (generation == scenePipelineGeneration) { scenePipelineActive = false; UpdateLoadingProgress(); UpdateRegionButtons(); }
+        }
+    }
+
+    private async void FindRegions_Click(object sender, RoutedEventArgs e)
+    {
+        var loaded = section;
+        if (loaded is null) return;
+        scenePipelineCancellation?.Cancel();
+        var previous = scenePipelineTask;
+        var generation = ++scenePipelineGeneration;
+        try { await previous; } catch (OperationCanceledException) { } catch { }
+        if (generation != scenePipelineGeneration || !ReferenceEquals(section, loaded)) return;
+        using var own = CancellationTokenSource.CreateLinkedTokenSource(lifetime.Token);
+        scenePipelineCancellation = own;
+        var task = FindRegionsCoreAsync(loaded, own.Token, generation);
+        scenePipelineTask = task;
+        try { await task; }
+        catch (OperationCanceledException) { if (generation == scenePipelineGeneration) SetActivityTerminal("Cancelled"); }
+        catch (Exception error) { if (generation == scenePipelineGeneration) { RenderStatus.Text = error.Message; SetActivityTerminal("Failed"); } }
+        finally
+        {
+            if (ReferenceEquals(scenePipelineTask, task)) scenePipelineTask = Task.CompletedTask;
+            if (ReferenceEquals(scenePipelineCancellation, own)) scenePipelineCancellation = null;
+        }
+    }
+
+    private async Task FindRegionsCoreAsync(SceneLoadedSection loaded, CancellationToken token, long generation)
+    {
+        activityTerminalStage = null;
+        scenePipelineActive = true;
+        UpdateRegionButtons(); UpdateLoadingProgress();
+        try
+        {
+            var regions = await DescribeRegionsAsync(loaded, token);
+            token.ThrowIfCancellationRequested();
+            if (generation != scenePipelineGeneration || !ReferenceEquals(section, loaded)) return;
+            if (regions.Regions.Count == 0) RenderStatus.Text = "No regions found";
+            else RenderStatus.Text = "Choose a region";
+        }
+        finally
+        {
+            if (generation == scenePipelineGeneration)
+            {
+                scenePipelineActive = false;
+                UpdateLoadingProgress(); UpdateRegionButtons();
+            }
         }
     }
 
@@ -238,11 +279,14 @@ public partial class SceneView
         try { RenderRegionChoice.ItemsSource = null; }
         finally { updatingRegions = false; }
         LoadAllButton.IsEnabled = false;
+        FindRegionsButton.IsEnabled = false;
     }
     private void UpdateRegionButtons()
     {
         LoadRegionButton.IsEnabled = !scenePipelineActive && !renderLoadingActive && section is not null && BranchChoice.SelectedItem is not null && RenderProvider is not null;
         LoadAllButton.IsEnabled = !scenePipelineActive && !renderLoadingActive && section is not null &&
-            (RegionProvider is not null || RegionProviderWithLargeData is not null) && RenderProvider is not null;
+            BranchChoice.SelectedItem is not null && RenderProvider is not null;
+        FindRegionsButton.IsEnabled = !scenePipelineActive && !renderLoadingActive && section is not null &&
+            (RegionProvider is not null || RegionProviderWithLargeData is not null);
     }
 }

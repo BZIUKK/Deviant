@@ -114,7 +114,7 @@ public static class PreparedSceneCodec
     }
 
     public static async Task<bool> ValidateAsync(string path, string key, SourceRevision revision, CancellationToken token = default,
-        AssetMemoryBudget? budget = null)
+        AssetMemoryBudget? budget = null, bool checkViewerCapacity = false)
     {
         try
         {
@@ -130,7 +130,13 @@ public static class PreparedSceneCodec
             if (manifest.Key != key || manifest.Revision != revision || manifest.OwnedBytes is < 1 or > MaximumOwnedBytes ||
                 manifest.MeshCount is < 0 or > NativeModelSession.MaximumLargeSelections ||
                 manifest.Textures is null || manifest.Textures.Any(row => !row.ValidMetadata()) || !MaterialsComplete(manifest)) return false;
-            if (manifest.RequiredMaterialKeys is null && !LegacyMaterialReferencesComplete(reader, manifest, budget, token)) return false;
+            long viewerBytes = 0;
+            if ((manifest.RequiredMaterialKeys is null || checkViewerCapacity) &&
+                !InspectGeometry(reader, manifest, budget, token, out viewerBytes)) return false;
+            // Preflight the vertex and index arrays before hashing the entire texture payload.
+            if (checkViewerCapacity && budget is not null &&
+                manifest.OwnedBytes > budget.MaximumBytes - budget.UsedBytes + scratch!.Bytes - viewerBytes)
+                throw new ArchiveException("AssetMemoryLimit", "The prepared scene needs more memory for its geometry.");
             file.Position = 0;
             using var hash = IncrementalHash.CreateHash(HashAlgorithmName.SHA256);
             var buffer = new byte[128 * 1024];
@@ -145,6 +151,7 @@ public static class PreparedSceneCodec
             var expected = new byte[32]; await file.ReadExactlyAsync(expected, token).ConfigureAwait(false);
             return CryptographicOperations.FixedTimeEquals(hash.GetHashAndReset(), expected);
         }
+        catch (ArchiveException error) when (error.Code == "AssetMemoryLimit") { throw; }
         catch (Exception error) when (error is IOException or JsonException or ArgumentException or OverflowException) { return false; }
     }
 
@@ -361,9 +368,10 @@ public static class PreparedSceneCodec
             (manifest.RequiredMaterialKeys is null || manifest.RequiredMaterialKeys.All(available.Contains));
     }
 
-    private static bool LegacyMaterialReferencesComplete(BinaryReader reader, Manifest manifest, AssetMemoryBudget? budget,
-        CancellationToken token)
+    private static bool InspectGeometry(BinaryReader reader, Manifest manifest, AssetMemoryBudget? budget,
+        CancellationToken token, out long viewerBytes)
     {
+        viewerBytes = manifest.Occurrences.LongLength * 384;
         var available = manifest.Materials.Select(row => row.Asset.Identity.Key).ToHashSet(StringComparer.Ordinal);
         for (int index = 0; index < manifest.MeshCount; index++)
         {
@@ -379,13 +387,18 @@ public static class PreparedSceneCodec
             {
                 token.ThrowIfCancellationRequested();
                 SkipBytes(Count(reader, MaximumMetadataBytes));
-                SkipValues(12); SkipValues(4);
+                int vertices = Count(reader, 16_777_216);
+                SkipBytes(vertices * 12L);
+                int indices = Count(reader, 16_777_216);
+                SkipBytes(indices * 4L);
                 if (reader.ReadBoolean()) SkipValues(12);
                 if (reader.ReadBoolean()) SkipValues(16);
                 int sets = reader.ReadInt32();
                 if (sets is < -1 or > 16) throw new InvalidDataException("The texture coordinate count is invalid.");
                 for (int set = 0; set < sets; set++) SkipValues(8);
-                if (reader.ReadBoolean()) SkipValues(16);
+                bool colors = reader.ReadBoolean();
+                if (colors) SkipValues(16);
+                viewerBytes = checked(viewerBytes + vertices * (colors ? 96L : 80L) + indices * 4L);
             }
         }
         return true;
