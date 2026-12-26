@@ -555,6 +555,7 @@ public sealed partial class FeatureStore
                 ON character_projection_group_history(revision,name_profile,actor,classification_profile,watermark);
             """;
         schema.ExecuteNonQuery();
+        InitializeModelInventory();
     }
 
     private void InitializeCharacterProjectionForAssetWrites()

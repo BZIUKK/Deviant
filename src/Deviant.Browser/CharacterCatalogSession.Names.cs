@@ -17,6 +17,27 @@ public sealed partial class CharacterCatalogSession
     private string NameEntryFeatureKey(ResourceIdentity identity) => $"{NameCollection}/item/{identity.Key}";
     private string NameOwnerKey(ResourceIdentity catalog, ResourceIdentity owner) => $"{NameCollection}/owner/{catalog.Key}/{owner.Key}";
     private string NameCheckpointKey(ResourceIdentity catalog) => $"{NameCollection}/catalog/{catalog.Key}";
+    private string InventoryCoverageProfile => $"{NameIndexVersion}/{RigInventoryProfile}/{InventoryNameSeedVersion}/{modelEntryVersion}";
+
+    // These receipts cover inventory only. Selection still verifies the member,
+    // references and full bindings against the pinned source.
+    public async Task<IReadOnlyList<int>> ReadInventoryCoverageAsync(CancellationToken token = default)
+    {
+        EnsureAvailable();
+        token.ThrowIfCancellationRequested();
+        if (features is null || !snapshot.IndexStamp.Reliable || !MetadataCacheSourcePolicy.CanReuseStampHead(snapshot))
+            return [];
+        using var linked = CancellationTokenSource.CreateLinkedTokenSource(token, lifetime.Token);
+        using var timing = AssetLoadDiagnostics.Measure("ModelInventoryCoverage");
+        await references.ValidateSnapshotAsync(linked.Token).ConfigureAwait(false);
+        ValidateCurrentSourceStamps();
+        using var scratch = memoryBudget.Reserve(checked(4096L + references.CatalogIdentities.Count * 512L),
+            "model inventory coverage");
+        var indexes = features.ReadModelInventoryGroups(references.CatalogIdentities, InventoryCoverageProfile, linked.Token);
+        linked.Token.ThrowIfCancellationRequested();
+        ValidateCurrentSourceStamps();
+        return indexes;
+    }
 
     private sealed record NameOwnerManifest(SourceRevision Revision, ResourceIdentity CatalogIdentity,
         ResourceIdentity OwnerIdentity, string? ReferenceTableSha256, IReadOnlyList<SourceExtent> OwnerExtents,
@@ -332,6 +353,7 @@ public sealed partial class CharacterCatalogSession
             using var publicationReservations = new ReservationGroup();
             long publicationBytes = 0;
             bool complete = true;
+            bool allEntriesSaved = true;
             foreach (var owner in targets)
             {
                 token.ThrowIfCancellationRequested();
@@ -340,6 +362,7 @@ public sealed partial class CharacterCatalogSession
                 var members = candidate.ModelIdentities.Distinct().ToArray();
                 memberCounts.Add(members.Length);
                 var available = members.Where(persisted.Contains).ToArray();
+                allEntriesSaved &= members.Length == available.Length;
                 var unsupported = members.Count(identity => !persisted.Contains(identity) ||
                     entryByIdentity[identity] is { } entry &&
                     (!entry.SourceSummary.Complete || entry.Bindings.Any(binding => binding.Diagnostic is not null ||
@@ -369,7 +392,10 @@ public sealed partial class CharacterCatalogSession
             try { publicationReservations.Add(memoryBudget.Reserve(checked(checkpoint.Utf8ByteCount * 2L), "name checkpoint publication")); }
             catch (ArchiveException error) when (error.Code == "AssetMemoryLimit") { continue; }
             publication.Add(checkpoint);
-            features.SaveBoundedBatch(publication, token);
+            if (inventoryOnly && allEntriesSaved && snapshot.IndexStamp.Reliable && MetadataCacheSourcePolicy.CanReuseStampHead(snapshot))
+                features.SaveModelInventoryGroup(context.Identity, targets, InventoryCoverageProfile, publication, token);
+            else
+                features.SaveBoundedBatch(publication, token);
             covered.Add(context.Identity);
         }
         return new(persisted, covered);
@@ -577,7 +603,8 @@ public sealed partial class CharacterCatalogSession
             var metadata = new Dictionary<string, string>(full.Descriptor.Metadata, StringComparer.Ordinal)
             {
                 ["model.inventory-only"] = "true",
-                ["model.name-profile"] = NameIndexVersion
+                ["model.name-profile"] = NameIndexVersion,
+                ["model.inventory-profile"] = full.SourceSummary.OwnerNativeType == 2013 ? RigInventoryProfile : InventoryProfile
             };
             var seedEntry = full with
             {
@@ -601,7 +628,7 @@ public sealed partial class CharacterCatalogSession
             lease.EnsureUnchanged();
             await references.ValidateSnapshotAsync(token).ConfigureAwait(false);
             ValidateCurrentSourceStamps();
-            _ = store.PublishBoundedAssetWithEvidence(new(names, full.Descriptor), [detail], token);
+            _ = store.PublishVerifiedModelDetails(new(names, full.Descriptor), detail, InventoryCoverageProfile, token);
         }
     }
 }

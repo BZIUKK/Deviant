@@ -76,6 +76,8 @@ public sealed partial class NativeMaterialReader
         var vector = left.Kind == ValueKind.Matrix2 ? right : left;
         var m = ToNode(matrix); var v = ToNode(vector);
         if (m is null || v?.ValueType != MaterialValueType.Vector2) return Value.Unknown;
+        if (m.Arguments is [{ Constants: [1f] }, { Constants: [0f] }, { Constants: [0f] }, { Constants: [1f] }])
+            return vector;
         MaterialExpression Component(MaterialExpression node, int index) =>
             new(MaterialExpressionOperation.Swizzle, MaterialValueType.Scalar, [node], Components: "rgba"[index].ToString());
         MaterialExpression Mul(int mi, int vi) => new(MaterialExpressionOperation.Multiply, MaterialValueType.Scalar, [Component(m, mi), Component(v, vi)]);
@@ -86,14 +88,22 @@ public sealed partial class NativeMaterialReader
     }
     private static Value PureCall(string name, IReadOnlyList<Value> arguments)
     {
+        // Keep zero-rotation texture transforms out of the expression budget.
+        if (arguments is [{ Kind: ValueKind.Constant, Numbers: [0f] }])
+        {
+            if (name == "sin") return new(ValueKind.Constant, [0f]);
+            if (name == "cos") return new(ValueKind.Constant, [1f]);
+        }
         if (name is "mix" or "clamp" or "pow" or "min" or "max" or "abs" or "sin" or "cos" or
-            "floor" or "fract" or "step" or "smoothstep" or "saturate" or "sqrt" or "lessThan")
+            "floor" or "fract" or "step" or "smoothstep" or "saturate" or "sqrt" or "lessThan" or "greaterThanEqual")
         {
             var widths = arguments.Select(value => value.Width != 0 ? value.Width : (int)(ToNode(value)?.ValueType ?? 0)).ToArray();
             if (!ValidCallWidths(name, widths)) return Value.Unknown;
         }
         if (name == "lessThan" && arguments.Count == 2)
             return Binary("-", new(ValueKind.Constant, [1]), PureCall("step", [arguments[1], arguments[0]]));
+        if (name == "greaterThanEqual" && arguments.Count == 2)
+            return PureCall("step", [arguments[1], arguments[0]]);
         if (arguments.Any(value => value.Kind == ValueKind.Lanes) && name is
             "mix" or "clamp" or "pow" or "min" or "max" or "abs" or "sin" or "cos" or
             "floor" or "fract" or "step" or "smoothstep" or "saturate" or "sqrt" or "lessThan")
@@ -148,7 +158,7 @@ public sealed partial class NativeMaterialReader
             "step" => widths.Count == 2 && (widths[0] == 1 || widths[0] == widths[1]),
             "min" or "max" => widths.Count == 2 && (widths[1] == 1 || widths[0] == widths[1]),
             "pow" => widths.Count == 2 && widths[0] == widths[1],
-            "lessThan" => widths.Count == 2 && widths[0] > 1 && widths[0] == widths[1],
+            "lessThan" or "greaterThanEqual" => widths.Count == 2 && widths[0] > 1 && widths[0] == widths[1],
             _ => widths.Count == 1
         };
     }
@@ -295,7 +305,13 @@ public sealed partial class NativeMaterialReader
             var discardConsumesAlpha = resultVariable is not null &&
                 DiscardConditionConsumesAlpha(main, resultVariable);
             var identityCalls = SourceIdentityCalls(source.Tokens);
+            var functions = ReadShaderFunctions(source.Tokens);
+            var colorSamplers = FindColorSamplers(functions);
             var values = new Dictionary<string, Value>(StringComparer.Ordinal);
+            if (UsesField(body, 0, body.Count, "Surface", "fVsCameraDir") &&
+                Calls(main, "ComputeSurface") && Function(source.Tokens, "ComputeSurface") is { } surface &&
+                HasViewEyeDirection(surface))
+                values["Surface.fVsCameraDir"] = InputValue(MaterialInput.ViewSpaceEyeDirection);
             SeedScalarFields(source.Tokens, layout, values, highlightSwitch);
             for (var i = 0; i < layout.ArrayConstants.Count; i++)
             {
@@ -315,8 +331,9 @@ public sealed partial class NativeMaterialReader
             var zeroAlphaCoverage = false;
             if (transparency is not null && transparencyVariable is not null && Calls(main, "ComputeTransparencyHypershade"))
             {
-                var transparencyDepth = TryProjectionDepthSource(source.Tokens, transparency, ProjectionDepthNormalizationDistance);
-                EvaluateSurfaceBody(transparency, values, source.Source, identityCalls, token, transparencyDepth);
+                var transparencyDepth = TryProjectionDepthSource(source.Tokens, transparency, ProjectionDepthNormalizationDistance, functions);
+                EvaluateSurfaceBody(transparency, values, source.Source, identityCalls, token, transparencyDepth,
+                    colorSamplers: colorSamplers);
                 transparencyOpacity = FindOutput(values, "transparency");
                 transparencyCutoff = FindOutput(values, "alphaTestValue");
                 consumesTransparency = DirectPixelAlphaConsumer(source.Tokens, main, transparencyVariable, "ComputeTransparencyHypershade");
@@ -330,10 +347,10 @@ public sealed partial class NativeMaterialReader
             var normal = Function(source.Tokens, "ComputeNormalMap");
             if (normal is not null)
             {
-                var normalDepth = TryProjectionDepthSource(source.Tokens, normal, ProjectionDepthNormalizationDistance);
+                var normalDepth = TryProjectionDepthSource(source.Tokens, normal, ProjectionDepthNormalizationDistance, functions);
                 EvaluateSurfaceBody(normal, values, source.Source, identityCalls, token, normalDepth);
             }
-            var surfaceDepth = TryProjectionDepthSource(source.Tokens, body, ProjectionDepthNormalizationDistance);
+            var surfaceDepth = TryProjectionDepthSource(source.Tokens, body, ProjectionDepthNormalizationDistance, functions);
             if (hasNormalBinding)
             {
                 values["Surface.fVsNormal"] = InputValue(MaterialInput.ViewShadingNormal);
@@ -341,7 +358,7 @@ public sealed partial class NativeMaterialReader
             }
             bool tangentDecode = Calls(body, "ComputeNormal") &&
                 Function(source.Tokens, "ComputeNormal") is { } decoder && StandardNormalDecode(source.Tokens, decoder);
-            EvaluateSurfaceBody(body, values, source.Source, identityCalls, token, surfaceDepth, tangentDecode);
+            EvaluateSurfaceBody(body, values, source.Source, identityCalls, token, surfaceDepth, tangentDecode, colorSamplers);
             var localColor = FindOutput(values, "baseColor", "bcbaseColor", "diffuseColor", "color");
             var localOpacity = directPixelAlpha || discardConsumesAlpha
                 ? FindOutput(values, "transparency") : consumesTransparency || testsTransparency || zeroAlphaCoverage ? transparencyOpacity : Value.Unknown;
@@ -969,9 +986,74 @@ public sealed partial class NativeMaterialReader
                 result.Add(tokens[i].Text);
         return result;
     }
+    // Some programs wrap a texture fetch in a local surface and return its RGB.
+    // Match the complete function and parameter flow, never the generated name.
+    private static Dictionary<string, int>? FindColorSamplers(ShaderFunction[] functions)
+    {
+        Dictionary<string, int>? samplers = null;
+        foreach (var function in functions)
+        {
+            if (function.ReturnType != "vec3" || function.ParameterTypes is not ["vec2", "S_MATERIAL"] ||
+                function.Body.Count != 51 || functions.Count(other => other.Name == function.Name) != 1) continue;
+            var body = function.Body;
+            string uv = function.ParameterNames[0], material = function.ParameterNames[1];
+            string surface = body[1].Text, rgb = body[10].Text, sample = body[13].Text, field = body[25].Text;
+            if (!IsIdentifier(surface) || !IsIdentifier(rgb) || !IsIdentifier(sample) ||
+                new[] { uv, material, surface, rgb, sample }.Distinct(StringComparer.Ordinal).Count() != 5 ||
+                !field.StartsWith('s') || !int.TryParse(field.AsSpan(1), NumberStyles.None,
+                    CultureInfo.InvariantCulture, out var slot)) continue;
+            string[] expected = [
+                "S_SURFACE", surface, ";", surface, ".", "fUv0", "=", uv, ";",
+                "vec3", rgb, ";", "vec4", sample, ";",
+                sample, "=", "texture", "(", "sampler2D", "(", "g_rb2DTextures", "[", material, ".", field,
+                "+", "glslHack", "]", ".", "rHandle", ".", "xy", ")", ",", surface, ".", "fUv0", ")", ";",
+                rgb, ".", "rgb", "=", sample, ".", "rgb", ";", "return", rgb, ";"
+            ];
+            if (body.Select(t => t.Text).SequenceEqual(expected, StringComparer.Ordinal))
+                (samplers ??= new(StringComparer.Ordinal)).Add(function.Name, slot);
+        }
+        return samplers;
+    }
+
+    private static bool HasViewEyeDirection(List<Token> surface)
+    {
+        string[] expected = ["Surface", ".", "fVsCameraDir", "=", "normalize", "(", "-", "Surface", ".", "fVsPosition", ")", ";"];
+        var found = false;
+        for (var i = 0; i + 3 < surface.Count; i++)
+        {
+            if (surface[i].Text != "Surface" || surface[i + 1].Text != "." || surface[i + 2].Text != "fVsCameraDir") continue;
+            if (!IsAssignmentOperator(surface[i + 3].Text)) continue;
+            if (found || IsConditionalWrite(surface, i) ||
+                !surface.Skip(i).Take(expected.Length).Select(t => t.Text).SequenceEqual(expected)) return false;
+            found = true;
+        }
+        return found;
+    }
+
+    // Fold only the exact two-arm copy emitted for scalar material switches.
+    // Any dynamic input, extra statement or different target retains the
+    // ordinary conservative conditional handling.
+    private static bool TryConstantCopy(List<Token> body, int at, Dictionary<string, Value> values,
+        out string target, out Value selected)
+    {
+        target = "";
+        selected = Value.Unknown;
+        if (at + 19 >= body.Count) return false;
+        string T(int offset) => body[at + offset].Text;
+        if (T(1) != "(" || T(3) != "==" || T(5) != ")" || T(6) != "{" || T(8) != "=" ||
+            T(10) != ";" || T(11) != "}" || T(12) != "else" || T(13) != "{" || T(14) != T(7) ||
+            T(15) != "=" || T(17) != ";" || T(18) != "}" || T(19) != ";" ||
+            !IsIdentifier(T(7)) || !IsIdentifier(T(9)) || !IsIdentifier(T(16)) ||
+            ReadValue(T(2), values) is not { Kind: ValueKind.Constant, Numbers: [var left] } ||
+            ReadValue(T(4), values) is not { Kind: ValueKind.Constant, Numbers: [var right] }) return false;
+        target = T(7);
+        selected = ReadValue(left == right ? T(9) : T(16), values);
+        return true;
+    }
+
     private static void EvaluateSurfaceBody(List<Token> body, Dictionary<string, Value> values, StoredGlslSource source,
         IReadOnlySet<string> identityCalls, CancellationToken token, ProjectionDepthSource? projectionDepth = null,
-        bool tangentDecode = false)
+        bool tangentDecode = false, IReadOnlyDictionary<string, int>? colorSamplers = null)
     {
         var scopes = new Stack<(bool Conditional, Dictionary<string, Dictionary<string, Value>> Locals)>();
         scopes.Push((false, new(StringComparer.Ordinal)));
@@ -979,6 +1061,17 @@ public sealed partial class NativeMaterialReader
         for (var cursor = 0; cursor < body.Count; cursor++)
         {
             token.ThrowIfCancellationRequested(); var current = body[cursor];
+            if (current.Text == "if" && !pendingConditional && !scopes.Peek().Conditional && statement.Count == 0 &&
+                TryConstantCopy(body, cursor, values, out var target, out var selected))
+            {
+                statements += 2;
+                if (statements > MaximumFunctionStatements) throw new GraphException("MaterialStatementLimit");
+                foreach (var key in values.Keys.Where(key => key.StartsWith(target + ".", StringComparison.Ordinal)).ToArray())
+                    values.Remove(key);
+                values[target] = selected;
+                cursor += 19;
+                continue;
+            }
             if (current.Text is "if" or "for" or "while" or "switch")
             {
                 pendingConditional = true; statement.Clear();
@@ -1023,7 +1116,7 @@ public sealed partial class NativeMaterialReader
                     value = projectionDepth is not null && key == projectionDepth.DepthVariable && statement[equals].Text == "="
                         ? new(ValueKind.PassDepthSample)
                         : new Expression(statement.Skip(equals + 1).ToList(), values, identityCalls,
-                            projectionDepth?.LinearizeFunction, projectionDepth?.NormalizationDistance, tangentDecode).Read();
+                            projectionDepth?.LinearizeFunction, projectionDepth?.NormalizationDistance, tangentDecode, colorSamplers).Read();
                 }
                 catch (GraphException error) when (error.Message == "MaterialExpressionUnsupported") { value = Value.Unknown; }
                 if (pendingConditional || scopes.Peek().Conditional) value = Value.Unknown;

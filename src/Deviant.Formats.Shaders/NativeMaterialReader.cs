@@ -11,7 +11,7 @@ namespace Deviant.Formats.Shaders;
 /// <summary>Recognizes bounded stored material graphs and retains every native texture reference.</summary>
 public sealed partial class NativeMaterialReader
 {
-    public const string Version = "native-material-14";
+    public const string Version = "native-material-15";
     public bool UseSerializedScalarInitialValues { get; init; }
     public float? ProjectionDepthNormalizationDistance { get; init; }
     public IReadOnlyList<Vector3>? JointWorldPositions { get; init; }
@@ -499,7 +499,8 @@ public sealed partial class NativeMaterialReader
     }
 
     private sealed class Expression(List<Token> tokens, Dictionary<string, Value> values, IReadOnlySet<string>? identityCalls = null,
-        string? linearizedDepthFunction = null, float? normalizationDistance = null, bool tangentDecode = false)
+        string? linearizedDepthFunction = null, float? normalizationDistance = null, bool tangentDecode = false,
+        IReadOnlyDictionary<string, int>? colorSamplers = null)
     {
         private int cursor;
         private int nodes;
@@ -540,6 +541,17 @@ public sealed partial class NativeMaterialReader
             if (float.TryParse(name.TrimEnd('f', 'F'), NumberStyles.Float, CultureInfo.InvariantCulture, out var number))
                 return float.IsFinite(number) ? new(ValueKind.Constant, [number]) : Value.Unknown;
             if (name == "texture" && Peek("(")) return Postfix(Sample(depth + 1));
+            if (colorSamplers is not null && Peek("(") && colorSamplers.TryGetValue(name, out var slot))
+            {
+                cursor++;
+                var uv = ToNode(ReadBinary(0, depth + 1));
+                Need(","); Need("Material"); Need(")");
+                if (uv?.ValueType != MaterialValueType.Vector2) return Value.Unknown;
+                var sample = new MaterialExpression(MaterialExpressionOperation.TextureSample,
+                    MaterialValueType.Vector4, [uv], TextureSlot: slot);
+                return Postfix(ExpressionValue(new(MaterialExpressionOperation.Swizzle,
+                    MaterialValueType.Vector3, [sample], Components: "rgb")));
+            }
             if (tangentDecode && name == "ComputeNormal" && Peek("("))
             {
                 cursor++;
@@ -567,6 +579,8 @@ public sealed partial class NativeMaterialReader
                 cursor++; var arguments = new List<Value>();
                 do { arguments.Add(ReadBinary(0, depth + 1)); if (!Peek(",")) break; cursor++; } while (arguments.Count <= 4);
                 Need(")");
+                if (name == "float" && arguments.Count == 1 && ToNode(arguments[0])?.ValueType == MaterialValueType.Scalar)
+                    return Postfix(arguments[0]);
                 if (name == linearizedDepthFunction && arguments.Count == 2 &&
                     arguments[0].Kind == ValueKind.PassDepthSample && arguments[1].Kind == ValueKind.ProjectionSetup &&
                     normalizationDistance is > 0 && float.IsFinite(normalizationDistance.Value))

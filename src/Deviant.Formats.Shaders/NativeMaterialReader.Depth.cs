@@ -2,19 +2,18 @@ namespace Deviant.Formats.Shaders;
 
 public sealed partial class NativeMaterialReader
 {
-    private sealed record DepthFunction(string Name, string ReturnType, string[] ParameterTypes,
+    private sealed record ShaderFunction(string Name, string ReturnType, string[] ParameterTypes,
         string[] ParameterNames, IReadOnlyList<Token> Body);
 
     private sealed record ProjectionDepthSource(string LinearizeFunction, string DepthVariable,
         float NormalizationDistance);
 
     private static ProjectionDepthSource? TryProjectionDepthSource(IReadOnlyList<Token> module,
-        IReadOnlyList<Token> body, float? normalizationDistance)
+        IReadOnlyList<Token> body, float? normalizationDistance, ShaderFunction[] functions)
     {
         if (normalizationDistance is not { } distance || !float.IsFinite(distance) || distance <= 0)
             return null;
 
-        var functions = DepthFunctions(module);
         var linearizers = functions.Where(function => function.ReturnType == "float" &&
             function.ParameterTypes.SequenceEqual(["float", "vec3"], StringComparer.Ordinal) &&
             IsLinearizeDepthBody(function)).ToArray();
@@ -66,9 +65,9 @@ public sealed partial class NativeMaterialReader
         return new(linearizer.Name, depthVariable, distance);
     }
 
-    private static DepthFunction[] DepthFunctions(IReadOnlyList<Token> tokens)
+    private static ShaderFunction[] ReadShaderFunctions(IReadOnlyList<Token> tokens)
     {
-        var result = new List<DepthFunction>();
+        var result = new List<ShaderFunction>();
         var braceDepth = 0;
         for (var index = 0; index + 2 < tokens.Count; index++)
         {
@@ -108,7 +107,7 @@ public sealed partial class NativeMaterialReader
         return result.ToArray();
     }
 
-    private static bool IsLinearizeDepthBody(DepthFunction function)
+    private static bool IsLinearizeDepthBody(ShaderFunction function)
     {
         if (function.Body.Count != 18) return false;
         var depth = function.ParameterNames[0];
@@ -119,11 +118,11 @@ public sealed partial class NativeMaterialReader
         return function.Body.Select(token => token.Text).SequenceEqual(expected, StringComparer.Ordinal);
     }
 
-    private static bool IsFloatIdentityBody(DepthFunction function) =>
+    private static bool IsFloatIdentityBody(ShaderFunction function) =>
         function.Body.Count == 3 && function.Body[0].Text == "return" &&
         function.Body[1].Text == function.ParameterNames[0] && function.Body[2].Text == ";";
 
-    private static bool IsBindlessDepthDecoderBody(DepthFunction function, IReadOnlySet<string> identityFunctions)
+    private static bool IsBindlessDepthDecoderBody(ShaderFunction function, IReadOnlySet<string> identityFunctions)
     {
         if (function.Body.Count != 20 || function.Body[0].Text != "return") return false;
         var identity = function.Body[1].Text;

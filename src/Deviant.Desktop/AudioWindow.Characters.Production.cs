@@ -146,8 +146,21 @@ public partial class AudioWindow
                 charactersView.SetStatus("Indexing paused");
                 return;
             }
-            var attemptedCatalogs = new HashSet<int>(inventoriedCharacterCatalogs);
             int total = references.CatalogIdentities.Count;
+            if (requestedIdentity is null && !indexMore && inventoriedCharacterCatalogs.Count == 0)
+            {
+                var restored = await Task.Run(() => catalog.ReadInventoryCoverageAsync(token), token);
+                token.ThrowIfCancellationRequested();
+                if (!IsCurrent()) return;
+                inventoriedCharacterCatalogs.UnionWith(restored);
+                if (inventoriedCharacterCatalogs.Count == total)
+                {
+                    nextCharacterCatalogIndex = total;
+                    charactersView.SetStatus($"{total:N0} of {total:N0} groups indexed");
+                    return;
+                }
+            }
+            var attemptedCatalogs = new HashSet<int>(inventoriedCharacterCatalogs);
             if (requestedIdentity is null && !charactersView.ShowsModels && characterPriority is null &&
                 attemptedCatalogs.Count < total)
             {

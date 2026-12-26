@@ -98,6 +98,10 @@ public sealed partial class FeatureStore
 
     /// <summary>Commits already bounded feature payloads in one transaction.</summary>
     public void SaveBoundedBatch(IReadOnlyList<BoundedFeatureWrite> writes, CancellationToken token = default)
+        => SaveBoundedBatchCore(writes, null, token);
+
+    private void SaveBoundedBatchCore(IReadOnlyList<BoundedFeatureWrite> writes,
+        Action<SqliteTransaction>? afterWrite, CancellationToken token)
     {
         ArgumentNullException.ThrowIfNull(writes);
         if (writes.Count == 0) return;
@@ -120,6 +124,7 @@ public sealed partial class FeatureStore
                 key.Value = item.Key; version.Value = item.Version; payload.Value = item.Payload;
                 write.ExecuteNonQuery();
             }
+            afterWrite?.Invoke(transaction);
             token.ThrowIfCancellationRequested();
             transaction.Commit();
             return true;
@@ -144,7 +149,7 @@ public sealed partial class FeatureStore
 
     private IReadOnlySet<ResourceIdentity> PublishBoundedAssetsCore(
         IReadOnlyList<BoundedFeatureAssetWrite> writes, IReadOnlyList<BoundedFeatureWrite> evidence,
-        CancellationToken token)
+        CancellationToken token, string? verifiedInventoryProfile = null)
     {
         ArgumentNullException.ThrowIfNull(writes);
         if (writes.Count == 0) return new HashSet<ResourceIdentity>();
@@ -172,6 +177,11 @@ public sealed partial class FeatureStore
             InitializeCharacterProjectionForAssetWrites();
             using var transaction = connection.BeginTransaction();
             var existing = ReadBoundedAssetStates(preparedAssets, transaction, token);
+            var retainedGroups = verifiedInventoryProfile is not null &&
+                existing.TryGetValue(writes[0].Asset.Identity.Key, out var known) &&
+                known is { ProjectionExists: true, Family: "character-model" }
+                ? CaptureModelGroups(transaction, writes[0].Asset.Identity, verifiedInventoryProfile, token)
+                : null;
             var accepted = new List<int>(writes.Count);
             for (var index = 0; index < writes.Count; index++)
             {
@@ -225,6 +235,8 @@ public sealed partial class FeatureStore
                 assetIndexes.Add(index);
             }
             StoreBoundedAssetRows(preparedAssets, assetIndexes, existing, transaction, token);
+            if (retainedGroups is { Count: > 0 } && accepted.Count == 1)
+                RestoreModelGroups(transaction, retainedGroups, verifiedInventoryProfile!, token);
             token.ThrowIfCancellationRequested();
             transaction.Commit();
             if (assetIndexes.Count > 0) counts.Clear();

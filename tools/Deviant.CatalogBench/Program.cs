@@ -7,6 +7,12 @@ using Deviant.Assets;
 using Deviant.Core;
 using Microsoft.Data.Sqlite;
 
+if (args is ["--check-model-inventory"])
+{
+    await ModelInventoryChecks.RunAsync();
+    return 0;
+}
+
 var options = new Dictionary<string, string>(StringComparer.Ordinal);
 for (var i = 0; i < args.Length; i++)
 {
