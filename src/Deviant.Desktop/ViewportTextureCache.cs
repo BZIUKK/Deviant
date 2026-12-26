@@ -115,6 +115,7 @@ internal sealed class SharedTexturePool<TResource> where TResource : IDisposable
 {
     private readonly Dictionary<TextureContentKey, Entry> entries = [];
     public int Count => entries.Count;
+    public bool Contains(TextureContentKey key) => entries.ContainsKey(key);
 
     public bool TryAcquire(TextureContentKey key, out Lease? lease)
     {

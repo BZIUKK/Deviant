@@ -117,14 +117,15 @@ public sealed class SceneRenderSession : IAsyncDisposable
         var key = CreatePreparedKey(request, Revision);
         if (preparedCache is not null)
         {
+            using var verified = new PreparedSceneCodec.PinnedRead();
             var cached = await preparedCache.TryAcquirePreparedAsync("scenes", key, ".scene",
-                (path, cancellation) => PreparedSceneCodec.ValidateAsync(path, key, Revision, cancellation, budget,
+                (path, cancellation) => verified.ValidateAsync(path, key, Revision, cancellation, budget,
                     checkViewerCapacity: geometryReady is not null && !request.AllowLargeData), token).ConfigureAwait(false);
             if (cached is not null)
             {
                 using var cacheOwner = new RenderResourceGroup();
                 cacheOwner.Add(cached);
-                var result = await PreparedSceneCodec.ReadAsync(cached.Path, key, sourceSession.Session,
+                var result = await verified.ReadAsync(key, sourceSession.Session,
                     snapshot, budget, request.AllowLargeData, token, cacheOwner.AcquireLease).ConfigureAwait(false);
                 try
                 {

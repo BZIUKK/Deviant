@@ -83,19 +83,6 @@ public partial class SceneView : UserControl, IAsyncDisposable
             if (queriesSuspended || !catalogRefreshPending || queryActive || searchTimer.IsEnabled) return;
             await QueryAsync();
         };
-        Hierarchy.ItemContainerGenerator.StatusChanged += (_, _) =>
-        {
-            if (Hierarchy.ItemContainerGenerator.Status != System.Windows.Controls.Primitives.GeneratorStatus.ContainersGenerated ||
-                selectedNode is not { } selected || selectingTree) return;
-            var identity = selected.Identity;
-            _ = Dispatcher.BeginInvoke(DispatcherPriority.Loaded, new Action(() =>
-            {
-                if (selectedNode?.Identity != identity || selectingTree) return;
-                selectingTree = true;
-                try { SelectTreeItem(identity); }
-                finally { selectingTree = false; }
-            }));
-        };
     }
 
     public event EventHandler? SelectedResourceChanged;
@@ -394,6 +381,7 @@ public partial class SceneView : UserControl, IAsyncDisposable
 
     private void BuildHierarchy(SceneLoadedSection loaded)
     {
+        using var timing = AssetLoadDiagnostics.Measure("SceneStructureTree");
         var document = loaded.Result.Value ?? throw new InvalidOperationException("The scene section has no structure.");
         var byId = document.Hierarchy.Nodes.ToDictionary(item => item.Identity);
         var visited = new HashSet<ResourceIdentity>();
@@ -476,26 +464,59 @@ public partial class SceneView : UserControl, IAsyncDisposable
 
     private bool SelectTreeItem(ResourceIdentity identity)
     {
-        Hierarchy.UpdateLayout();
-        return SelectTreeItem(Hierarchy, identity);
-    }
-
-    private static bool SelectTreeItem(ItemsControl parent, ResourceIdentity identity)
-    {
-        foreach (var item in parent.Items.OfType<SceneTreeRow>())
+        if (section?.Result.Value is not { } document) return false;
+        var nodes = document.Hierarchy.Nodes.ToDictionary(node => node.Identity);
+        var path = new Stack<ResourceIdentity>();
+        var visited = new HashSet<ResourceIdentity>();
+        while (visited.Add(identity) && nodes.TryGetValue(identity, out var node))
         {
-            if (parent.ItemContainerGenerator.ContainerFromItem(item) is not TreeViewItem container) continue;
-            if (item.Identity == identity)
+            path.Push(identity);
+            if (node.ParentIdentity is not { } parentId) break;
+            identity = parentId;
+        }
+        ItemsControl parent = Hierarchy;
+        while (path.TryPop(out var id))
+        {
+            var child = parent.Items.OfType<SceneTreeRow>().FirstOrDefault(item => item.Identity == id);
+            if (child is null || RealizeTreeItem(parent, child) is not { } container) return false;
+            if (path.Count == 0)
             {
                 container.IsSelected = true;
                 container.BringIntoView();
                 return true;
             }
             container.IsExpanded = true;
-            container.UpdateLayout();
-            if (SelectTreeItem(container, identity)) return true;
+            parent = container;
         }
         return false;
+    }
+
+    private static TreeViewItem? RealizeTreeItem(ItemsControl parent, object item)
+    {
+        var generator = parent.ItemContainerGenerator;
+        if (generator.ContainerFromItem(item) is TreeViewItem existing) return existing;
+        int index = parent.Items.IndexOf(item);
+        if (index < 0) return null;
+        parent.ApplyTemplate();
+        parent.UpdateLayout();
+        if (generator.ContainerFromIndex(index) is TreeViewItem ready) return ready;
+        if (FindHost(parent) is { } host)
+        {
+            host.BringIndexIntoViewPublic(index);
+            parent.UpdateLayout();
+        }
+        return generator.ContainerFromIndex(index) as TreeViewItem;
+
+        static VirtualizingPanel? FindHost(DependencyObject root)
+        {
+            for (int i = 0; i < System.Windows.Media.VisualTreeHelper.GetChildrenCount(root); i++)
+            {
+                var child = System.Windows.Media.VisualTreeHelper.GetChild(root, i);
+                if (child is VirtualizingPanel { IsItemsHost: true } panel) return panel;
+                if (child is not ItemsControl && FindHost(child) is { } nested) return nested;
+            }
+            return null;
+        }
     }
 
     private string LabelFor(SceneHierarchyNode node)

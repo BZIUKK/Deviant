@@ -77,9 +77,15 @@ public sealed class PreparedTexturePixelSource : ITexturePixelSource, IDisposabl
         return lease is null ? null : await OpenCachedAsync(lease, key, budget, null, token).ConfigureAwait(false);
     }
 
-    public static async Task<PreparedTexturePixelSource> OpenRangeAsync(string path, long offset, int byteLength,
+    public static Task<PreparedTexturePixelSource> OpenRangeAsync(string path, long offset, int byteLength,
         string rgbaSha256, Func<ITexturePixelSource, TextureSurface> surfaceFactory, AssetMemoryBudget budget,
         bool previewWasResized = false, CancellationToken token = default, Func<IDisposable>? acquireBackingOwner = null)
+        => OpenSceneRangeAsync(path, offset, byteLength, rgbaSha256, surfaceFactory, budget, previewWasResized,
+            token, acquireBackingOwner, null);
+
+    internal static async Task<PreparedTexturePixelSource> OpenSceneRangeAsync(string path, long offset, int byteLength,
+        string rgbaSha256, Func<ITexturePixelSource, TextureSurface> surfaceFactory, AssetMemoryBudget budget,
+        bool previewWasResized, CancellationToken token, Func<IDisposable>? acquireBackingOwner, FileStream? verifiedScene)
     {
         ArgumentException.ThrowIfNullOrWhiteSpace(path); ArgumentNullException.ThrowIfNull(surfaceFactory);
         ArgumentNullException.ThrowIfNull(budget); ValidateDigest(rgbaSha256); token.ThrowIfCancellationRequested();
@@ -95,7 +101,13 @@ public sealed class PreparedTexturePixelSource : ITexturePixelSource, IDisposabl
             file = OpenPinned(path);
             var stamp = Capture(file);
             if (offset > stamp.Length - byteLength) throw new InvalidDataException("The prepared pixel range exceeds its file.");
-            using (budget.Reserve(ChunkBytes + 4096L, "texture pixel range validation"))
+            // The whole-scene digest covers this exact file while the read-only pin
+            // remains open. AcquireAsync still verifies each decoded range before use.
+            if (verifiedScene is not null && stamp.Reliable && OperatingSystem.IsWindows())
+            {
+                EnsureIdentity(Capture(verifiedScene), stamp);
+            }
+            else using (budget.Reserve(ChunkBytes + 4096L, "texture pixel range validation"))
             {
                 var buffer = new byte[ChunkBytes];
                 using var hash = IncrementalHash.CreateHash(HashAlgorithmName.SHA256);
@@ -150,19 +162,20 @@ public sealed class PreparedTexturePixelSource : ITexturePixelSource, IDisposabl
                 EnsureIdentity(stamp, Capture(file));
                 reservation = budget.Reserve(checked(ByteLength + 4096), "hydrated texture pixels");
                 pixels = new byte[checked((int)ByteLength)];
-                for (int first = 0; first < pixels.Length; first += ChunkBytes)
+                const int readSize = 1024 * 1024;
+                for (int first = 0; first < pixels.Length; first += readSize)
                 {
                     token.ThrowIfCancellationRequested();
-                    int count = Math.Min(ChunkBytes, pixels.Length - first);
+                    int count = Math.Min(readSize, pixels.Length - first);
                     await ReadAtAsync(file, pixels.AsMemory(first, count), checked(offset + first), token).ConfigureAwait(false);
                 }
-                if (!string.Equals(Hash(pixels, token), RgbaSha256, StringComparison.Ordinal))
-                    throw Changed("The prepared RGBA bytes changed.");
                 EnsureIdentity(stamp, Capture(file));
                 token.ThrowIfCancellationRequested();
             }
             finally { EndRead(); }
-            var result = new TexturePixelLease(pixels!, reservation!); reservation = null;
+            var result = new TexturePixelLease(pixels!, reservation!);
+            result.Verify(RgbaSha256, token);
+            reservation = null;
             return result;
         }
         finally { reservation?.Dispose(); }

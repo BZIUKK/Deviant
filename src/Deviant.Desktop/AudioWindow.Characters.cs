@@ -156,7 +156,8 @@ public partial class AudioWindow
             model.Occurrences.Count == 0 || model.Occurrences.Any(placement => placement.PlacementOrigin != RenderPlacementOrigin.ModelLocal) ||
             model.Meshes.Values.Any(mesh => mesh.Identity.IndexContentId != revision.IndexContentId))
             throw new ArchiveException("CharacterModelMismatch", "The model does not match this workspace.");
-        if (modelView.SnapshotLoadAsyncOverride is null) EnsureViewportService();
+        if (modelView.SnapshotLoadAsyncOverride is null) await EnsureViewportServiceAsync(token);
+        VerifySelection();
         if (ReferenceEquals(ScenesHost.Content, modelView)) ScenesHost.Content = sceneView;
         charactersView.PreviewContent.Content = modelView;
         await modelView.LoadAsync(model, token);

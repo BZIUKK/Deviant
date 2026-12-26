@@ -633,14 +633,42 @@ public sealed partial class NativeMaterialReader
                 if (main[cursor].Text == "(") depth++;
                 else if (main[cursor].Text == ")" && --depth == 0) { close = cursor; break; }
             }
-            if (close < 0 || !UsesField(main, index + 2, close, resultVariable, "transparency") ||
-                !UsesField(main, index + 2, close, resultVariable, "alphaTestValue")) continue;
+            if (close < 0 || !UsesField(main, index + 2, close, resultVariable, "transparency")) continue;
+            if (!UsesField(main, index + 2, close, resultVariable, "alphaTestValue") &&
+                !TestsLocalCutoff(main, index, close, resultVariable, producerFunction)) continue;
             var body = close + 1;
             if (body < main.Count && main[body].Text == "discard") return true;
             if (body + 3 < main.Count && main[body].Text == "{" && main[body + 1].Text == "discard" &&
                 main[body + 2].Text == ";" && main[body + 3].Text == "}") return true;
         }
         return false;
+    }
+
+    // Depth and velocity passes can copy the threshold to a local before testing it.
+    // Accept only a straight-line copy from the same material result, with no
+    // intervening use (including a possible out argument) or conditional override.
+    private static bool TestsLocalCutoff(IReadOnlyList<Token> main, int test, int close,
+        string result, string producer)
+    {
+        if (close != test + 7 || main[test + 2].Text != result || main[test + 3].Text != "." ||
+            main[test + 4].Text != "transparency" || main[test + 5].Text != "<" ||
+            !IsIdentifier(main[test + 6].Text) || IsConditionalWrite(main, test)) return false;
+        string name = main[test + 6].Text;
+        bool produced = false, copied = false;
+        for (int i = 0; i < test; i++)
+        {
+            if (main[i].Text == result && main[i + 1].Text == "=" && main[i + 2].Text == producer)
+                produced = true;
+            if (copied && main[i].Text is "{" or "}") return false;
+            if (main[i].Text != name) continue;
+            if (!produced || copied || i == 0 || i + 5 >= test ||
+                main[i - 1].Text != "float" || main[i + 1].Text != "=" ||
+                main[i + 2].Text != result || main[i + 3].Text != "." ||
+                main[i + 4].Text != "alphaTestValue" || main[i + 5].Text != ";" ||
+                IsConditionalWrite(main, i)) return false;
+            copied = true;
+        }
+        return copied;
     }
 
     private static bool MutatesHypershadeResult(IReadOnlyList<Token> main, string resultVariable, string producerFunction = "ComputeHypershade")

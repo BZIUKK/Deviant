@@ -113,12 +113,54 @@ public static class PreparedSceneCodec
         finally { if (ownsOutput) await file.DisposeAsync().ConfigureAwait(false); }
     }
 
-    public static async Task<bool> ValidateAsync(string path, string key, SourceRevision revision, CancellationToken token = default,
+    public static Task<bool> ValidateAsync(string path, string key, SourceRevision revision, CancellationToken token = default,
         AssetMemoryBudget? budget = null, bool checkViewerCapacity = false)
+        => ValidateCoreAsync(path, key, revision, token, budget, checkViewerCapacity, null);
+
+    // Keep the validated handle open until the reader and all of its pixel ranges
+    // have been established. A path alone cannot identify a validated cache hit.
+    internal sealed class PinnedRead : IDisposable
     {
+        private FileStream? input;
+        private Manifest? manifest;
+        private long geometryStart;
+        private AssetMemoryBudget.Reservation? metadata;
+
+        public Task<bool> ValidateAsync(string path, string key, SourceRevision revision, CancellationToken token,
+            AssetMemoryBudget budget, bool checkViewerCapacity) =>
+            ValidateCoreAsync(path, key, revision, token, budget, checkViewerCapacity, (file, data, offset) =>
+            {
+                metadata = budget.Reserve(checked(offset * 3), "validated scene metadata");
+                input = file;
+                manifest = data;
+                geometryStart = offset;
+            });
+
+        public Task<RenderAssetSnapshot> ReadAsync(string key, ArchiveSourceSession source, ArchiveSnapshot archive,
+            AssetMemoryBudget budget, bool allowLargeData, CancellationToken token, Func<IDisposable> acquireBackingOwner)
+        {
+            var file = input ?? throw new InvalidOperationException("The scene has not been validated.");
+            file.Position = geometryStart;
+            return ReadCoreAsync(file, key, source, archive, budget, allowLargeData, token, acquireBackingOwner,
+                manifest, metadata);
+        }
+
+        public void Dispose()
+        {
+            input?.Dispose(); input = null; manifest = null;
+            metadata?.Dispose(); metadata = null;
+        }
+    }
+
+    private static async Task<bool> ValidateCoreAsync(string path, string key, SourceRevision revision,
+        CancellationToken token, AssetMemoryBudget? budget, bool checkViewerCapacity, Action<FileStream, Manifest, long>? retain)
+    {
+        using var timing = AssetLoadDiagnostics.Measure("PreparedSceneValidation", key);
+        FileStream? file = null;
         try
         {
-            await using var file = File.OpenRead(path);
+            file = new FileStream(path, FileMode.Open, FileAccess.Read, FileShare.Read, 128 * 1024,
+                FileOptions.Asynchronous | FileOptions.SequentialScan);
             if (file.Length is < 48 or > MaximumFileBytes) return false;
             using var reader = new BinaryReader(file, System.Text.Encoding.UTF8, true);
             if (reader.ReadUInt32() != Magic || reader.ReadInt32() != FormatVersion) return false;
@@ -149,15 +191,32 @@ public static class PreparedSceneCodec
                 hash.AppendData(buffer, 0, count); remaining -= count;
             }
             var expected = new byte[32]; await file.ReadExactlyAsync(expected, token).ConfigureAwait(false);
-            return CryptographicOperations.FixedTimeEquals(hash.GetHashAndReset(), expected);
+            if (!CryptographicOperations.FixedTimeEquals(hash.GetHashAndReset(), expected)) return false;
+            if (retain is not null)
+            {
+                scratch?.Dispose();
+                retain(file, manifest, metadataBytes + 12L);
+                file = null;
+            }
+            return true;
         }
         catch (ArchiveException error) when (error.Code == "AssetMemoryLimit") { throw; }
         catch (Exception error) when (error is IOException or JsonException or ArgumentException or OverflowException) { return false; }
+        finally { file?.Dispose(); }
     }
 
     public static async Task<RenderAssetSnapshot> ReadAsync(string path, string key, ArchiveSourceSession source,
         ArchiveSnapshot archive, AssetMemoryBudget budget, bool allowLargeData, CancellationToken token = default,
         Func<IDisposable>? acquireBackingOwner = null)
+    {
+        using var file = File.OpenRead(path);
+        return await ReadCoreAsync(file, key, source, archive, budget, allowLargeData, token, acquireBackingOwner,
+            null, null).ConfigureAwait(false);
+    }
+
+    private static async Task<RenderAssetSnapshot> ReadCoreAsync(FileStream file, string key, ArchiveSourceSession source,
+        ArchiveSnapshot archive, AssetMemoryBudget budget, bool allowLargeData, CancellationToken token,
+        Func<IDisposable>? acquireBackingOwner, Manifest? verified, AssetMemoryBudget.Reservation? metadata)
     {
         using var timing = AssetLoadDiagnostics.Measure("PreparedSceneRead", key);
         var resources = new List<IDisposable>();
@@ -165,15 +224,15 @@ public static class PreparedSceneCodec
         try
         {
             using var scratch = budget.Reserve(MaximumMetadataBytes + 1024 * 1024, "prepared scene decoding");
-            using var file = File.OpenRead(path);
-            using var reader = new BinaryReader(file);
-            if (file.Length is < 48 or > MaximumFileBytes || reader.ReadUInt32() != Magic || reader.ReadInt32() != FormatVersion)
+            using var reader = new BinaryReader(file, System.Text.Encoding.UTF8, true);
+            if (verified is null && (file.Length is < 48 or > MaximumFileBytes || reader.ReadUInt32() != Magic || reader.ReadInt32() != FormatVersion))
                 throw new InvalidDataException("The scene preparation format is invalid.");
-            var manifest = ReadJson<Manifest>(reader);
+            var manifest = verified ?? ReadJson<Manifest>(reader);
             if (manifest.Key != key || manifest.Revision != new SourceRevision(archive.IndexContentId, archive.PhysicalSourceStamp) ||
                 manifest.OwnedBytes is < 1 or > MaximumOwnedBytes || manifest.MeshCount is < 0 or > NativeModelSession.MaximumLargeSelections ||
                 manifest.Textures is null || manifest.Textures.Any(row => !row.ValidMetadata()) || !MaterialsComplete(manifest))
                 throw new InvalidDataException("The scene preparation identity is invalid.");
+            metadata?.Dispose();
             resources.Add(budget.Reserve(manifest.OwnedBytes, "prepared scene content"));
             var admission = new BufferAdmission(manifest.OwnedBytes);
             admission.Use(checked(manifest.MeshCount * 128L));
@@ -223,8 +282,9 @@ public static class PreparedSceneCodec
                         if (length != checked(row.Width * row.Height * 4) || length > file.Length - file.Position - 32 || backings.ContainsKey(blobKey))
                             throw new InvalidDataException("The prepared pixel range is invalid.");
                         long offset = file.Position;
-                        pixels = await PreparedTexturePixelSource.OpenRangeAsync(path, offset, length, row.RgbaSha256,
-                            row.RestoreBacking, budget, row.Resized, token, acquireBackingOwner).ConfigureAwait(false);
+                        pixels = await PreparedTexturePixelSource.OpenSceneRangeAsync(file.Name, offset, length, row.RgbaSha256,
+                            row.RestoreBacking, budget, row.Resized, token, acquireBackingOwner,
+                            verified is not null ? file : null).ConfigureAwait(false);
                         resources.Add(pixels); backings.Add(blobKey, pixels);
                         file.Position = checked(offset + length);
                     }

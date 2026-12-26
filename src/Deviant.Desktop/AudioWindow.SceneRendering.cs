@@ -69,9 +69,29 @@ public partial class AudioWindow
         };
     }
 
-    private void EnsureViewportService()
+    private Task<AssetViewportService>? viewportCreation;
+
+    private async Task EnsureViewportServiceAsync(CancellationToken token)
     {
-        viewportService ??= new(Dispatcher);
+        token.ThrowIfCancellationRequested();
+        if (closingInProgress) throw new OperationCanceledException(token);
+        if (viewportService is null)
+        {
+            var pending = viewportCreation ??= AssetViewportService.CreateAsync(Dispatcher);
+            try
+            {
+                var created = await pending.WaitAsync(token);
+                if (closingInProgress) throw new OperationCanceledException(token);
+                viewportService ??= created;
+            }
+            finally
+            {
+                if (ReferenceEquals(viewportCreation, pending) && (pending.IsFaulted || viewportService is not null))
+                    viewportCreation = null;
+            }
+        }
+        token.ThrowIfCancellationRequested();
+        using var timing = AssetLoadDiagnostics.Measure("ViewportInitialize");
         viewportService.SetGpuMaximum(cache.GraphicsMaximumMiB * 1048576L);
         viewportService.ConfigureShaderBytecodeCache(cache);
         sceneView.SetViewportService(viewportService);
@@ -82,7 +102,7 @@ public partial class AudioWindow
         IProgress<RenderLoadProgress>? progress, CancellationToken token)
     {
         var renderer = await EnsureSceneRendererAsync(token);
-        EnsureViewportService();
+        await EnsureViewportServiceAsync(token);
         return await renderer.LoadAsync(request, progress, token);
     }
 
@@ -90,7 +110,7 @@ public partial class AudioWindow
         IProgress<RenderLoadProgress>? progress, Func<RenderAssetSnapshot, CancellationToken, Task> publish, CancellationToken token)
     {
         var renderer = await EnsureSceneRendererAsync(token);
-        EnsureViewportService();
+        await EnsureViewportServiceAsync(token);
         return await renderer.LoadAsync(request, progress, token, publish);
     }
 
@@ -103,6 +123,7 @@ public partial class AudioWindow
 
     private async Task<SceneRenderSession> EnsureSceneRendererAsync(CancellationToken token)
     {
+        using var timing = AssetLoadDiagnostics.Measure("SceneDependencies");
         var current = session ?? throw new InvalidOperationException("Open an archive first.");
         loadingRenderDependencies = true;
         try { await EnsureNativeTextureSourceAsync(current, token); }
@@ -129,7 +150,8 @@ public partial class AudioWindow
         using var linked = CancellationTokenSource.CreateLinkedTokenSource(token, navigation.Token);
         await sceneNavigationDrain.WaitAsync(linked.Token);
         CaptureSceneReturnState();
-        EnsureViewportService();
+        await EnsureViewportServiceAsync(linked.Token);
+        linked.Token.ThrowIfCancellationRequested();
         ShowBrowse("model");
         if (ReferenceEquals(charactersView.PreviewContent.Content, modelView)) charactersView.PreviewContent.Content = null;
         ScenesHost.Content = modelView;
@@ -193,6 +215,12 @@ public partial class AudioWindow
         { workspacePreparation = null; await preparation.DisposeAsync(); }
         await modelView.DisposeAsync();
         await sceneView.DisposeAsync();
+        if (viewportCreation is { } pending)
+        {
+            try { viewportService ??= await pending; }
+            catch (Exception error) { WorkflowDiagnostics.Failure("Viewport.Initialize", error); }
+            finally { viewportCreation = null; }
+        }
         viewportService?.Dispose(); viewportService = null;
     }
 

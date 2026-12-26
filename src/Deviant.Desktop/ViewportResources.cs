@@ -35,9 +35,21 @@ public sealed partial class AssetViewportService : IDisposable
     private int geometryDeviceGeneration;
 
     public AssetViewportService(Dispatcher? dispatcher = null)
+        : this(dispatcher ?? Dispatcher.CurrentDispatcher, false) { }
+
+    internal static Task<AssetViewportService> CreateAsync(Dispatcher owner)
     {
-        this.dispatcher = dispatcher ?? Dispatcher.CurrentDispatcher;
-        this.dispatcher.VerifyAccess();
+        owner.VerifyAccess();
+        // Device and static shader initialization touch no WPF objects. Bind
+        // viewports and perform all subsequent uploads on the owning dispatcher.
+        return Task.Run(() => new AssetViewportService(owner, true));
+    }
+
+    private AssetViewportService(Dispatcher dispatcher, bool initializingDevice)
+    {
+        this.dispatcher = dispatcher;
+        if (!initializingDevice) dispatcher.VerifyAccess();
+        using var timing = AssetLoadDiagnostics.Measure("ViewportDeviceCreation");
         effects = new DefaultEffectsManager();
         try { normalPixelBytecode = RegisterNormalShader(effects); }
         catch { effects.Dispose(); throw; }
@@ -222,7 +234,7 @@ public sealed partial class AssetViewportService : IDisposable
     }
 
     internal async Task<MaterialLease> AcquireMaterialAsync(RenderAssetSnapshot snapshot, RenderMaterial? source,
-        MeshPrimitive primitive, CancellationToken token, bool deferred = false)
+        MeshPrimitive primitive, CancellationToken token, bool deferred = false, TextureReadAhead? ahead = null)
     {
         using var timing = AssetLoadDiagnostics.Measure("ViewportMaterial", source?.Asset.Identity.Key);
         dispatcher.VerifyAccess();
@@ -275,7 +287,7 @@ public sealed partial class AssetViewportService : IDisposable
                 if (graphTechnique is not null)
                 {
                     foreach (int slot in graphTechnique.TextureSlots)
-                        graphTextures.Add(await AcquireTextureAsync(snapshot, source.TexturesBySlot[slot], normalMap: false, token));
+                        graphTextures.Add(await AcquireTextureAsync(snapshot, source.TexturesBySlot[slot], normalMap: false, token, ahead));
                 }
             }
             if (unavailableReason is not null)
@@ -286,7 +298,7 @@ public sealed partial class AssetViewportService : IDisposable
             var availableNormalUvSets = primitiveNormalUvSets.Where(index => graphTechnique?.IsSurfaceGraph != true || index < 4).ToHashSet();
             var normalTexture = unavailableReason is null && !deferred
                 ? ViewportMaterials.FindUsableNormalTexture(source, availableNormalUvSets, normalFrameAvailable) : null;
-            if (normalTexture is not null) texture = await AcquireTextureAsync(snapshot, normalTexture, normalMap: true, token);
+            if (normalTexture is not null) texture = await AcquireTextureAsync(snapshot, normalTexture, normalMap: true, token, ahead);
             var prepared = ViewportMaterials.Create(unavailableReason is null && !deferred ? source : null, surface =>
             {
                 if (!ReferenceEquals(surface, normalTexture) || texture is null)
@@ -330,7 +342,7 @@ public sealed partial class AssetViewportService : IDisposable
     }
 
     private async Task<TextureLease> AcquireTextureAsync(RenderAssetSnapshot snapshot, RenderTexture source,
-        bool normalMap, CancellationToken token)
+        bool normalMap, CancellationToken token, TextureReadAhead? ahead)
     {
         if (source.Surface.PixelSource is null) return AcquireTexture(snapshot, source, normalMap);
         var surface = source.Surface;
@@ -347,7 +359,8 @@ public sealed partial class AssetViewportService : IDisposable
         try
         {
             held = snapshot.AcquireLease();
-            loader = await RawTextureLoader.CreateBackedAsync(surface, srgb, snapshot.MemoryBudget, token);
+            loader = await RawTextureLoader.CreateBackedAsync(surface, srgb, snapshot.MemoryBudget, token,
+                ahead?.Take(key));
             token.ThrowIfCancellationRequested();
             var leased = textures.Acquire(key, () =>
             {
@@ -488,12 +501,14 @@ public sealed partial class AssetViewportService : IDisposable
     internal sealed class RawTextureLoader(byte[] pixels, int width, int height, bool srgb) : ITextureInfoLoader, IDisposable
     {
         public static async Task<RawTextureLoader> CreateBackedAsync(TextureSurface surface, bool srgb,
-            AssetMemoryBudget budget, CancellationToken token = default)
+            AssetMemoryBudget budget, CancellationToken token = default, Task<TextureSurfaceLease>? pending = null)
         {
             ArgumentNullException.ThrowIfNull(surface); ArgumentNullException.ThrowIfNull(budget);
             if (surface.PixelSource is null || surface.IsHdr || surface.DisplayTransform is not null)
                 throw new InvalidDataException("The prepared RGBA texture is unavailable.");
-            TextureSurfaceLease? prefetched = await surface.AcquireRgba8Async(token).ConfigureAwait(false);
+            TextureSurfaceLease? prefetched = pending is null
+                ? await surface.AcquireRgba8Async(token).ConfigureAwait(false)
+                : await pending.ConfigureAwait(false);
             try
             {
                 token.ThrowIfCancellationRequested();

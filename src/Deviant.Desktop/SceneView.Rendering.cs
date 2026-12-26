@@ -521,6 +521,7 @@ public partial class SceneView
 
     private void BuildRenderHierarchy(RenderAssetSnapshot source)
     {
+        using var timing = AssetLoadDiagnostics.Measure("SceneRenderTree");
         renderRows.Clear();
         var occurrences = source.Occurrences.ToDictionary(occurrence => occurrence.Key, StringComparer.Ordinal);
         foreach (var node in source.Hierarchy)
@@ -662,9 +663,7 @@ public partial class SceneView
         ItemsControl parent = RenderHierarchy;
         while (path.TryPop(out var child))
         {
-            parent.ApplyTemplate();
-            parent.UpdateLayout();
-            if (parent.ItemContainerGenerator.ContainerFromItem(child) is not TreeViewItem container) return false;
+            if (RealizeTreeItem(parent, child) is not { } container) return false;
             container.ApplyTemplate();
             if (path.Count == 0)
             {

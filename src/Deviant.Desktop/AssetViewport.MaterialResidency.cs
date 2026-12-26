@@ -274,6 +274,8 @@ public partial class AssetViewport
                 }
             }
             int promoted = 0;
+            await using var ahead = new AssetViewportService.TextureReadAhead(service, source, token);
+            int nextRead = materialResidencyCursor;
             var batchClock = Stopwatch.StartNew();
             while (materialResidencyCursor < ordered.Length)
             {
@@ -284,11 +286,18 @@ public partial class AssetViewport
                 if (!row.InView && !row.Selected) continue;
                 if (residentMaterialParts.Contains(row.Index)) continue;
                 var binding = materialBindings[row.Index];
+                while (!ahead.Full && nextRead < Math.Min(ordered.Length, materialResidencyCursor + 12))
+                {
+                    var upcoming = ordered[nextRead++];
+                    if ((upcoming.InView || upcoming.Selected) && !residentMaterialParts.Contains(upcoming.Index) &&
+                        materialBindings[upcoming.Index].Material is { } candidate)
+                        ahead.Schedule(candidate);
+                }
                 while (true)
                 {
                     try
                     {
-                        var material = await service!.AcquireMaterialAsync(source, binding.Material, binding.Primitive, token);
+                        var material = await service!.AcquireMaterialAsync(source, binding.Material, binding.Primitive, token, ahead: ahead);
                         await BindPartMaterialAsync(source, binding, material, prepareGeometry: true, current, token);
                         residentMaterialParts.Add(row.Index);
                         promoted++;

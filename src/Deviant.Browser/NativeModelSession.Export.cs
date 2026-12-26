@@ -44,7 +44,9 @@ public sealed partial class NativeModelSession
         try
         {
             retained.Add(container.AcquireLease());
-            var staging = new FbxMaterialMapStaging(surfaceDiskCache); retained.Add(staging);
+            // A caller can provide an export cache without enabling preview caching.
+            // Stage completed maps there so later atlases have room to run.
+            var staging = new FbxMaterialMapStaging(surfaceDiskCache ?? bakeCache?.Storage); retained.Add(staging);
             retained.Add(MemoryBudget.Reserve(checked(4096L + refs.Length * 512L + selected.Length * 2048L), "FBX material sources"));
             var textureCache = new Dictionary<ResourceIdentity, FbxTexturePreparation>();
             var unsupportedTextures = new Dictionary<ResourceIdentity, string>();

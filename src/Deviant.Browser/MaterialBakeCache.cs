@@ -12,6 +12,8 @@ namespace Deviant.Browser;
 /// <summary>Reuses fingerprinted derived DDS maps under the shared asset cache budget.</summary>
 public sealed class MaterialBakeCache(CacheManager cache)
 {
+    internal CacheManager Storage => cache;
+
     private const int HeaderBytes = 92;
     private static ReadOnlySpan<byte> Magic => "DVBAKE1\0"u8;
 

@@ -13,9 +13,28 @@ public sealed class TexturePixelLease : IDisposable
 {
     private ReadOnlyMemory<byte> pixels;
     private IDisposable? reservation;
+    private string? verifiedDigest;
     public TexturePixelLease(ReadOnlyMemory<byte> pixels, IDisposable reservation)
     { this.pixels = pixels; this.reservation = reservation ?? throw new ArgumentNullException(nameof(reservation)); }
     public ReadOnlyMemory<byte> Rgba8 => reservation is not null ? pixels : throw new ObjectDisposedException(nameof(TexturePixelLease));
+
+    public void Verify(string expected, CancellationToken token)
+    {
+        token.ThrowIfCancellationRequested();
+        var bytes = Rgba8;
+        if (verifiedDigest is null)
+        {
+            using var hash = IncrementalHash.CreateHash(HashAlgorithmName.SHA256);
+            for (int offset = 0; offset < bytes.Length; offset += 65536)
+            {
+                token.ThrowIfCancellationRequested();
+                hash.AppendData(bytes.Span.Slice(offset, Math.Min(65536, bytes.Length - offset)));
+            }
+            verifiedDigest = Convert.ToHexString(hash.GetHashAndReset());
+        }
+        if (!string.Equals(verifiedDigest, expected, StringComparison.OrdinalIgnoreCase))
+            throw new TextureFormatException("PreparedTextureChanged", "The prepared texture pixels changed.");
+    }
     public void Dispose()
     {
         var owned = Interlocked.Exchange(ref reservation, null);
@@ -65,15 +84,9 @@ public sealed partial class TextureSurface
         TexturePixelLease? pixels = await source.AcquireAsync(token).ConfigureAwait(false);
         try
         {
-            using var hash = IncrementalHash.CreateHash(HashAlgorithmName.SHA256);
-            for (int offset = 0; offset < pixels.Rgba8.Length; offset += 65536)
-            {
-                token.ThrowIfCancellationRequested();
-                hash.AppendData(pixels.Rgba8.Span.Slice(offset, Math.Min(65536, pixels.Rgba8.Length - offset)));
-            }
-            if (pixels.Rgba8.Length != (long)Width * Height * 4 ||
-                !string.Equals(Convert.ToHexString(hash.GetHashAndReset()), source.RgbaSha256, StringComparison.OrdinalIgnoreCase))
+            if (pixels.Rgba8.Length != (long)Width * Height * 4)
                 throw new TextureFormatException("PreparedTextureChanged", "The prepared texture pixels changed.");
+            pixels.Verify(source.RgbaSha256, token);
             token.ThrowIfCancellationRequested();
             var surface = RestoreRgba8(Width, Height, pixels.Rgba8, SourceIsHdr, IsSrgb, MipIndex,
                 SourceFormat, SourceFormatName, SourcePayloadSha256, Subresource, Identity, Revision, DisplayTransform);

@@ -418,7 +418,7 @@ public sealed partial class CacheManager
                 if (wait is null)
                 {
                     ValidateLocation(Location);
-                    EnsureAccounting(); RefreshChangedPaths();
+                    EnsureAccounting(token); RefreshChangedPaths();
                     return Location;
                 }
             }
@@ -503,10 +503,10 @@ public sealed partial class CacheManager
         }
         finally { operation.Release(); }
     }
-    private void EnsureAccounting()
+    private void EnsureAccounting(CancellationToken token = default)
     {
         ObjectDisposedException.ThrowIf(disposed, this);
-        if (!accountingInitialized) RebuildCatalog(CancellationToken.None);
+        if (!accountingInitialized) RebuildCatalog(token);
     }
     private void ResetAccounting()
     {
@@ -520,6 +520,7 @@ public sealed partial class CacheManager
     }
     private void RebuildCatalog(CancellationToken token)
     {
+        using var timing = Deviant.Assets.AssetLoadDiagnostics.Measure("CacheCatalogRebuild");
         ObjectDisposedException.ThrowIf(disposed, this);
         ValidateLocation(Location);
         Directory.CreateDirectory(Location);
@@ -554,7 +555,25 @@ public sealed partial class CacheManager
             totalBytes = previewBytes = preparedBytes = 0;
             reconcileRequested = false; accountingInitialized = false;
         }
-        foreach (string file in Files(Location)) { token.ThrowIfCancellationRequested(); ObserveFile(file); }
+        // Directory enumeration already returns size, timestamps and attributes.
+        // Check the parent chain once per directory, keeping ordinary opens and
+        // mutation checks independent of this initial accounting pass.
+        var pending = new Stack<DirectoryInfo>();
+        pending.Push(new DirectoryInfo(Location));
+        while (pending.TryPop(out var directory))
+        {
+            token.ThrowIfCancellationRequested();
+            ValidateLocation(directory.FullName);
+            lock (leaseGate) knownDirectories.Add(directory.FullName);
+            foreach (var entry in directory.EnumerateFileSystemInfos())
+            {
+                token.ThrowIfCancellationRequested();
+                if ((entry.Attributes & FileAttributes.ReparsePoint) != 0)
+                    throw new IOException("Cache folders cannot contain symbolic links or junctions.");
+                if (entry is DirectoryInfo child) pending.Push(child);
+                else if (entry is FileInfo file && !IsTemporaryEntry(file.FullName)) RecordFile(file.FullName, file);
+            }
+        }
         lock (leaseGate) { knownDirectories.Add(Location); accountingInitialized = true; accountingReconciliations++; }
     }
     private void NoteChangedPath(string watchedRoot, string path, bool rescan = false)
@@ -624,6 +643,11 @@ public sealed partial class CacheManager
         ValidateLocation(Path.GetDirectoryName(path)!);
         if ((info.Attributes & FileAttributes.ReparsePoint) != 0)
             throw new IOException("Cache files cannot be symbolic links.");
+        RecordFile(path, info);
+        return true;
+    }
+    private void RecordFile(string path, FileInfo info)
+    {
         var entry = new CacheFile(info.Length, info.LastWriteTimeUtc,
             IsLexicallyWithin(path, Path.Combine(Location, "previews-v1")),
             IsLexicallyWithin(path, Path.Combine(Location, "prepared-v1")));
@@ -637,7 +661,6 @@ public sealed partial class CacheManager
             while (directory is not null && IsLexicallyWithin(directory, Location))
             { knownDirectories.Add(directory); directory = Path.GetDirectoryName(directory); }
         }
-        return true;
     }
     private void RemoveObservedFile(string path)
     {
