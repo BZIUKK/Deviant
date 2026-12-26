@@ -115,6 +115,13 @@ try {
     if (!$AudioToolsDirectory -and $env:DEVIANT_AUDIO_TOOLS) { $AudioToolsDirectory = $env:DEVIANT_AUDIO_TOOLS }
     if (!$AudioToolsDirectory) {
         $AudioToolsDirectory = Join-Path $repositoryRoot '.local/audio-tools'
+        if (Test-Path -LiteralPath (Join-Path $AudioToolsDirectory 'manifest.json') -PathType Leaf) {
+            try { & (Join-Path $PSScriptRoot 'Test-AudioBundle.ps1') -Directory $AudioToolsDirectory }
+            catch {
+                Write-Host "Previous audio bundle cannot be reused. $($_.Exception.Message)"
+                $AudioToolsDirectory = Join-Path $repositoryRoot '.local/audio-tools-stream-v1'
+            }
+        }
         if (!(Test-Path -LiteralPath (Join-Path $AudioToolsDirectory 'manifest.json') -PathType Leaf)) {
             Write-Host 'Building audio tools for the first desktop package. Later builds reuse them.'
             & (Join-Path $PSScriptRoot 'Build-CiAudioTools.ps1') -Destination $AudioToolsDirectory `
@@ -122,19 +129,8 @@ try {
         }
     }
     $audioTools = [IO.Path]::GetFullPath($AudioToolsDirectory)
-    $toolManifestPath = Join-Path $audioTools 'manifest.json'
-    if (!(Test-Path -LiteralPath $toolManifestPath)) { throw 'Prepare the verified audio tool bundle before publishing.' }
-    $toolManifest = Get-Content -LiteralPath $toolManifestPath -Raw | ConvertFrom-Json
-    foreach ($entry in $toolManifest.files) {
-        if ([IO.Path]::IsPathRooted($entry.file) -or $entry.file.Contains('..') -or $entry.file.Contains(':')) { throw 'Unsafe codec manifest path.' }
-        $toolFile = Join-Path $audioTools $entry.file
-        if (!(Test-Path -LiteralPath $toolFile -PathType Leaf) -or (Get-FileHash -LiteralPath $toolFile -Algorithm SHA256).Hash.ToLowerInvariant() -ne $entry.sha256) { throw ('Codec bundle verification failed: '+$entry.file) }
-    }
-    foreach ($name in @('ffmpeg','vgmstream','ww2ogg','revorb')) {
-        $component = @($toolManifest.components | Where-Object name -eq $name)
-        if ($component.Count -ne 1 -or !$component[0].sourceArchive -or !$component[0].sourceSha256 -or !$component[0].buildMaterial) { throw ('Missing corresponding codec material: '+$name) }
-    }
     Assert-NoReparseAncestors $audioTools
+    & (Join-Path $PSScriptRoot 'Test-AudioBundle.ps1') -Directory $audioTools
     Copy-Item -LiteralPath $audioTools -Destination (Join-Path $publishRoot 'tools') -Recurse
 
     foreach ($name in @('README.md', 'LICENSE', 'THIRD-PARTY-NOTICES.md')) {

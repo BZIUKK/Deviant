@@ -13,7 +13,18 @@ using Microsoft.Win32.SafeHandles;
 namespace Deviant.Export.Audio;
 
 public sealed record AudioExportSource(ResourceIdentity Identity, MediaEntry Media);
-public sealed record AudioExportRequest(ArchiveSnapshot Snapshot, IReadOnlyList<AudioExportSource> Sources, bool ClassificationComplete);
+public sealed record AudioExportRequest(ArchiveSnapshot Snapshot, IReadOnlyList<AudioExportSource> Sources, bool ClassificationComplete)
+{
+    public IAudioExportCheckpoint? Checkpoint { get; init; }
+}
+
+/// <summary>Records a verified pending file before publication. Implementations must
+/// serialize concurrent writes and keep receipts scoped to one source, destination and export profile.</summary>
+public interface IAudioExportCheckpoint
+{
+    AudioExportEntry? Find(string identity);
+    void Prepare(AudioExportEntry entry, CancellationToken token);
+}
 
 public enum AudioExportFormat { Original, Wav, Ogg }
 public enum AudioExportStatus { Pending, Completed, Failed, Cancelled, Skipped }
@@ -28,7 +39,11 @@ public sealed record AudioExportEntry(
     string? OutputPrecision, bool? SampleRateChanged, bool? ChannelsChanged, long? OutputLength, string? Sha256,
     string? DecoderVersion, AudioExportStatus Status, string? ErrorCode = null, string? Diagnostic = null,
     string? RelatedDescriptorIdentity = null, uint? BankId = null,
-    string? PayloadIdentity = null, long? PayloadOrdinal = null, string? PayloadMemberPath = null);
+    string? PayloadIdentity = null, long? PayloadOrdinal = null, string? PayloadMemberPath = null)
+{
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingDefault)]
+    public bool Recovered { get; init; }
+}
 
 public sealed record AudioExportManifest(int SchemaVersion, string SourceIndex, string IndexContentId, string PhysicalSourceStamp,
     string Verification, string ToolFingerprint, DateTimeOffset StartedAt, DateTimeOffset FinishedAt, bool Cancelled,
@@ -72,6 +87,8 @@ public sealed class AudioExportService
     {
         ArgumentNullException.ThrowIfNull(review);
         ArgumentNullException.ThrowIfNull(options);
+        if (review.Checkpoint is not null && options.Overwrite)
+            throw new InvalidOperationException("Resumable exports must preserve existing files.");
         if (!review.ClassificationComplete)
             throw new ArchiveException("ClassificationPending", "Audio export cannot run until source declarations finish loading.");
         var snapshot = review.Snapshot;
@@ -196,6 +213,17 @@ public sealed class AudioExportService
                     var destination = OutputSafety.ResolveOutputPath(root, work.Relative);
                     if (File.Exists(destination) && !options.Overwrite)
                     {
+                        if (review.Checkpoint?.Find(entries[i].Identity) is { } receipt)
+                        {
+                            using var recoveryPin = OutputSafety.PinDirectory(Path.GetDirectoryName(destination)!);
+                            OutputSafety.ValidateFilePath(destination, snapshot.SourceRoot);
+                            await VerifyRecoveryAsync(entries[i], receipt, volumeHandle, destination, cancellationToken).ConfigureAwait(false);
+                            SourceIdentity.EnsureUnchanged(revisions, index!, snapshot.IndexPath, snapshot.IndexStamp);
+                            SourceIdentity.EnsureUnchanged(revisions, volumeHandle, work.Binding.Volume.FilePath, work.Binding.Volume.Stamp);
+                            entries[i] = receipt with { Status = AudioExportStatus.Completed, Recovered = true };
+                            ReportCompleted(work.Source.Media.DisplayLabel);
+                            return;
+                        }
                         entries[i] = entries[i] with { Status = AudioExportStatus.Skipped, ErrorCode = "ExistingDestination", Diagnostic = "Existing output was left unchanged." };
                         return;
                     }
@@ -237,16 +265,25 @@ public sealed class AudioExportService
                     var info = new FileInfo(temporary);
                     var outputLength = info.Length;
                     var hash = await HashFileAsync(temporary, cancellationToken).ConfigureAwait(false);
-                    File.Move(temporary, destination, options.Overwrite);
-                    committed = true;
-                    entries[i] = entries[i] with { Status = AudioExportStatus.Completed, SourceSha256 = sourceHash, Operation = operation,
+                    if (options.Format == AudioExportFormat.Original && (outputLength != entries[i].SourceLength || hash != sourceHash))
+                        throw new IOException("The copied audio does not match the original source.");
+                    var ready = entries[i] with { SourceSha256 = sourceHash, Operation = operation,
                         OutputSampleRate = sampleRate, OutputChannels = channels,
                         OutputPrecision = options.Format switch { AudioExportFormat.Original => "Source", AudioExportFormat.Wav => options.WavFormat.ToString(), _ => "Lossy Vorbis" },
                         SampleRateChanged = sampleRate is null ? null : work.Source.Media.SampleRate > 0 && sampleRate != work.Source.Media.SampleRate,
                         ChannelsChanged = channels is null ? null : work.Source.Media.Channels > 0 && channels != work.Source.Media.Channels,
                         OutputLength = outputLength, Sha256 = hash, DecoderVersion = ToolFingerprint };
-                    try { progress?.Report(new AudioProgress("Exporting audio", Interlocked.Increment(ref completedFiles), items.Length, work.Source.Media.DisplayLabel)); }
-                    catch { /* Progress observers must not change a committed output's result. */ }
+                    // Commit the fingerprint first. If interrupted on either side of the
+                    // rename, the next pass can distinguish a missing file from a verified one.
+                    review.Checkpoint?.Prepare(ready, cancellationToken);
+                    cancellationToken.ThrowIfCancellationRequested();
+                    SourceIdentity.EnsureUnchanged(revisions, index!, snapshot.IndexPath, snapshot.IndexStamp);
+                    SourceIdentity.EnsureUnchanged(revisions, volumeHandle, work.Binding.Volume.FilePath, work.Binding.Volume.Stamp);
+                    OutputSafety.ValidateFilePath(destination, snapshot.SourceRoot);
+                    File.Move(temporary, destination, options.Overwrite);
+                    committed = true;
+                    entries[i] = ready with { Status = AudioExportStatus.Completed };
+                    ReportCompleted(work.Source.Media.DisplayLabel);
                 }
                 catch (OperationCanceledException)
                 {
@@ -273,6 +310,11 @@ public sealed class AudioExportService
                     }
                 }
             }).ConfigureAwait(false);
+            void ReportCompleted(string? label)
+            {
+                try { progress?.Report(new AudioProgress("Exporting audio", Interlocked.Increment(ref completedFiles), items.Length, label)); }
+                catch { /* Progress observers must not change a committed output's result. */ }
+            }
             for (var i = 0; i < entries.Length; i++)
                 if (entries[i].Status == AudioExportStatus.Pending)
                     entries[i] = entries[i] with { Status = AudioExportStatus.Cancelled, ErrorCode = "Cancelled", Diagnostic = "Cancelled before export." };
@@ -476,6 +518,29 @@ public sealed class AudioExportService
             IndexStamp = snapshot.IndexStamp, SourceVolumes = snapshot.Volumes.ToList(), IndexedResourceCount = snapshot.Records.Count };
         catalog.Media.AddRange(review.Sources.Select(row => row.Media));
         return catalog;
+    }
+
+    private static async Task VerifyRecoveryAsync(AudioExportEntry expected, AudioExportEntry receipt,
+        SafeFileHandle volume, string destination, CancellationToken token)
+    {
+        if (receipt.Status != AudioExportStatus.Pending || receipt.Identity != expected.Identity ||
+            receipt.Ordinal != expected.Ordinal || receipt.MemberPath != expected.MemberPath || receipt.MediaId != expected.MediaId ||
+            receipt.PayloadIdentity != expected.PayloadIdentity || receipt.PayloadOrdinal != expected.PayloadOrdinal ||
+            receipt.PayloadMemberPath != expected.PayloadMemberPath ||
+            receipt.SourceVolume != expected.SourceVolume || receipt.SourceOffset != expected.SourceOffset ||
+            receipt.SourceLength != expected.SourceLength || receipt.RelativeOutput != expected.RelativeOutput ||
+            receipt.Format != expected.Format || receipt.DecoderVersion != expected.DecoderVersion ||
+            receipt.OutputLength is not >= 0 || receipt.Sha256 is not { Length: 64 } ||
+            receipt.SourceSha256 is not { Length: 64 } ||
+            expected.Format == AudioExportFormat.Original && (receipt.Sha256 != receipt.SourceSha256 ||
+                receipt.OutputLength != expected.SourceLength) ||
+            receipt.SourceSha256 != await HashSliceAsync(volume, expected.SourceOffset, expected.SourceLength, token).ConfigureAwait(false))
+            throw new ArchiveException("AudioCheckpointMismatch", "The saved audio source or export settings changed. Choose a new destination.");
+        await using var file = new FileStream(destination, FileMode.Open, FileAccess.Read, FileShare.Read,
+            128 * 1024, FileOptions.Asynchronous | FileOptions.SequentialScan);
+        if (file.Length != receipt.OutputLength || !string.Equals(receipt.Sha256,
+            Convert.ToHexString(await SHA256.HashDataAsync(file, token).ConfigureAwait(false)), StringComparison.OrdinalIgnoreCase))
+            throw new IOException("A completed audio file changed. Move it before resuming this export.");
     }
 
     private static async Task<string> HashSliceAsync(SafeFileHandle source, long offset, long length, CancellationToken token)

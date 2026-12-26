@@ -154,7 +154,16 @@ public partial class AudioWindow
             if (edit is not null)
             {
                 var next = edit(jobs);
-                await Task.Run(() => store.Save(next));
+                await Task.Run(() =>
+                {
+                    store.Save(next);
+                    foreach (var old in jobs.Where(row => row.Audio is not null && row.State != ExportJobState.Completed))
+                    {
+                        if (next.Any(row => row.Id == old.Id && row.Destination == old.Destination && row.State != ExportJobState.Completed)) continue;
+                        try { QueuedAudioCheckpoint.Remove(aliases.LibraryRoot, old.Id); }
+                        catch (Exception error) { WorkflowDiagnostics.Failure("Export.CheckpointCleanup", error, old.Id.ToString()); }
+                    }
+                });
                 jobs = next;
             }
             queueError = null;
@@ -272,7 +281,6 @@ public partial class AudioWindow
                 if (stop.IsCancellationRequested || owner != session || !IsWorkspaceValidated) break;
                 queueActivity = "Starting " + job.Label;
                 queueProgress = null;
-                var receipts = job.CompletedAudio;
                 await SetState(ExportJobState.Running, null);
                 using var progress = new CoalescedDispatcherProgress<RenderLoadProgress>(Dispatcher, update =>
                 {
@@ -285,7 +293,7 @@ public partial class AudioWindow
                 try
                 {
                     using var writer = await AcquireExportWriterAsync(stop.Token);
-                    result = await ExecuteQueuedAsync(job, owner, progress, value => receipts = value, stop.Token);
+                    result = await ExecuteQueuedAsync(job, owner, progress, stop.Token);
                 }
                 catch (OperationCanceledException) when (stop.IsCancellationRequested)
                 {
@@ -306,7 +314,7 @@ public partial class AudioWindow
                     return entries.Select(row => row.Id == job.Id ? row with
                     {
                         State = state, Result = detail,
-                        CompletedAudio = state == ExportJobState.Completed ? [] : receipts
+                        CompletedAudio = state == ExportJobState.Completed ? [] : row.CompletedAudio
                     } : row).ToArray();
                 }, job.Id);
             }

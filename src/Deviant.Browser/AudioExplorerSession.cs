@@ -774,9 +774,30 @@ public sealed partial class AudioExplorerSession : IAsyncDisposable
             review.Snapshot.PhysicalSourceStamp != Snapshot.PhysicalSourceStamp)
             throw new ArchiveException("StaleReview", "The export review belongs to a different archive revision. Review the selection again.");
         var selectedRows = await ReadSelectionAsync(review.Rows.Select(row => row.Identity.Key), cancellationToken).ConfigureAwait(false);
-        review = Review(selectedRows);
+        return await ExportResolvedAsync(Review(selectedRows), options, progress, cancellationToken, null).ConfigureAwait(false);
+    }
+
+    public async Task<AudioExportReport> ExportQueuedSelectionAsync(IReadOnlyList<string> identityKeys,
+        AudioExportOptions options, IAudioExportCheckpoint checkpoint, IProgress<AudioProgress>? progress,
+        CancellationToken cancellationToken)
+    {
+        ThrowIfDisposed();
+        ArgumentNullException.ThrowIfNull(identityKeys);
+        ArgumentNullException.ThrowIfNull(options);
+        ArgumentNullException.ThrowIfNull(checkpoint);
+        var rows = await ReadSelectionAsync(identityKeys, cancellationToken).ConfigureAwait(false);
+        if (rows.Count != identityKeys.Count || !identityKeys.ToHashSet(StringComparer.Ordinal).SetEquals(rows.Select(row => row.Identity.Key)))
+            throw new InvalidDataException("The selected audio entries are no longer available.");
+        return await ExportResolvedAsync(Review(rows), options, progress, cancellationToken, checkpoint).ConfigureAwait(false);
+    }
+
+    private async Task<AudioExportReport> ExportResolvedAsync(AudioExportReview review, AudioExportOptions options,
+        IProgress<AudioProgress>? progress, CancellationToken cancellationToken, IAudioExportCheckpoint? checkpoint)
+    {
+        cancellationToken.ThrowIfCancellationRequested();
         var request = new AudioExportRequest(review.Snapshot,
-            review.Rows.Select(row => new AudioExportSource(row.Identity, row.Media)).ToArray(), true);
+            review.Rows.Select(row => new AudioExportSource(row.Identity, row.Media)).ToArray(), true)
+            { Checkpoint = checkpoint };
         var toolRoots = new[] { AppContext.BaseDirectory, Environment.CurrentDirectory, audioTools.ConfiguredDirectory,
             audioTools.VgmstreamCli, audioTools.Ffmpeg, audioTools.Ffprobe, audioTools.Ww2Ogg, audioTools.Revorb,
             audioTools.PackedCodebooks, audioTools.PackedCodebooksAoTuV }

@@ -50,7 +50,9 @@ Open **Exports** to see jobs saved in your library. Add items from these views.
 - In **Textures**, choose **Queue original** for the stored binary resource. Use the image preview for converted images.
 - In **Audio**, select clips or all matches, choose an output folder and format, then choose **Add to queue** in the review window.
 
-**Run waiting** runs the current batch in order. You can hide the panel and keep browsing. **Pause** stops the active job and leaves later jobs waiting. After restarting, open the same archive revision and choose **Resume selected**. FBX writing restarts using available verified material data. For paused audio batches, Deviant checks the files recorded as complete before continuing.
+**Run waiting** runs the current batch in order. You can hide the panel and keep browsing. **Pause** stops the active job and leaves later jobs waiting. After restarting, open the same archive revision and choose **Resume selected**. FBX writing restarts using available verified material data.
+
+For queued audio, Deviant saves a receipt for each clip before publishing the file. On resume, it checks the source and output against the receipt, exports missing clips and marks verified files as recovered in the report. If a file changed, move it aside or choose a new destination.
 
 Queued exports keep existing files. If a destination is occupied, select the failed job, choose **Change destination** and click **Run waiting**. Removing a job keeps its files.
 

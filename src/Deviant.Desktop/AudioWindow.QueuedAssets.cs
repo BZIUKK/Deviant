@@ -33,7 +33,7 @@ public partial class AudioWindow
     }
 
     private async Task<string> ExecuteQueuedAsync(ExportJob job, AudioExplorerSession owner,
-        IProgress<RenderLoadProgress> progress, Action<AudioReceipt[]> checkpoint, CancellationToken token)
+        IProgress<RenderLoadProgress> progress, CancellationToken token)
     {
         var budget = renderMemoryBudget ?? throw new InvalidOperationException("The asset budget is unavailable.");
         var archive = owner.Snapshot;
@@ -55,7 +55,10 @@ public partial class AudioWindow
             if (job.Texture is { } texture)
                 return await WriteQueuedTextureAsync(archive, texture, job.Destination, token);
             if (job.Audio is { } audio)
+            {
+                using var checkpoint = new QueuedAudioCheckpoint(aliases.LibraryRoot, job);
                 return await WriteQueuedAudioAsync(owner, audio, job.CompletedAudio, checkpoint, progress, token);
+            }
 
             // Independent reader lifetimes let the viewer navigate while a job runs.
             // All readers still use the same archive pins, cache and CPU admission budget.
@@ -169,10 +172,12 @@ public partial class AudioWindow
     }
 
     private static async Task<string> WriteQueuedAudioAsync(AudioExplorerSession owner, AudioExportSourceSet saved,
-        AudioReceipt[] previous, Action<AudioReceipt[]> checkpoint, IProgress<RenderLoadProgress> progress, CancellationToken token)
+        AudioReceipt[] previous, IAudioExportCheckpoint checkpoint, IProgress<RenderLoadProgress> progress, CancellationToken token)
     {
         var pending = saved.Keys.ToHashSet(StringComparer.Ordinal);
-        var verified = new List<AudioReceipt>();
+        // Older JSON jobs only contain output hashes. New jobs are checked against
+        // the resolved payload and the file inside the audio exporter.
+        int verified = 0;
         foreach (var receipt in previous)
         {
             token.ThrowIfCancellationRequested();
@@ -183,23 +188,20 @@ public partial class AudioWindow
                 Convert.ToHexString(await SHA256.HashDataAsync(file, token)), StringComparison.OrdinalIgnoreCase))
                 throw new IOException("A completed audio file changed. Move it before resuming this export.");
             pending.Remove(receipt.Key);
-            verified.Add(receipt);
+            verified++;
         }
-        if (pending.Count == 0) return $"{verified.Count:N0} verified files";
-        var rows = await owner.ReadSelectionAsync(saved.Keys.Where(pending.Contains), token);
-        if (rows.Count != pending.Count || !pending.SetEquals(rows.Select(row => row.Identity.Key)))
-            throw new InvalidDataException("The selected audio entries are no longer available.");
-        var report = await owner.ExportAsync(owner.Review(rows), saved.Options, new QueueAudioProgress(progress), token);
-        foreach (var entry in report.Manifest.Entries)
-            if (entry.Status == AudioExportStatus.Completed && entry.OutputLength is long bytes && entry.Sha256 is { } hash)
-                verified.Add(new(entry.Identity, entry.RelativeOutput, bytes, hash));
-        checkpoint(verified.ToArray());
-        if (verified.Count != saved.Keys.Length)
+        if (pending.Count == 0) return $"{verified:N0} verified files";
+        var report = await owner.ExportQueuedSelectionAsync(saved.Keys.Where(pending.Contains).ToArray(),
+            saved.Options, checkpoint, new QueueAudioProgress(progress), token);
+        verified += report.Manifest.Entries.Count(entry => entry.Status == AudioExportStatus.Completed);
+        if (verified != saved.Keys.Length)
         {
             if (report.Manifest.Cancelled) throw new OperationCanceledException(token);
-            throw new IOException($"{verified.Count:N0} of {saved.Keys.Length:N0} exported. Check {report.ManifestPath}");
+            var reason = report.Manifest.Entries.FirstOrDefault(e => e.Status != AudioExportStatus.Completed)?.Diagnostic;
+            throw new IOException($"{verified:N0} of {saved.Keys.Length:N0} exported. {reason} Check {report.ManifestPath}");
         }
-        return $"{verified.Count:N0} exported · {report.ManifestPath}";
+        var recovered = report.Manifest.Entries.Count(entry => entry.Recovered);
+        return $"{verified:N0} exported" + (recovered > 0 ? $" · {recovered:N0} recovered" : "") + $" · {report.ManifestPath}";
     }
 
     private sealed class QueueAudioProgress(IProgress<RenderLoadProgress> progress) : IProgress<AudioProgress>
