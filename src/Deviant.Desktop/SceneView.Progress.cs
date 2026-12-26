@@ -189,7 +189,7 @@ public partial class SceneView
     }
 
     private static bool IsLargeWorkloadLimit(string code) => code is
-        "AssetMemoryLimit" or "SceneGraphLimit" or "SceneInstanceLimit" or
+        "AssetMemoryLimit" or "SceneLargeBranch" or "SceneGraphLimit" or "SceneInstanceLimit" or
         "ModelSelectionLimit" or "SceneVerificationLimit" or
         "NativeContainerLimit" or "NativePayloadLimit";
 

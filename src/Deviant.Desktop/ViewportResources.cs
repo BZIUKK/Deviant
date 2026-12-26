@@ -59,6 +59,7 @@ public sealed partial class AssetViewportService : IDisposable
 
     public IEffectsManager EffectsManager => effects;
     public long GpuBytes => gpuBytes;
+    internal int DeviceGeneration => Volatile.Read(ref geometryDeviceGeneration);
     public long GpuLimitBytes => ReadGpuLimit();
     public long ReportedGpuBudgetBytes => ReadGpuMemory().Budget;
     public long ReportedGpuUsageBytes => ReadGpuMemory().Usage;
@@ -209,7 +210,13 @@ public sealed partial class AssetViewportService : IDisposable
             cpu = snapshot.MemoryBudget.Reserve(cpuSize, "mesh conversion");
             // Admission happens on the load task; hidden or unattached meshes retain this until their upload callback.
             upload = snapshot.MemoryBudget.Reserve(uploadSize, "vertex upload scratch");
-            var geometry = await Task.Run(() => ViewportGeometry.Convert(primitive, submesh, uvSet, normalMapped, token), token);
+            MeshGeometry3D ConvertGeometry()
+            {
+                using var conversion = AssetLoadDiagnostics.Measure("GeometryConversion");
+                return ViewportGeometry.Convert(primitive, submesh, uvSet, normalMapped, token);
+            }
+            var geometry = primitive.Positions.Count <= 256 && submesh.IndexCount <= 1536
+                ? ConvertGeometry() : await Task.Run(ConvertGeometry, token);
             preparedGeometry = (ViewportMeshGeometry)geometry;
             preparedGeometry.UploadBudget = snapshot.MemoryBudget;
             preparedGeometry.SetPendingUpload(upload); upload = null;
@@ -248,10 +255,13 @@ public sealed partial class AssetViewportService : IDisposable
         var primitiveNormalUvSets = primitive.TextureCoordinates is { } uvSets
             ? Enumerable.Range(0, uvSets.Count).Where(index => uvSets[index].Count == primitive.Positions.Count).ToHashSet()
             : new HashSet<int>();
-        bool normalsAvailable = ViewportGeometry.HasUsableNormals(primitive, token);
-        bool normalFrameAvailable = ViewportGeometry.HasUsableTangentFrame(primitive, token);
+        // The placeholder has no maps. Geometry conversion still validates the
+        // vertex data and the final binding checks its actual normal requirements.
+        bool normalsAvailable = deferred || ViewportGeometry.HasUsableNormals(primitive, token);
+        bool normalFrameAvailable = !deferred && ViewportGeometry.HasUsableTangentFrame(primitive, token);
         var state = ViewportMaterialStates.Create(source?.Asset.NativeRenderParameters);
-        var key = $"{snapshot.Revision}/{source?.Asset.Identity.Key ?? "neutral"}/{string.Join(',', inputs.Order())}" +
+        var key = deferred ? $"deferred/{snapshot.Revision}/{source?.Asset.NativeRenderParameters is not null}/{state.Key}" :
+            $"{snapshot.Revision}/{source?.Asset.Identity.Key ?? "neutral"}/{string.Join(',', inputs.Order())}" +
             $"/normal-uv/{string.Join(',', primitiveNormalUvSets.Order())}/normals/{normalsAvailable}/tbn/{normalFrameAvailable}" +
             $"/samplers/{string.Join(';', source?.TexturesBySlot.OrderBy(pair => pair.Key).Select(pair => $"{pair.Key}:{pair.Value.Sampling?.RawWord}:{pair.Value.Surface.MipIndex}:{pair.Value.RgbaSha256}") ?? [])}/state/{state.Key}/deferred/{deferred}";
         bool materialHit = materials.TryGetValue(key, out var cached);
@@ -270,11 +280,11 @@ public sealed partial class AssetViewportService : IDisposable
                 diagnostics.Add($"Blend: Mode {unavailableState.BlendSelector} is unavailable.");
             if (!deferred && source?.Asset.SurfaceGraph is { } graph)
             {
-                var availableGraph = RestrictMissingTextures(graph, source.TexturesBySlot, diagnostics);
+                var availableGraph = RestrictMissingTextures(graph, source.TexturesBySlot, diagnostics, out int nodes);
                 try
                 {
                     var normalUv = source.Asset.Bindings.FirstOrDefault(binding => binding.Role == MaterialTextureRole.Normal)?.TextureCoordinateSet ?? 0;
-                    graphTechnique = await AcquireGraphTechniqueAsync(snapshot, availableGraph, inputs, source.TexturesBySlot, state, diagnostics, normalUv, token);
+                    graphTechnique = await AcquireGraphTechniqueAsync(snapshot, availableGraph, inputs, source.TexturesBySlot, state, diagnostics, normalUv, nodes, token);
                 }
                 catch (UnsupportedMaterialPassException error)
                 {
@@ -359,8 +369,8 @@ public sealed partial class AssetViewportService : IDisposable
         try
         {
             held = snapshot.AcquireLease();
-            loader = await RawTextureLoader.CreateBackedAsync(surface, srgb, snapshot.MemoryBudget, token,
-                ahead?.Take(key));
+            using (AssetLoadDiagnostics.Measure("ScenePixelWait", key.RgbaSha256, requestedBytes: surface.PixelSource.ByteLength))
+                loader = await RawTextureLoader.CreateBackedAsync(surface, srgb, snapshot.MemoryBudget, token, ahead?.Take(key));
             token.ThrowIfCancellationRequested();
             var leased = textures.Acquire(key, () =>
             {

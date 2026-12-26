@@ -140,7 +140,7 @@ public sealed partial class ShaderBytecodeCache
 
     private void EndBundleOperation()
     {
-        lock (sync) if (--activeOperations == 0 && disposed) { operation.Dispose(); lifetime.Dispose(); }
+        lock (sync) EndOperation();
     }
 
     private static bool InvalidBundle(Exception error) => error is IOException or InvalidDataException or UnauthorizedAccessException or ArgumentException;

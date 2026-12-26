@@ -150,9 +150,19 @@ public partial class AudioWindow : Window, IAssetNavigator
         var navigation = navigationGeneration;
         await sceneNavigationDrain.WaitAsync(token);
         if (navigation != navigationGeneration || !ReferenceEquals(current, session) || closingInProgress) return;
+        bool resumeScene = await ResumeParkedSceneAsync(navigation, token);
+        if (navigation != navigationGeneration || !ReferenceEquals(current, session) || closingInProgress) return;
         await modelView.UnloadAsync();
+        if (navigation != navigationGeneration || !ReferenceEquals(current, session) || closingInProgress) return;
         ShowBrowse("scenes");
         ScenesHost.Content = sceneView;
+        if (resumeScene)
+        {
+            await Dispatcher.InvokeAsync(() => { }, System.Windows.Threading.DispatcherPriority.Loaded, token);
+            if (navigation != navigationGeneration || !ReferenceEquals(current, session) || closingInProgress) return;
+            await sceneView.Viewport.PresentResidentSceneAsync(token);
+            if (navigation != navigationGeneration || !ReferenceEquals(current, session) || closingInProgress) return;
+        }
         var revision = new SourceRevision(current.Snapshot.IndexContentId, current.Snapshot.PhysicalSourceStamp);
         if (sceneSession is null || sceneSession.Revision != revision)
         {

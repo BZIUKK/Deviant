@@ -1,3 +1,4 @@
+using Deviant.Assets;
 using Deviant.Browser;
 using Deviant.Formats.Textures;
 
@@ -10,8 +11,9 @@ public sealed partial class AssetViewportService
     internal sealed class TextureReadAhead(AssetViewportService service, RenderAssetSnapshot snapshot,
         CancellationToken token) : IAsyncDisposable
     {
-        private const int MaxReads = 4;
-        private const long WorkingSet = 16 * 1024 * 1024;
+        private const int MaxReads = 12;
+        private const long WorkingSet = 48 * 1024 * 1024;
+        private readonly SemaphoreSlim readers = new(4, 4);
         private readonly Dictionary<TextureContentKey, Task<TextureSurfaceLease>> pending = [];
         private long bytes;
 
@@ -20,23 +22,44 @@ public sealed partial class AssetViewportService
         public void Schedule(RenderMaterial material)
         {
             var budget = snapshot.MemoryBudget;
-            foreach (var texture in material.TexturesBySlot.Values)
+            // The binding table also contains unused shader inputs. Reading those
+            // can fill the entire queue with pixels the renderer never consumes.
+            if (material.Asset.SurfaceGraph is { } graph)
+                foreach (int slot in graph.TextureSlots)
+                {
+                    if (Full) return;
+                    if (material.TexturesBySlot.TryGetValue(slot, out var texture))
+                        ScheduleTexture(texture, texture.Surface.IsSrgb);
+                }
+            foreach (var binding in material.Asset.Bindings)
+                if (binding.Role == MaterialTextureRole.Normal &&
+                    material.TexturesBySlot.TryGetValue(binding.SlotOrdinal, out var normal))
+                    ScheduleTexture(normal, false);
+
+            void ScheduleTexture(RenderTexture texture, bool srgb)
             {
                 if (Full) return;
                 var surface = texture.Surface;
                 if (surface.PixelSource is not { } backing || surface.IsHdr || surface.DisplayTransform is not null ||
                     backing.ByteLength > WorkingSet - bytes || budget.MaximumBytes - budget.UsedBytes < WorkingSet * 3)
-                    continue;
-                var key = TextureContentKey.Create(texture, snapshot.Revision, surface.IsSrgb);
-                if (service.textures.Contains(key) || pending.ContainsKey(key)) continue;
+                    return;
+                var key = TextureContentKey.Create(texture, snapshot.Revision, srgb);
+                if (service.textures.Contains(key) || pending.ContainsKey(key)) return;
                 bytes += backing.ByteLength;
-                pending.Add(key, Task.Run(async () => await surface.AcquireRgba8Async(token).ConfigureAwait(false), token));
+                pending.Add(key, Task.Run(async () =>
+                {
+                    await readers.WaitAsync(token).ConfigureAwait(false);
+                    try { return await surface.AcquireRgba8Async(token).ConfigureAwait(false); }
+                    finally { readers.Release(); }
+                }, token));
             }
         }
 
         public Task<TextureSurfaceLease>? Take(TextureContentKey key)
         {
-            if (!pending.Remove(key, out var task)) return null;
+            bool hit = pending.Remove(key, out var task);
+            AssetLoadDiagnostics.Cache("ScenePixelReadAhead", key.RgbaSha256, hit);
+            if (!hit) return null;
             bytes -= (long)key.Width * key.Height * 4;
             return task;
         }
@@ -50,6 +73,7 @@ public sealed partial class AssetViewportService
                 catch (Exception) when (task.IsCanceled || task.IsFaulted) { }
             }
             pending.Clear();
+            readers.Dispose();
         }
     }
 }

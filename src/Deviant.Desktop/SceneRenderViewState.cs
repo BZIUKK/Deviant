@@ -1,6 +1,7 @@
 using Deviant.Assets;
 using Deviant.Browser;
 using Deviant.Core;
+using System.Windows.Media.Media3D;
 
 namespace Deviant.Desktop;
 
@@ -68,6 +69,9 @@ public sealed class SceneRenderViewState : IDisposable
     public long ReservedBytes { get { ThrowIfDisposed(); return reservation.Bytes; } }
     public bool AllowLargeData { get { ThrowIfDisposed(); return AllowLargeDataValue; } }
     internal bool IsDisposed => Volatile.Read(ref disposed) != 0;
+    // Preserve WPF doubles and the original direction separately from the public
+    // single-precision asset camera, especially at large world coordinates.
+    internal (Point3D Position, Vector3D Direction, Vector3D Up, double Near, double Far)? ViewCamera { get; init; }
 
     private void ThrowIfDisposed() => ObjectDisposedException.ThrowIf(IsDisposed, this);
 

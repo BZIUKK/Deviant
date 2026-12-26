@@ -10,6 +10,12 @@ public partial class SceneView
 {
     private const long MaximumRetainedSceneStateBytes = 32L * 1024 * 1024;
 
+    internal bool CanRetainScene(RenderAssetSnapshot source, bool requireIdle = true) =>
+        !sectionLoadingActive && !regionsLoadingActive && !exportActive &&
+        ReferenceEquals(renderSnapshot, source) && lastSuccessfulSceneRenderRequest is { } request &&
+        ReferenceEquals(request.Section, section) && source.Revision == session?.Revision &&
+        source.SourceExtents.Count > 0 && SceneViewport.CanRetainScene(source, requireIdle);
+
     public SceneRenderViewState? CaptureRenderState()
     {
         Dispatcher.VerifyAccess();
@@ -22,7 +28,7 @@ public partial class SceneView
 
         var structureIdentity = selectedOccurrence is null && selectedNode is not null
             ? selectedEntity ?? selectedNode.Identity : null;
-        long estimate = 512;
+        long estimate = 640;
         checked
         {
             foreach (var row in renderRows.Values)
@@ -40,7 +46,9 @@ public partial class SceneView
         try
         {
             var items = renderRows.Values.Select(row => new SceneRenderTreeItemState(
-                new string(row.Node.Key.AsSpan()), row.IsVisible, row.IsSelected, row.IsExpanded)).ToArray();
+                new string(row.Node.Key.AsSpan()), row.Node.OccurrenceKey is { } key
+                    ? SceneViewport.IsOccurrenceManuallyVisible(key) : row.IsVisible,
+                row.IsSelected, row.IsExpanded)).ToArray();
             var selectedKey = selectedOccurrence is { } selected ? new string(selected.Key.AsSpan()) : null;
             var camera = SceneViewport.Viewport.Camera as HelixToolkit.Wpf.SharpDX.PerspectiveCamera
                 ?? throw new InvalidOperationException("The scene camera is unavailable.");
@@ -55,7 +63,11 @@ public partial class SceneView
                 new(position, position + direction, up, "Perspective", camera.FieldOfView),
                 SceneViewport.ShowHidden, items, selectedKey, snapshot.MemoryBudget, reservation, savedStructure,
                 request.AllowLargeData, SceneViewport.SelectedMeshes.Select(item => new RenderMeshSelection(
-                    new string(item.OccurrenceKey.AsSpan()), item.PrimitiveKey is { } part ? new string(part.AsSpan()) : null)).ToArray());
+                    new string(item.OccurrenceKey.AsSpan()), item.PrimitiveKey is { } part ? new string(part.AsSpan()) : null)).ToArray())
+            {
+                ViewCamera = (camera.Position, camera.LookDirection, camera.UpDirection,
+                    camera.NearPlaneDistance, camera.FarPlaneDistance)
+            };
         }
         catch
         {
@@ -108,7 +120,7 @@ public partial class SceneView
             throw new InvalidOperationException("The scene render budget changed while restoring the saved view.");
         }
 
-        ApplyCameraState(state.Camera);
+        ApplyCameraState(state);
         selectingRenderTree = true;
         try
         {
@@ -148,14 +160,20 @@ public partial class SceneView
         if (state.AllowLargeData) ApproveLargeData(currentSection);
     }
 
-    private void ApplyCameraState(ModelCameraState state)
+    private void ApplyCameraState(SceneRenderViewState saved)
     {
         if (SceneViewport.Viewport.Camera is not HelixToolkit.Wpf.SharpDX.PerspectiveCamera camera)
             throw new InvalidOperationException("The scene camera is unavailable.");
-        camera.Position = new Point3D(state.Position.X, state.Position.Y, state.Position.Z);
-        camera.LookDirection = new Vector3D(state.Target.X - state.Position.X,
+        var state = saved.Camera;
+        camera.Position = saved.ViewCamera?.Position ?? new Point3D(state.Position.X, state.Position.Y, state.Position.Z);
+        camera.LookDirection = saved.ViewCamera?.Direction ?? new Vector3D(state.Target.X - state.Position.X,
             state.Target.Y - state.Position.Y, state.Target.Z - state.Position.Z);
-        camera.UpDirection = new Vector3D(state.Up.X, state.Up.Y, state.Up.Z);
+        camera.UpDirection = saved.ViewCamera?.Up ?? new Vector3D(state.Up.X, state.Up.Y, state.Up.Z);
+        if (saved.ViewCamera is { } exact)
+        {
+            camera.NearPlaneDistance = exact.Near;
+            camera.FarPlaneDistance = exact.Far;
+        }
         camera.FieldOfView = state.FieldOfView;
     }
 }

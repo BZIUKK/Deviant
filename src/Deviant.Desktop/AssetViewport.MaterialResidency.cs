@@ -29,6 +29,19 @@ public partial class AssetViewport
     private IDisposable? orderMemory;
     private int materialFramesPending;
     private bool materialResidencyRunning, materialResidencyPaused;
+    private int materialDeviceGeneration;
+    internal bool CanRetainScene(RenderAssetSnapshot source, bool requireIdle) =>
+        !disposed && ReferenceEquals(materialResidencySource, source) && ReferenceEquals(snapshot, source) &&
+        renderException is null && !materialResidencyPaused &&
+        (!requireIdle || !IsStreamingMaterials && materialResidencyCancellation is null && loadGate.CurrentCount == 1) &&
+        service is not null && materialDeviceGeneration == service.DeviceGeneration &&
+        service.GpuBytes <= service.GpuLimitBytes && source.MemoryBudget.UsedBytes <= source.MemoryBudget.MaximumBytes;
+
+    internal async Task PresentResidentSceneAsync(CancellationToken token)
+    {
+        MarkMaterialResidencyDirty();
+        await WaitForFrameAsync(token);
+    }
     private int visibleMaterialParts, residentVisibleMaterialParts, budgetDeferredMaterialParts;
 
     public bool IsStreamingMaterials => materialResidencySource is not null && !materialResidencyPaused &&
@@ -137,6 +150,7 @@ public partial class AssetViewport
         StopMaterialResidency();
         await FlushMaterialRetirementsAsync(token);
         materialResidencySource = source;
+        materialDeviceGeneration = service!.DeviceGeneration;
         service!.GraphicsLimitChanged += MarkMaterialResidencyDirty;
         leases.Add(source.MemoryBudget.Reserve(checked(parts.Count * 128L + 4096), "material residency"));
         materialBindings = parts.Select((part, index) =>
@@ -166,7 +180,7 @@ public partial class AssetViewport
                 LoadProgressChanged?.Invoke(this, new("Preparing material bindings", binding.Index + 1,
                     materialBindings.Length, source.MemoryBudget.UsedBytes));
             if ((binding.Index + 1) % 64 == 0) await FlushMaterialRetirementsAsync(token);
-            else if ((binding.Index + 1) % 8 == 0) await Dispatcher.Yield(DispatcherPriority.Background);
+            else if ((binding.Index + 1) % 8 == 0) await Dispatcher.Yield(DispatcherPriority.Input);
         }
         MarkMaterialResidencyDirty();
         await FlushMaterialRetirementsAsync(token);
@@ -195,7 +209,8 @@ public partial class AssetViewport
                     break;
                 // A completed batch has already waited for presentation. Let input
                 // run, then continue pending uploads without waiting for another tick.
-                await Dispatcher.Yield(DispatcherPriority.Background);
+                using (AssetLoadDiagnostics.Measure("MaterialBatchYield"))
+                    await Dispatcher.Yield(DispatcherPriority.Input);
                 CheckMaterialGeneration(current, own.Token);
                 if (materialCursorGeneration != Volatile.Read(ref materialPriorityGeneration)) break;
             }
@@ -359,7 +374,8 @@ public partial class AssetViewport
                 if (residencyRetirements.Count >= 128) await FlushMaterialRetirementsAsync(token);
                 else if (batchClock.ElapsedMilliseconds - lastYieldMs >= 12)
                 {
-                    await Dispatcher.Yield(DispatcherPriority.Background);
+                    using (AssetLoadDiagnostics.Measure("MaterialInputYield"))
+                        await Dispatcher.Yield(DispatcherPriority.Input);
                     lastYieldMs = batchClock.ElapsedMilliseconds;
                 }
             }
@@ -476,7 +492,12 @@ public partial class AssetViewport
     {
         if (residencyRetirements.Count == 0) return;
         await WaitForFrameAsync(token);
-        foreach (var retired in residencyRetirements) { retired.Dispose(); leases.Remove(retired); }
+        // Compact the lease list once per presented frame while preserving
+        // the reverse-disposal order of the remaining resources.
+        using var timing = AssetLoadDiagnostics.Measure("MaterialRetirement");
+        var released = new HashSet<IDisposable>(residencyRetirements, ReferenceEqualityComparer.Instance);
+        foreach (var retired in residencyRetirements) retired.Dispose();
+        leases.RemoveAll(released.Contains);
         residencyRetirements.Clear();
     }
 

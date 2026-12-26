@@ -96,6 +96,7 @@ public partial class SceneView
     public Func<SceneRenderRequest, IProgress<RenderLoadProgress>?, Func<RenderAssetSnapshot, CancellationToken, Task>, CancellationToken, Task<RenderAssetSnapshot>>? StreamingRenderProvider { get; set; }
     public Func<IDisposable>? ForegroundWorkProvider { get; set; }
     public Func<CancellationToken, Task>? BackgroundDrainProvider { get; set; }
+    internal Func<RenderAssetSnapshot, CancellationToken, Task<bool>>? ResidentVerifier { get; set; }
     public Func<string, CancellationToken, Task<bool>>? LargeDataConfirmationProvider { get; set; }
     public Func<RenderAssetSnapshot, RenderOccurrence, CancellationToken, Task>? ModelPreviewProvider { get; set; }
     public Func<RenderTexture, SourceRevision, CancellationToken, Task>? TexturePreviewProvider { get; set; }
@@ -259,6 +260,25 @@ public partial class SceneView
         try
         {
             if (BackgroundDrainProvider is { } drain) await drain(cancellation.Token);
+            // Whole-scene bounds are derived from the source. The first request
+            // uses provisional bounds, subsequent requests carry the actual bounds.
+            if (request.Scope == SceneRenderScope.Scene && previousSnapshot is not null &&
+                lastSuccessfulSceneRenderRequest is { } last && ReferenceEquals(last.Section, request.Section) &&
+                last.Scope == request.Scope && last.BranchInstance == request.BranchInstance &&
+                last.MaximumPreviewDimension == request.MaximumPreviewDimension && last.AllowLargeData == request.AllowLargeData &&
+                (expectedBudget is null || ReferenceEquals(expectedBudget, previousSnapshot.MemoryBudget)) &&
+                ResidentVerifier is { } verify && await verify(previousSnapshot, cancellation.Token))
+            {
+                cancellation.Token.ThrowIfCancellationRequested();
+                if (generation != renderGeneration || !ReferenceEquals(section, request.Section))
+                    throw new OperationCanceledException(cancellation.Token);
+                RenderedTab.IsSelected = true;
+                await SceneViewport.PresentResidentSceneAsync(cancellation.Token);
+                AssetLoadDiagnostics.Cache("SceneResidentReload", previousSnapshot.Revision.IndexContentId, true);
+                UpdateRenderedCount();
+                if (HasIncompleteRenderedMaterials) diagnostic?.Partial();
+                return;
+            }
             using var progress = new CoalescedDispatcherProgress<RenderLoadProgress>(Dispatcher, value =>
             {
                 if (generation == renderGeneration && !cancellation.IsCancellationRequested)
@@ -272,7 +292,9 @@ public partial class SceneView
             {
                 candidate?.Dispose();
                 candidate = null;
-                var subject = request.Scope switch
+                var subject = error.Code == "SceneLargeBranch"
+                    ? $"{error.Message} Allow up to 2 GiB of asset memory for this scene?"
+                    : request.Scope switch
                 {
                     SceneRenderScope.Scene => "This scene contains a lot of data and may take extra time to load. Continue?",
                     SceneRenderScope.Region => "This region contains a lot of data and may take extra time to load. Continue?",

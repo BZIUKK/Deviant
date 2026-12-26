@@ -14,6 +14,9 @@ public partial class AudioWindow
     private SceneRenderSession? sceneRenderer;
     private bool loadingRenderDependencies;
     private SceneRenderViewState? sceneReturnState;
+    private RenderAssetSnapshot? parkedScene;
+    private System.Windows.Threading.DispatcherTimer? parkedSceneTimer;
+    private long parkedSince;
     private Task sceneNavigationDrain = Task.CompletedTask;
     private WorkspacePreparationScheduler? workspacePreparation;
     private WorkspacePreparationScheduler EnsureWorkspacePreparation() => workspacePreparation ??= new();
@@ -46,6 +49,7 @@ public partial class AudioWindow
     {
         sceneView.RenderProvider = LoadRenderedSceneAsync;
         sceneView.StreamingRenderProvider = LoadStreamedSceneAsync;
+        sceneView.ResidentVerifier = (source, token) => VerifyResidentSceneAsync(source, token, requireIdle: false);
         sceneView.ForegroundWorkProvider = BeginRenderForeground;
         sceneView.BackgroundDrainProvider = token => workspacePreparation?.DrainAsync(token) ?? Task.CompletedTask;
         PreviewMouseDown += (_, _) => workspacePreparation?.NotifyActivity();
@@ -224,37 +228,123 @@ public partial class AudioWindow
         viewportService?.Dispose(); viewportService = null;
     }
 
-    private void CaptureSceneReturnState()
+    private bool CaptureSceneReturnState()
     {
         var captured = sceneView.CaptureRenderState();
-        if (captured is null) return;
+        if (captured is null) return false;
         var previous = sceneReturnState; sceneReturnState = captured; previous?.Dispose();
+        return true;
+    }
+
+    private async Task<bool> VerifyResidentSceneAsync(RenderAssetSnapshot source, CancellationToken token, bool requireIdle = true)
+    {
+        if (sceneRenderer is not { } renderer || !ReferenceEquals(renderMemoryBudget, source.MemoryBudget) ||
+            !sceneView.CanRetainScene(source, requireIdle)) return false;
+        await renderer.VerifyResidentAsync(source, token);
+        token.ThrowIfCancellationRequested();
+        return ReferenceEquals(renderer, sceneRenderer) && sceneView.CanRetainScene(source, requireIdle);
+    }
+
+    private void ForgetParkedScene()
+    {
+        parkedSceneTimer?.Stop();
+        parkedScene = null;
     }
 
     private void ClearSceneReturnState()
     {
+        ForgetParkedScene();
         sceneReturnState?.Dispose(); sceneReturnState = null;
     }
 
-    private void PauseSceneWorkForNavigation()
+    private void PauseSceneWorkForNavigation(bool lightweight = false)
     {
+        ForgetParkedScene();
         if (sceneNavigationDrain.IsCompleted)
         {
-            try { CaptureSceneReturnState(); }
+            try
+            {
+                bool captured = CaptureSceneReturnState();
+                // Keep at most one already admitted viewport during a short visit
+                // to a page that does not need the shared asset or GPU budgets.
+                if (lightweight && captured && !sceneView.IsLoading && sceneRenderer is not null &&
+                    sceneView.CurrentRenderSnapshot is { } source && sceneView.CanRetainScene(source))
+                {
+                    parkedScene = source;
+                    parkedSince = System.Diagnostics.Stopwatch.GetTimestamp();
+                    parkedSceneTimer ??= new(TimeSpan.FromSeconds(1), System.Windows.Threading.DispatcherPriority.Background,
+                        CheckParkedScene, Dispatcher);
+                    parkedSceneTimer.Start();
+                }
+            }
             catch (Exception error) { NavigationError(error); }
         }
         var suspended = sceneView.SuspendAsync();
-        sceneNavigationDrain = ReleaseSceneViewsAsync(sceneNavigationDrain, suspended);
+        sceneNavigationDrain = ReleaseSceneViewsAsync(sceneNavigationDrain, suspended, parkedScene);
         TrackLibraryTask(sceneNavigationDrain);
     }
 
-    private async Task ReleaseSceneViewsAsync(Task previous, Task suspended)
+    private void CheckParkedScene(object? sender, EventArgs args)
+    {
+        if (parkedScene is null || closingInProgress) { ForgetParkedScene(); return; }
+        try
+        {
+            if (System.Diagnostics.Stopwatch.GetElapsedTime(parkedSince) < TimeSpan.FromSeconds(30) &&
+                viewportService is { } service && service.GpuBytes <= service.GpuLimitBytes) return;
+        }
+        catch (Exception error) { WorkflowDiagnostics.Failure("Scene.Retention", error); }
+        ForgetParkedScene();
+        sceneNavigationDrain = ReleaseSceneViewsAsync(sceneNavigationDrain, Task.CompletedTask);
+        TrackLibraryTask(sceneNavigationDrain);
+    }
+
+    private async Task ReleaseSceneViewsAsync(Task previous, Task suspended, RenderAssetSnapshot? keep = null)
     {
         await previous; await suspended;
         await modelView.UnloadAsync();
+        if (keep is not null && ReferenceEquals(keep, parkedScene) && ReferenceEquals(keep, sceneView.CurrentRenderSnapshot))
+            return;
         await sceneView.ClearRenderingAsync();
         if (sceneRenderer is not null) await sceneRenderer.DisposeAsync();
         nativeModels = null; sceneRenderer = null;
+    }
+
+    private async Task<bool> ResumeParkedSceneAsync(long navigation, CancellationToken token)
+    {
+        if (parkedScene is not { } source) return false;
+        parkedSceneTimer?.Stop();
+        try
+        {
+            bool valid = await VerifyResidentSceneAsync(source, token);
+            if (navigation != navigationGeneration || !ReferenceEquals(source, parkedScene) || closingInProgress)
+            {
+                if (ReferenceEquals(source, parkedScene) && !closingInProgress) parkedSceneTimer?.Start();
+                return false;
+            }
+            if (valid)
+            {
+                ClearSceneReturnState();
+                AssetLoadDiagnostics.Cache("SceneResidentReturn", source.Revision.IndexContentId, true);
+                return true;
+            }
+        }
+        catch (OperationCanceledException)
+        {
+            if (ReferenceEquals(source, parkedScene) && !closingInProgress) parkedSceneTimer?.Start();
+            throw;
+        }
+        catch
+        {
+            if (ReferenceEquals(source, parkedScene) && navigation == navigationGeneration)
+            {
+                ClearSceneReturnState();
+                await sceneView.ClearRenderingAsync();
+            }
+            throw;
+        }
+        ForgetParkedScene();
+        await sceneView.ClearRenderingAsync();
+        return false;
     }
 
     private async Task RestoreSceneReturnStateAsync(long navigation, AudioExplorerSession owner, CancellationToken token)
@@ -265,7 +355,22 @@ public partial class AudioWindow
         { ClearSceneReturnState(); throw new ArchiveException("SourceChanged", "The saved scene belongs to another archive revision."); }
         if (!ReferenceEquals(renderMemoryBudget, state.MemoryBudget))
             throw new InvalidOperationException("The scene memory budget changed. Reload the scene.");
-        await sceneView.LoadSceneStructureAsync(state.SectionIdentity, token);
+        // Clearing GPU resources does not unload the scene catalog section.
+        // Verify the exact source before reusing its hierarchy and branch choices.
+        var section = sceneView.CurrentSection;
+        if (section?.Descriptor.Identity == state.SectionIdentity && section.Result.Revision == state.Revision &&
+            section.Result.Extents.Count > 0 && section.Result.Extents.All(extent => extent.PayloadSha256 is { Length: 64 }))
+        {
+            await Task.Run(async () =>
+            {
+                using var held = await new SourceExtentVerifier().AcquireAsync(owner.Snapshot, section.Result.Extents, token,
+                    SourceExtentVerifier.MaximumBytes, SourceExtentVerifier.MaximumLargeExtentCount).ConfigureAwait(false);
+                held.EnsureUnchanged();
+            }, token);
+            if (!ReferenceEquals(sceneView.CurrentSection, section)) return;
+            AssetLoadDiagnostics.Cache("SceneSectionReturn", state.SectionIdentity.Key, true);
+        }
+        else await sceneView.LoadSceneStructureAsync(state.SectionIdentity, token);
         token.ThrowIfCancellationRequested();
         if (navigation != navigationGeneration || !ReferenceEquals(owner, session) || currentView != "scenes") return;
         await sceneView.RestoreRenderStateAsync(state, token);

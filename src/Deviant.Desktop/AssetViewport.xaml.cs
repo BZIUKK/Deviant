@@ -211,6 +211,7 @@ public partial class AssetViewport : UserControl, IAsyncDisposable
             int uploadsSinceFrame = 0;
             long bytesSinceFrame = 0;
             bool presentedInitialBatch = append && !firstBatch;
+            long lastInputYield = Stopwatch.GetTimestamp();
             var instanceBatch = new InstanceRetirementBatch(this);
             const int maximumQueuedUploads = 8;
             const long maximumQueuedUploadBytes = 16L * 1024 * 1024;
@@ -246,13 +247,18 @@ public partial class AssetViewport : UserControl, IAsyncDisposable
                 pendingGeometry.Clear();
                 uploadsSinceFrame += queuedUploads;
                 bytesSinceFrame += queuedUploadBytes;
-                if (!presentedInitialBatch || uploadsSinceFrame >= 64 || bytesSinceFrame >= maximumQueuedUploadBytes)
+                if (!presentedInitialBatch || uploadsSinceFrame >= 128 || bytesSinceFrame >= maximumQueuedUploadBytes)
                 {
                     await WaitForFrameAsync(cancellation.Token);
                     instanceBatch.ReleaseAfterFrame();
                     presentedInitialBatch = true; uploadsSinceFrame = 0; bytesSinceFrame = 0;
                 }
-                else await Dispatcher.Yield(DispatcherPriority.Background);
+                if (Stopwatch.GetElapsedTime(lastInputYield).TotalMilliseconds >= 10)
+                {
+                    using var wait = AssetLoadDiagnostics.Measure("GeometryInputYield");
+                    await Dispatcher.Yield(DispatcherPriority.Input);
+                    lastInputYield = Stopwatch.GetTimestamp();
+                }
                 CheckCurrent();
                 queuedUploads = 0;
                 queuedUploadBytes = 0;
@@ -320,6 +326,7 @@ public partial class AssetViewport : UserControl, IAsyncDisposable
             if (!append || !cameraEdited && source.Materials.Count == 0)
             {
                 FrameRegion();
+                if (append) FrameSceneContent(source);
                 if (!append || firstBatch)
                     await WaitForFrameAsync(cancellation.Token);
                 else

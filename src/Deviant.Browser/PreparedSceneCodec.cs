@@ -171,37 +171,63 @@ public static class PreparedSceneCodec
             int metadataBytes = reader.ReadInt32();
             if (metadataBytes is < 1 or > MaximumMetadataBytes || metadataBytes > file.Length - 44) return false;
             using var scratch = budget?.Reserve(checked(metadataBytes * 4L + 128 * 1024), "prepared scene validation");
-            file.Position = sizeof(uint) + sizeof(int);
-            Manifest manifest;
-            using (AssetLoadDiagnostics.Measure("SceneManifestRead"))
-                manifest = ReadJson<Manifest>(reader);
-            if (manifest.Key != key || manifest.Revision != revision || manifest.OwnedBytes is < 1 or > MaximumOwnedBytes ||
-                manifest.MeshCount is < 0 or > NativeModelSession.MaximumLargeSelections ||
-                manifest.Textures is null || manifest.Textures.Any(row => !row.ValidMetadata()) || !MaterialsComplete(manifest)) return false;
-            long viewerBytes = 0;
-            if (manifest.RequiredMaterialKeys is null || checkViewerCapacity)
+            var jsonBytes = reader.ReadBytes(metadataBytes);
+            if (jsonBytes.Length != metadataBytes) return false;
+            token.ThrowIfCancellationRequested();
+            long? inspectedBytes = null;
+            if (checkViewerCapacity && budget is not null)
             {
                 using var inspection = AssetLoadDiagnostics.Measure("SceneCapacityCheck");
-                if (!InspectGeometry(reader, manifest, budget, token, out viewerBytes)) return false;
+                // The approval decision only needs sizes. Avoid constructing the
+                // hierarchy and shader graphs just to discard them at the prompt.
+                var header = JsonSerializer.Deserialize<CapacityHeader>(jsonBytes, json);
+                if (header is null || header.Key != key || header.Revision != revision ||
+                    header.OwnedBytes is < 1 or > MaximumOwnedBytes ||
+                    header.MeshCount is < 0 or > NativeModelSession.MaximumLargeSelections) return false;
+                long remaining = budget.MaximumBytes - budget.UsedBytes + scratch!.Bytes - header.OwnedBytes;
+                if (!InspectGeometry(reader, header.MeshCount, null, budget, token, out var viewerBytes)) return false;
+                inspectedBytes = viewerBytes;
+                if (viewerBytes > remaining) throw CapacityExceeded();
             }
-            // Preflight the vertex and index arrays before hashing the entire texture payload.
-            if (checkViewerCapacity && budget is not null &&
-                manifest.OwnedBytes > budget.MaximumBytes - budget.UsedBytes + scratch!.Bytes - viewerBytes)
-                throw new ArchiveException("AssetMemoryLimit", "The prepared scene needs more memory for its geometry.");
-            using var digestTiming = AssetLoadDiagnostics.Measure("SceneDigest", requestedBytes: file.Length);
-            file.Position = 0;
-            using var hash = IncrementalHash.CreateHash(HashAlgorithmName.SHA256);
-            var buffer = new byte[128 * 1024];
-            long remaining = file.Length - 32;
-            while (remaining > 0)
+            Manifest manifest;
+            using (var cancelHash = CancellationTokenSource.CreateLinkedTokenSource(token))
             {
+                // Hash by offset on the same pinned handle while parsing owned
+                // metadata. Drain before disposing or transferring the handle.
+                var pinned = file;
+                var digest = Task.Run(() => VerifyDigestAsync(pinned, cancelHash.Token), cancelHash.Token);
+                try
+                {
+                    token.ThrowIfCancellationRequested();
+                    using (AssetLoadDiagnostics.Measure("SceneManifestRead"))
+                        manifest = JsonSerializer.Deserialize<Manifest>(jsonBytes, json)
+                            ?? throw new InvalidDataException("The scene metadata is missing.");
+                    if (manifest.Key != key || manifest.Revision != revision || manifest.OwnedBytes is < 1 or > MaximumOwnedBytes ||
+                        manifest.MeshCount is < 0 or > NativeModelSession.MaximumLargeSelections || manifest.Occurrences is null ||
+                        manifest.Textures is null || manifest.Textures.Any(row => row is null || !row.ValidMetadata()) ||
+                        !MaterialsComplete(manifest)) throw new InvalidDataException("Invalid prepared scene metadata.");
+                }
+                catch
+                {
+                    cancelHash.Cancel();
+                    try { await digest.ConfigureAwait(false); }
+                    catch (OperationCanceledException) when (!token.IsCancellationRequested) { }
+                    throw;
+                }
+                if (!await digest.ConfigureAwait(false)) return false;
                 token.ThrowIfCancellationRequested();
-                var count = await file.ReadAsync(buffer.AsMemory(0, (int)Math.Min(buffer.Length, remaining)), token).ConfigureAwait(false);
-                if (count == 0) return false;
-                hash.AppendData(buffer, 0, count); remaining -= count;
             }
-            var expected = new byte[32]; await file.ReadExactlyAsync(expected, token).ConfigureAwait(false);
-            if (!CryptographicOperations.FixedTimeEquals(hash.GetHashAndReset(), expected)) return false;
+            if (manifest.RequiredMaterialKeys is null || checkViewerCapacity && (retain is null || inspectedBytes is null))
+            {
+                file.Position = metadataBytes + 12L;
+                var keys = manifest.Materials.Select(row => row.Asset.Identity.Key).ToHashSet(StringComparer.Ordinal);
+                if (!InspectGeometry(reader, manifest.MeshCount, keys, budget, token, out var viewerBytes)) return false;
+                inspectedBytes = viewerBytes;
+            }
+            // ReadCoreAsync checks the actual mesh bindings before publication.
+            if (checkViewerCapacity && budget is not null && inspectedBytes is { } bytes &&
+                manifest.OwnedBytes + bytes + manifest.Occurrences.LongLength * 384 >
+                budget.MaximumBytes - budget.UsedBytes + scratch!.Bytes) throw CapacityExceeded();
             if (retain is not null)
             {
                 scratch?.Dispose();
@@ -211,7 +237,7 @@ public static class PreparedSceneCodec
             return true;
         }
         catch (ArchiveException error) when (error.Code == "AssetMemoryLimit") { throw; }
-        catch (Exception error) when (error is IOException or JsonException or ArgumentException or OverflowException) { return false; }
+        catch (Exception error) when (error is IOException or InvalidDataException or JsonException or ArgumentException or OverflowException) { return false; }
         finally { file?.Dispose(); }
     }
 
@@ -438,21 +464,53 @@ public static class PreparedSceneCodec
             (manifest.RequiredMaterialKeys is null || manifest.RequiredMaterialKeys.All(available.Contains));
     }
 
-    private static bool InspectGeometry(BinaryReader reader, Manifest manifest, AssetMemoryBudget? budget,
+    private sealed record CapacityHeader(string Key, SourceRevision Revision, long OwnedBytes, int MeshCount);
+    private static ArchiveException CapacityExceeded() =>
+        new("AssetMemoryLimit", "The prepared scene needs more memory for its geometry.");
+
+    private static async Task<bool> VerifyDigestAsync(FileStream file, CancellationToken token)
+    {
+        long length = file.Length;
+        using var timing = AssetLoadDiagnostics.Measure("SceneDigest", requestedBytes: length);
+        using var hash = IncrementalHash.CreateHash(HashAlgorithmName.SHA256);
+        var buffer = new byte[128 * 1024];
+        var handle = file.SafeFileHandle;
+        for (long offset = 0; offset < length - 32;)
+        {
+            token.ThrowIfCancellationRequested();
+            var count = await RandomAccess.ReadAsync(handle,
+                buffer.AsMemory(0, (int)Math.Min(buffer.Length, length - 32 - offset)), offset, token).ConfigureAwait(false);
+            if (count == 0) return false;
+            hash.AppendData(buffer, 0, count);
+            offset += count;
+        }
+        var expected = new byte[32];
+        for (int read = 0; read < expected.Length;)
+        {
+            int count = await RandomAccess.ReadAsync(handle, expected.AsMemory(read), length - 32 + read, token).ConfigureAwait(false);
+            if (count == 0) return false;
+            read += count;
+        }
+        return file.Length == length && CryptographicOperations.FixedTimeEquals(hash.GetHashAndReset(), expected);
+    }
+
+    private static bool InspectGeometry(BinaryReader reader, int meshCount, HashSet<string>? available, AssetMemoryBudget? budget,
         CancellationToken token, out long viewerBytes)
     {
-        viewerBytes = manifest.Occurrences.LongLength * 384;
-        var available = manifest.Materials.Select(row => row.Asset.Identity.Key).ToHashSet(StringComparer.Ordinal);
-        for (int index = 0; index < manifest.MeshCount; index++)
+        viewerBytes = 0;
+        for (int index = 0; index < meshCount; index++)
         {
             token.ThrowIfCancellationRequested();
             int length = Count(reader, MaximumMetadataBytes);
-            using var scratch = budget?.Reserve(checked(length * 4L + 128 * 1024), "prepared material references");
-            var bytes = reader.ReadBytes(length);
-            if (bytes.Length != length) return false;
-            var mesh = JsonSerializer.Deserialize<RenderMesh>(bytes, json);
-            if (mesh is null) return false;
-            if (mesh.MaterialsByPrimitive?.Values.Any(identity => !available.Contains(identity.Key)) == true) return false;
+            if (available is null) SkipBytes(length);
+            else
+            {
+                using var scratch = budget?.Reserve(checked(length * 4L + 128 * 1024), "prepared material references");
+                var bytes = reader.ReadBytes(length);
+                if (bytes.Length != length) return false;
+                var mesh = JsonSerializer.Deserialize<RenderMesh>(bytes, json);
+                if (mesh is null || mesh.MaterialsByPrimitive?.Values.Any(identity => !available.Contains(identity.Key)) == true) return false;
+            }
             int primitives = Count(reader, 65_536);
             for (int primitive = 0; primitive < primitives; primitive++)
             {

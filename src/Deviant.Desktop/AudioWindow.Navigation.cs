@@ -138,7 +138,7 @@ public partial class AudioWindow
         if (view != "physics") SuspendPhysics();
         PhysicsHost.Visibility = view == "physics" ? Visibility.Visible : Visibility.Collapsed;
         if (view != "textures") PauseTextureWorkForNavigation();
-        if (view is not ("scenes" or "model")) PauseSceneWorkForNavigation();
+        if (view is not ("scenes" or "model")) PauseSceneWorkForNavigation(lightweight: view == "records");
         if (view != "buffer") PauseCommonGroupsForNavigation();
         currentView = view;
         if (view == "records") recordsView.SetCategories(inspectionNavigation.Children);
@@ -198,7 +198,7 @@ public partial class AudioWindow
         SelectLibraryTab();
         SuspendPhysics();
         BeginNavigation();
-        PauseSceneWorkForNavigation();
+        PauseSceneWorkForNavigation(lightweight: true);
         PauseTextureWorkForNavigation();
         currentView="home";HomeHost.Visibility=Visibility.Visible;LibraryHost.Visibility=ContentHost.Visibility=AudioStatusPanel.Visibility=Visibility.Collapsed;
         SelectExplorerView("home");
@@ -350,7 +350,7 @@ public partial class AudioWindow
     {
         PauseCommonGroupsForNavigation();
         SelectLibraryTab();
-        PauseSceneWorkForNavigation();
+        PauseSceneWorkForNavigation(lightweight: true);
         SuspendPhysics();
         PauseTextureWorkForNavigation();
         currentView="library";libraryView=view;displayedCollection=collectionId;

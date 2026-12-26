@@ -47,6 +47,28 @@ public sealed class SceneRenderSession : IAsyncDisposable
     public ArchiveSnapshot Snapshot => snapshot;
     public SourceRevision Revision => new(snapshot.IndexContentId, snapshot.PhysicalSourceStamp);
 
+    /// <summary>Revalidate the source ranges of a scene that is still resident in its viewport.</summary>
+    public async Task VerifyResidentAsync(RenderAssetSnapshot resident, CancellationToken token)
+    {
+        ObjectDisposedException.ThrowIf(disposed, this);
+        if (resident.Revision != Revision || !ReferenceEquals(resident.MemoryBudget, budget))
+            throw new ArchiveException("SourceChanged", "The scene belongs to a different workspace.");
+        using var linked = CancellationTokenSource.CreateLinkedTokenSource(token, lifetime.Token);
+        using var held = resident.AcquireLease();
+        await loadGate.WaitAsync(linked.Token).ConfigureAwait(false);
+        try
+        {
+            await Task.Run(async () =>
+            {
+                using var timing = AssetLoadDiagnostics.Measure("SceneResidentVerification");
+                await sourceSession.Session.VerifyAsync(resident.SourceExtents, linked.Token,
+                    SourceExtentVerifier.MaximumBytes, SourceExtentVerifier.MaximumLargeExtentCount).ConfigureAwait(false);
+                sourceSession.Session.EnsureCurrent();
+            }, linked.Token).ConfigureAwait(false);
+        }
+        finally { loadGate.Release(); }
+    }
+
     public async Task<RenderAssetSnapshot> LoadAsync(SceneRenderRequest request,
         IProgress<RenderLoadProgress>? progress = null, CancellationToken token = default,
         Func<RenderAssetSnapshot, CancellationToken, Task>? geometryReady = null)
@@ -446,6 +468,13 @@ public sealed class SceneRenderSession : IAsyncDisposable
                 int occurrenceStart = occurrenceRecords.Count;
                 int hierarchyStart = hierarchy.Count;
                 var metadata = ReadContainerMetadata(lease.Directory, lease.SourceExtents, item, request.Region, hierarchy, issues, token);
+                // A single root can fan out into thousands of catalogs. Ask before
+                // streaming its children instead of losing the first uploads and
+                // the user's camera when the ordinary budget fills mid-scene.
+                if (request.Scope == SceneRenderScope.Scene && !request.AllowLargeData && !boundsOnly &&
+                    publishLayout is not null && budget.MaximumBytes <= AssetMemoryBudget.DefaultMaximumBytes &&
+                    metadata.NestedCatalogs.Count >= MaximumCatalogOccurrences / 4)
+                    throw new ArchiveException("SceneLargeBranch", "This branch references at least 1,024 nested catalogs.");
                 if (metadata.Selections.Count > 0) work.Add(metadata with { NestedCatalogs = [] });
                 if (publishLayout is not null && metadata.Selections.Count > 0)
                 {

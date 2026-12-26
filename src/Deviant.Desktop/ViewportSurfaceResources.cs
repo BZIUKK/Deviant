@@ -41,7 +41,7 @@ public sealed partial class AssetViewportService
 
     private async Task<GraphTechniqueLease?> AcquireGraphTechniqueAsync(RenderAssetSnapshot snapshot,
         MaterialSurfaceGraph graph, IReadOnlySet<MaterialInput> inputs, IReadOnlyDictionary<int, RenderTexture> textures,
-        ViewportMaterialState state, List<string> diagnostics, int normalUv, CancellationToken token)
+        ViewportMaterialState state, List<string> diagnostics, int normalUv, int nodes, CancellationToken token)
     {
         using var timing = AssetLoadDiagnostics.Measure("ShaderPreparation");
         using var scratch = snapshot.MemoryBudget.Reserve(1024 * 1024, "material program conversion");
@@ -60,7 +60,14 @@ public sealed partial class AssetViewportService
             }
             samplerGroups.Add(slot, group);
         }
-        var program = await Task.Run(() => MaterialGraphCompiler.Compile(graph, inputs, token, samplerGroups), token);
+        CompiledMaterialGraph CompileGraph()
+        {
+            using var duration = AssetLoadDiagnostics.Measure("SceneGraphCompile");
+            return MaterialGraphCompiler.Compile(graph, inputs, token, samplerGroups);
+        }
+        CompiledMaterialGraph program;
+        using (AssetLoadDiagnostics.Measure("SceneGraphWait"))
+            program = nodes <= 128 ? CompileGraph() : await Task.Run(CompileGraph, token);
         if (program.RequiresSceneDepth && !state.IsTransparent)
             throw new UnsupportedMaterialPassException("This material requires scene depth in an unsupported opaque pass.");
         diagnostics.AddRange(program.Diagnostics);
@@ -73,15 +80,13 @@ public sealed partial class AssetViewportService
         { cached!.References++; TrackShaderUse(snapshot, cached.Cpu); return new(this, techniqueKey, cached, program.TextureSlots, program.TextureSlots.Select(slot => 1 + samplerGroups[slot]).ToArray()); }
         shaderBytecodeCache ??= new(shaderDiskCache);
         surfaceCompilerIdentity ??= ShaderCompilerIdentity.FromLoadedCompiler();
-        string layouts = ReadShader("SurfaceLayouts");
-        string vertexSource = layouts + ReadShader("SurfaceVertex");
-        string pixelSource = layouts + program.Declarations + ReadShader("SurfacePixel")
+        string pixelSource = ShaderSources.Layouts + program.Declarations + ShaderSources.Pixel
             .Replace("NORMAL_UV_INPUT", normalInput, StringComparison.Ordinal)
-            .Replace("// HIDDEN_GRID_HELPER", ReadShader("HiddenGrid"), StringComparison.Ordinal)
             .Replace("// MATERIAL_BODY", program.Body, StringComparison.Ordinal);
         const ShaderFlags flags = ShaderFlags.OptimizationLevel3;
         if (invariantSurfaceVertex is null)
         {
+            string vertexSource = ShaderSources.Vertex;
             var vertex = await shaderBytecodeCache.AcquireAsync(new(vertexSource, "main", "vs_5_0", (int)flags, surfaceCompilerIdentity),
                 snapshot.MemoryBudget, cancellation => CompileAsync(vertexSource, "vs_5_0", cancellation), token);
             // Another viewport may have acquired the same invariant while this one awaited.
@@ -144,6 +149,14 @@ public sealed partial class AssetViewportService
         }, cancellation);
     }
 
+    private static class ShaderSources
+    {
+        internal static readonly string Layouts = ReadShader("SurfaceLayouts");
+        internal static readonly string Vertex = Layouts + ReadShader("SurfaceVertex");
+        internal static readonly string Pixel = ReadShader("SurfacePixel")
+            .Replace("// HIDDEN_GRID_HELPER", ReadShader("HiddenGrid"), StringComparison.Ordinal);
+    }
+
     private static string ReadShader(string name)
     {
         using var stream = typeof(AssetViewportService).Assembly.GetManifestResourceStream($"Deviant.Desktop.Rendering.{name}.hlsl")
@@ -153,13 +166,16 @@ public sealed partial class AssetViewportService
     }
 
     internal static MaterialSurfaceGraph RestrictMissingTextures(MaterialSurfaceGraph graph,
-        IReadOnlyDictionary<int, RenderTexture> textures, List<string> diagnostics)
+        IReadOnlyDictionary<int, RenderTexture> textures, List<string> diagnostics, out int nodes)
     {
-        return graph with
+        int count = 0;
+        var result = graph with
         {
             BaseColor = Check("BaseColor", graph.BaseColor), Opacity = Check("Opacity", graph.Opacity),
             AlphaCutoff = Check("AlphaCutoff", graph.AlphaCutoff)
         };
+        nodes = count;
+        return result;
         MaterialExpression? Check(string role, MaterialExpression? expression)
         {
             if (expression is null) return null;
@@ -168,6 +184,7 @@ public sealed partial class AssetViewportService
             while (pending.TryPop(out var node))
             {
                 if (!visited.Add(node)) continue;
+                count++;
                 if (visited.Count > MaterialGraphCompiler.MaximumNodes)
                 {
                     if (role is "Opacity" or "AlphaCutoff") throw new InvalidDataException($"{role}: The coverage expression is too large.");

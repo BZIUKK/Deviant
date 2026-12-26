@@ -45,6 +45,13 @@ public sealed partial class ShaderBytecodeCache(CacheManager? diskCache = null, 
     private const int HeaderLength = 76;
     private readonly object sync = new();
     private readonly SemaphoreSlim operation = new(1, 1);
+    private readonly SemaphoreSlim compilers = new(4, 4);
+    private readonly Dictionary<string, ShaderFlight> flights = new(StringComparer.Ordinal);
+    private sealed class ShaderFlight
+    {
+        internal readonly SemaphoreSlim Gate = new(1, 1);
+        internal int Users;
+    }
     private readonly CancellationTokenSource lifetime = new();
     private readonly Dictionary<string, Entry> hot = [];
     private readonly LinkedList<string> order = [];
@@ -80,25 +87,38 @@ public sealed partial class ShaderBytecodeCache(CacheManager? diskCache = null, 
         using var identityScratch = budget.Reserve(checked(Encoding.UTF8.GetByteCount(request.Source) + 8192L), "shader compile identity");
         string key = Key(request);
         if (hotLimit is < 0 or > 128L * 1024 * 1024) throw new ArgumentOutOfRangeException(nameof(hotLimit));
-        lock (sync) { ObjectDisposedException.ThrowIf(disposed, this); activeOperations++; }
+        ShaderFlight flight;
+        lock (sync)
+        {
+            ObjectDisposedException.ThrowIf(disposed, this);
+            if (!flights.TryGetValue(key, out flight!)) flights.Add(key, flight = new());
+            flight.Users++;
+            activeOperations++;
+        }
+        bool entered = false;
         try
         {
             using var linked = CancellationTokenSource.CreateLinkedTokenSource(token, lifetime.Token);
-            await operation.WaitAsync(linked.Token).ConfigureAwait(false);
+            // Join identical requests before occupying a compiler slot. A ready
+            // shader never waits behind a different program's disk or compiler work.
+            await flight.Gate.WaitAsync(linked.Token).ConfigureAwait(false);
+            entered = true;
+            linked.Token.ThrowIfCancellationRequested();
+            lock (sync)
+            {
+                ObjectDisposedException.ThrowIf(disposed, this);
+                if (hot.TryGetValue(key, out var entry) && ReferenceEquals(entry.Budget, budget))
+                {
+                    order.Remove(entry.Node!); order.AddLast(entry.Node!); entry.References++;
+                    AssetLoadDiagnostics.Cache("ShaderBytecodeMemoryCache", key, true);
+                    return new(this, entry);
+                }
+                if (hot.TryGetValue(key, out entry)) RemoveHot(entry);
+            }
+            await compilers.WaitAsync(linked.Token).ConfigureAwait(false);
             try
             {
                 linked.Token.ThrowIfCancellationRequested();
-                lock (sync)
-                {
-                    ObjectDisposedException.ThrowIf(disposed, this);
-                    if (hot.TryGetValue(key, out var entry) && ReferenceEquals(entry.Budget, budget))
-                    {
-                        order.Remove(entry.Node!); order.AddLast(entry.Node!); entry.References++;
-                        AssetLoadDiagnostics.Cache("ShaderBytecodeMemoryCache", key, true);
-                        return new(this, entry);
-                    }
-                    if (hot.TryGetValue(key, out entry)) RemoveHot(entry);
-                }
                 AssetLoadDiagnostics.Cache("ShaderBytecodeMemoryCache", key, false);
                 using var scratch = budget.Reserve(2L * MaximumBytecodeBytes + HeaderLength + 4096, "shader bytecode compile and cache read");
                 byte[] bytes;
@@ -143,6 +163,10 @@ public sealed partial class ShaderBytecodeCache(CacheManager? diskCache = null, 
                     lock (sync)
                     {
                         ObjectDisposedException.ThrowIf(disposed, this);
+                        linked.Token.ThrowIfCancellationRequested();
+                        // A validated bundle can have populated this key while a
+                        // cache miss was in flight. Existing leases stay valid.
+                        if (hot.TryGetValue(key, out var prior)) RemoveHot(prior);
                         var entry = new Entry(key, bytes, budget, memory) { References = 1 };
                         if (entry.AccountedBytes <= hotLimit)
                         {
@@ -161,12 +185,16 @@ public sealed partial class ShaderBytecodeCache(CacheManager? diskCache = null, 
                     cancellation.ThrowIfCancellationRequested(); ValidateBytecode(code); return code;
                 }
             }
-            finally { operation.Release(); }
+            finally { compilers.Release(); }
         }
         finally
         {
+            if (entered) flight.Gate.Release();
             lock (sync)
-                if (--activeOperations == 0 && disposed) { operation.Dispose(); lifetime.Dispose(); }
+            {
+                if (--flight.Users == 0) { flights.Remove(key); flight.Gate.Dispose(); }
+                EndOperation();
+            }
         }
     }
 
@@ -219,8 +247,18 @@ public sealed partial class ShaderBytecodeCache(CacheManager? diskCache = null, 
         {
             if (disposed) return; disposed = true; lifetime.Cancel();
             foreach (var entry in hot.Values.ToArray()) RemoveHot(entry);
-            if (activeOperations == 0) { operation.Dispose(); lifetime.Dispose(); }
+            if (activeOperations == 0) DisposeGates();
         }
+    }
+    private void EndOperation()
+    {
+        if (--activeOperations == 0 && disposed) DisposeGates();
+    }
+    private void DisposeGates()
+    {
+        operation.Dispose();
+        compilers.Dispose();
+        lifetime.Dispose();
     }
     internal sealed class Entry(string key, byte[] bytes, AssetMemoryBudget budget, IDisposable memory)
     {
