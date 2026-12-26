@@ -11,6 +11,7 @@ public sealed record CompiledMaterialGraph(string Declarations, string Body, str
     bool HasBaseColor, bool HasOpacity, bool HasAlphaCutoff)
 {
     public bool RequiresSceneDepth { get; init; }
+    public bool RequiresSceneColor { get; init; }
 }
 
 /// <summary>Emits shader expressions from bounded, typed material data.</summary>
@@ -64,17 +65,29 @@ public static class MaterialGraphCompiler
         if (samplerGroups is null) declarations.AppendLine("SamplerState surfaceGraphSampler : register(s10);");
         else foreach (int sampler in slotArray.Select(slot => samplerGroups[slot]).Distinct().Order())
             declarations.Append(CultureInfo.InvariantCulture, $"SamplerState surfaceSampler{sampler} : register(s{1 + sampler});\n");
+        bool refract = graph.BaseColor?.Operation == MaterialExpressionOperation.SceneRefraction;
+        if (refract)
+        {
+            bool guarded = graph.BaseColor!.Arguments.Count == 2;
+            if (color is null || !graph.IsUnlit || slotArray.Length != 1 ||
+                !requiredInputs.Contains(MaterialInput.ViewDepth) ||
+                guarded != requiredInputs.Contains(MaterialInput.SceneViewDepth) ||
+                (guarded ? opacity is null || graph.AlphaCutoff?.Constants is not [0f] : opacity is not null || cutoff is not null))
+                throw new InvalidDataException("The refraction program is incomplete.");
+            // Coverage uses the raw depth difference before any saturation.
+            if (guarded) output.AppendLine($"if ({opacity} < 0.0) discard;");
+        }
         output.AppendLine($"float3 surfaceColor = {(color is null ? "input.cDiffuse.rgb" : color)};");
-        output.AppendLine($"float surfaceOpacity = saturate({opacity ?? "input.cDiffuse.a"});");
+        output.AppendLine(refract ? "float surfaceOpacity = 1.0;" : $"float surfaceOpacity = saturate({opacity ?? "input.cDiffuse.a"});");
         output.AppendLine($"bool surfaceUnlit = {(graph.IsUnlit ? "true" : "false")};");
-        if (cutoff is not null) output.AppendLine($"clip(surfaceOpacity - ({cutoff}));");
+        if (!refract && cutoff is not null) output.AppendLine($"clip(surfaceOpacity - ({cutoff}));");
         string body = output.ToString();
         if (body.Length + declarations.Length > MaximumSourceCharacters)
             throw new InvalidDataException("The material program exceeds the renderer limit.");
         string signature = Convert.ToHexString(SHA256.HashData(Encoding.UTF8.GetBytes(declarations + body)));
         return new(declarations.ToString(), body, signature, slotArray, diagnostics,
             color is not null, opacity is not null, cutoff is not null)
-        { RequiresSceneDepth = requiredInputs.Contains(MaterialInput.SceneViewDepth) };
+        { RequiresSceneDepth = requiredInputs.Contains(MaterialInput.SceneViewDepth), RequiresSceneColor = refract };
 
         string? EmitRole(string role, MaterialExpression? expression, MaterialValueType[] outputTypes)
         {
@@ -149,6 +162,10 @@ public static class MaterialGraphCompiler
                     MaterialExpressionOperation.Constant => Constant(),
                     MaterialExpressionOperation.Input => Input(),
                     MaterialExpressionOperation.TextureSample or MaterialExpressionOperation.CubeSample => Sample(),
+                    MaterialExpressionOperation.SceneRefraction when prefix == "BaseColor" && width == 3 &&
+                        arguments.Count is 1 or 2 && arguments[0].ValueType == MaterialValueType.Vector2 &&
+                        (arguments.Count == 1 || arguments[1].ValueType == MaterialValueType.Scalar)
+                        => $"ReadRefractedColor(input.p.xy, {args[0]})",
                     MaterialExpressionOperation.Swizzle => Swizzle(),
                     MaterialExpressionOperation.Construct => Construct(),
                     MaterialExpressionOperation.Add => Binary("+"),

@@ -20,18 +20,20 @@ public sealed partial class AssetViewportService
         public int SavedCount;
     }
 
-    private void TrackShaderUse(RenderAssetSnapshot snapshot, IDisposable consumer)
+    private void TrackShaderUse(RenderAssetSnapshot snapshot, IDisposable consumer, bool usesMask)
     {
         dispatcher.VerifyAccess();
         if (consumer is not ShaderBytecodeCache.ShaderBytecodeLease shader) return;
         var use = shaderBundleUses.GetOrCreateValue(snapshot);
         use.Keys.Add(shader.Key);
         if (invariantSurfaceVertex is not null) use.Keys.Add(invariantSurfaceVertex.Key);
+        if (usesMask && invariantMask is not null) use.Keys.Add(invariantMask.Key);
     }
 
     internal void TrackMaterialShaderUse(RenderAssetSnapshot snapshot, GraphTechniqueLease? technique)
     {
-        if (technique is not null) TrackShaderUse(snapshot, technique.BytecodeConsumer);
+        if (technique is not null) TrackShaderUse(snapshot, technique.BytecodeConsumer,
+            technique.RequiresSceneDepth && technique.RequiresSceneColor);
     }
 
     /// <summary>Call after this snapshot's complete material upload while its viewport consumers remain active.</summary>
@@ -43,6 +45,7 @@ public sealed partial class AssetViewportService
         var consumers = graphTechniques.Values.Select(entry => entry.Cpu).OfType<ShaderBytecodeCache.ShaderBytecodeLease>()
             .Where(shader => use.Keys.Contains(shader.Key)).ToList();
         if (invariantSurfaceVertex is not null && use.Keys.Contains(invariantSurfaceVertex.Key)) consumers.Add(invariantSurfaceVertex);
+        if (invariantMask is not null && use.Keys.Contains(invariantMask.Key)) consumers.Add(invariantMask);
         if (consumers.Select(shader => shader.Key).Distinct(StringComparer.Ordinal).Count() != use.Keys.Count) return Task.FromResult(false);
         return shaderBytecodeCache.PrepareBundleAsync(use.BundleKey ??= ShaderBundleKey(snapshot, surfaceCompilerIdentity, token), consumers,
             snapshot.MemoryBudget, token);
@@ -96,6 +99,11 @@ public sealed partial class AssetViewportService
             Flags = (int)ShaderFlags.OptimizationLevel3, VertexTarget = "vs_5_0", PixelTarget = "ps_5_0",
             Backend = typeof(AssetViewportService).Assembly.GetName().Version?.ToString() });
         foreach (string name in new[] { "SurfaceLayouts", "SurfaceVertex", "SurfacePixel", "HiddenGrid" }) Add(ReadShader(name));
+        if (snapshot.Materials.Values.Any(m => m.Asset.SurfaceGraph?.BaseColor?.Operation == MaterialExpressionOperation.SceneRefraction))
+        {
+            Add(ShaderSources.Refraction);
+            Add(ReadShader("RefractionMask"));
+        }
         foreach (var extent in snapshot.SourceExtents.OrderBy(extent => extent.RelativeSource, StringComparer.Ordinal)
             .ThenBy(extent => extent.Offset).ThenBy(extent => extent.Length)) Add(extent);
         foreach (var pair in snapshot.Materials.OrderBy(pair => pair.Key.Key, StringComparer.Ordinal))

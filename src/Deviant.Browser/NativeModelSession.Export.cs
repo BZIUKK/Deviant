@@ -586,7 +586,8 @@ public sealed partial class NativeModelSession
         cancellation.ThrowIfCancellationRequested(); container.EnsureUnchanged(); return Task.CompletedTask;
     };
 
-    private static bool HasPlacementDependentGraph(MaterialAsset material) => material.SurfaceGraph?.RequiredInputs
+    private static bool HasPlacementDependentGraph(MaterialAsset material) =>
+        material.SurfaceGraph?.BaseColor?.Operation == MaterialExpressionOperation.SceneRefraction || material.SurfaceGraph?.RequiredInputs
         .Any(input => input is MaterialInput.ViewDepth or MaterialInput.SceneViewDepth or MaterialInput.ViewDirection or MaterialInput.ViewNormal or
             MaterialInput.ViewSpaceEyeDirection or MaterialInput.ViewShadingNormal or MaterialInput.WorldPosition or MaterialInput.WorldNormal or
             MaterialInput.WorldShadingNormal or MaterialInput.WorldEyeDirection) == true;

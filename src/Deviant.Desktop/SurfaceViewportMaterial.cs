@@ -16,12 +16,18 @@ internal interface ISceneDepthMaterial
     bool RequiresSceneDepth { get; }
 }
 
-internal sealed class SurfaceInstancingModel(string technique) : InstancingMeshGeometryModel3D
+internal sealed class SurfaceInstancingModel(string technique, ViewportRefraction? refraction = null) : InstancingMeshGeometryModel3D
 {
-    protected override SceneNode OnCreateSceneNode() => new SurfaceInstancingNode(technique);
-    private sealed class SurfaceInstancingNode(string technique) : InstancingMeshNode
+    protected override SceneNode OnCreateSceneNode() => new SurfaceInstancingNode(technique, refraction);
+    private sealed class SurfaceInstancingNode(string technique, ViewportRefraction? refraction) : InstancingMeshNode
     {
-        protected override RenderCore OnCreateRenderCore() => new SurfaceInstancingRenderCore { ParameterBuffer = instanceParamBuffer };
+        protected override RenderCore OnCreateRenderCore()
+        {
+            var core = new SurfaceInstancingRenderCore(refraction) { ParameterBuffer = instanceParamBuffer };
+            // Helix renders this queue after opaque draws and before alpha blending.
+            if (refraction is not null) core.RenderType = RenderType.Particle;
+            return core;
+        }
         protected override IRenderTechnique? OnCreateRenderTechnique(IEffectsManager effectsManager) => effectsManager[technique];
         protected override IAttachableBufferModel OnCreateBufferModel(Guid modelGuid, Geometry3D? geometry)
             => (geometry is ViewportMeshGeometry { Animated: true }
@@ -30,8 +36,21 @@ internal sealed class SurfaceInstancingModel(string technique) : InstancingMeshG
                 ?? EmptyGeometryBufferModel.Empty;
     }
 
-    private sealed class SurfaceInstancingRenderCore : InstancingMeshRenderCore
+    private sealed class SurfaceInstancingRenderCore(ViewportRefraction? refraction) : InstancingMeshRenderCore
     {
+        public bool WritesRatio => refraction is not null && MaterialVariables is ISceneDepthMaterial { RequiresSceneDepth: true };
+        protected override bool OnAttach(IRenderTechnique? technique)
+        {
+            if (!base.OnAttach(technique)) return false;
+            refraction?.Attach();
+            return true;
+        }
+
+        protected override void OnDetach()
+        {
+            try { base.OnDetach(); }
+            finally { refraction?.Detach(); }
+        }
         protected override void OnRenderDepth(RenderContext context, DeviceContextProxy deviceContext, ShaderPass? customPass)
         {
             if (customPass is { IsNULL: false }) { base.OnRenderDepth(context, deviceContext, customPass); return; }
@@ -42,9 +61,20 @@ internal sealed class SurfaceInstancingModel(string technique) : InstancingMeshG
 
         protected override void OnRender(RenderContext context, DeviceContextProxy deviceContext)
         {
+            if (MaterialVariables is not { } variables) return;
+            if (refraction is not null && context.CustomPassName != SurfacePhongMaterial.MaskPass)
+            {
+                if (!refraction.Prepare(context, deviceContext, static node => node.RenderCore is SurfaceInstancingRenderCore { WritesRatio: true }))
+                    return;
+                // The aggregate mask draw bound the last contributor's buffers.
+                if (!PreRender(context, deviceContext)) return;
+                refraction.Bind(variables.GetPass(RenderType, context), deviceContext);
+            }
             try { base.OnRender(context, deviceContext); }
             finally
             {
+                if (refraction is not null && context.CustomPassName != SurfacePhongMaterial.MaskPass)
+                    refraction.Unbind(variables.GetPass(RenderType, context), deviceContext);
                 if (MaterialVariables is ISceneDepthMaterial { RequiresSceneDepth: true })
                     MaterialVariables.GetPass(RenderType, context).PixelShader.BindTexture(deviceContext, 63, null);
             }
@@ -55,6 +85,7 @@ internal sealed class SurfaceInstancingModel(string technique) : InstancingMeshG
 internal sealed class SurfacePhongMaterial : PhongMaterial
 {
     internal const string DepthPassMarker = "SurfaceDepthPrepass";
+    internal const string MaskPass = "SurfaceRefractionMask";
     private readonly IReadOnlyList<TextureModel> textures;
     private readonly IReadOnlyList<SamplerStateDescription> samplers;
     private readonly IReadOnlyList<int> samplerSlots;
@@ -125,7 +156,7 @@ internal sealed class SurfacePhongMaterial : PhongMaterial
         }
 
         public override ShaderPass GetPass(RenderType renderType, RenderContext context)
-            => context.CustomPassName == DepthPassMarker
+            => context.CustomPassName == MaskPass ? technique[MaskPass] : context.CustomPassName == DepthPassMarker
                 ? technique[DefaultPassNames.DepthPrepass] : base.GetPass(renderType, context);
 
         public override bool BindMaterialResources(RenderContext context, DeviceContextProxy deviceContext, ShaderPass shaderPass)

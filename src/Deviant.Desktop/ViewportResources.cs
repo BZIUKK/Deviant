@@ -276,7 +276,8 @@ public sealed partial class AssetViewportService : IDisposable
             inputs.Add(MaterialInput.ViewShadingNormal);
             inputs.Add(MaterialInput.WorldShadingNormal);
         }
-        var state = ViewportMaterialStates.Create(source?.Asset.NativeRenderParameters);
+        bool refraction = source?.Asset.SurfaceGraph?.BaseColor?.Operation == MaterialExpressionOperation.SceneRefraction;
+        var state = ViewportMaterialStates.Create(source?.Asset.NativeRenderParameters, refraction: refraction);
         var key = deferred ? $"deferred/{snapshot.Revision}/{source?.Asset.NativeRenderParameters is not null}/{state.Key}" :
             $"{snapshot.Revision}/{source?.Asset.Identity.Key ?? "neutral"}/{string.Join(',', inputs.Order())}" +
             $"/normal-uv/{string.Join(',', primitiveNormalUvSets.Order())}/normals/{normalsAvailable}/tbn/{normalFrameAvailable}" +
@@ -325,6 +326,9 @@ public sealed partial class AssetViewportService : IDisposable
                 var availableGraph = RestrictMissingTextures(graph, source.TexturesBySlot, diagnostics, out int nodes);
                 try
                 {
+                    if (refraction && (availableGraph.BaseColor is null ||
+                        source.Asset.NativeRenderParameters is not { ProgramMode: 2, BlendSelector: 0, DrawSwitch: 0 }))
+                        throw new UnsupportedMaterialPassException("The scene refraction inputs or render state are unavailable.");
                     var normalUv = source.Asset.Bindings.FirstOrDefault(binding => binding.Role == MaterialTextureRole.Normal)?.TextureCoordinateSet ?? 0;
                     graphTechnique = await AcquireGraphTechniqueAsync(snapshot, availableGraph, inputs, source.TexturesBySlot, state, diagnostics, normalUv, nodes, token);
                 }
@@ -748,6 +752,7 @@ public sealed partial class AssetViewportService : IDisposable
         public bool SurfaceMapped => entry.GraphTechnique?.IsSurfaceGraph == true;
         public bool IsTransparent => entry.GraphTechnique?.IsTransparent ?? false;
         public bool RequiresSceneDepth => entry.GraphTechnique?.RequiresSceneDepth == true;
+        public bool RequiresSceneColor => entry.GraphTechnique?.RequiresSceneColor == true;
         public void Dispose() => Interlocked.Exchange(ref current, null)?.ReleaseMaterial(key);
     }
     internal sealed class TextureLease(AssetViewportService owner, SharedTexturePool<TextureEntry>.Lease lease) : IDisposable

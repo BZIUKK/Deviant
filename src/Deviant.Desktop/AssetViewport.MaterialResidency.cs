@@ -518,7 +518,7 @@ public partial class AssetViewport
                 if (RenderView.MSAA == HelixToolkit.SharpDX.MSAALevel.Disable) RenderView.MSAA = HelixToolkit.SharpDX.MSAALevel.Two;
             }
             using var timing = AssetLoadDiagnostics.Measure("MaterialNodeReplacement");
-            var model = new SurfaceInstancingModel(material.TechniqueName)
+            var model = new SurfaceInstancingModel(material.TechniqueName, RefractionFor(material))
             {
                 Geometry = geometry?.Geometry ?? old.Model.Geometry, Material = material.Material, IsTransparent = material.IsTransparent,
                 Instances = old.Model.Instances, InstanceParamArray = old.Model.InstanceParamArray, InstanceIdentifiers = old.Model.InstanceIdentifiers,

@@ -205,6 +205,7 @@ public sealed partial class NativeMaterialReader
         MaterialExpression? color = null, opacity = null, cutoff = null;
         var sawColor = false; var sawOpacity = false; var sawCutoff = false;
         bool? unlit = null;
+        bool ratioWriter = false;
         var conflicting = new HashSet<string>(StringComparer.Ordinal);
         var preferPixelCoverage = sources.Any(source =>
         {
@@ -280,6 +281,18 @@ public sealed partial class NativeMaterialReader
             var selectedCoverage = !preferPixelCoverage || directPixelAlpha || consumesTransparency || zeroAlphaCoverage;
             var terminal = ReadTerminalOutput(source.Tokens, main, body, resultVariable, values, identityCalls, source.Source);
             bool sourceUnlit = terminal is not null;
+            if (resultVariable is not null && body.Any(t => t.Text == "g_rb2DPassTextures"))
+            {
+                if (IsRatioWriter(source.Tokens, main, resultVariable, discardConsumesAlpha, values))
+                    ratioWriter = true;
+                if (TryRefraction(source.Tokens, main, body, values, resultVariable, discardConsumesAlpha,
+                    out var refraction))
+                {
+                    localColor = refraction;
+                    sourceUnlit = true;
+                    diagnostics.Add("MaterialPreviewUsesUnitExposure");
+                }
+            }
             if (body.Any(part => part.Text == "samplerCube") && ToNode(localColor) is { } baseNode &&
                 UsesCube(baseNode, token))
             {
@@ -328,6 +341,21 @@ public sealed partial class NativeMaterialReader
                 if (agreed is not null && SemanticKey(agreed) != SemanticKey(node))
                 { conflicting.Add(name); agreed = null; diagnostics.Add($"Material{name}SourcesDisagree"); return; }
                 agreed ??= node;
+            }
+        }
+        if (color?.Operation == MaterialExpressionOperation.SceneRefraction)
+        {
+            bool guarded = color.Arguments.Count == 2;
+            if (guarded != ratioWriter || guarded && (opacity is null || cutoff?.Constants is not [0f] ||
+                SemanticKey(opacity) != SemanticKey(color.Arguments[1])) || !guarded && (opacity is not null || cutoff is not null))
+            {
+                color = null;
+                diagnostics.Add("MaterialRefractionCoverageUnavailable");
+            }
+            else
+            {
+                diagnostics.Add("MaterialSceneRefractionPreview");
+                if (!guarded) sawOpacity = sawCutoff = false;
             }
         }
         if (color is null && opacity is null && cutoff is null && !sawColor && !sawOpacity && !sawCutoff) return null;

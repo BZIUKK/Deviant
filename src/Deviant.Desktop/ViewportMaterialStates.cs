@@ -20,7 +20,8 @@ internal static class ViewportMaterialStates
     [BlendOption.Zero, BlendOption.Zero, BlendOption.Zero, BlendOption.Zero,
         BlendOption.One, BlendOption.One, BlendOption.Zero, BlendOption.Zero];
 
-    public static ViewportMaterialState Create(NativeMaterialRenderParameters? source, bool separateAlpha = false)
+    public static ViewportMaterialState Create(NativeMaterialRenderParameters? source, bool separateAlpha = false,
+        bool refraction = false)
     {
         if (source is null || source.BlendSelector >= Sources.Length)
             return new(DefaultBlendStateDescriptions.BSAlphaBlend,
@@ -48,12 +49,14 @@ internal static class ViewportMaterialStates
         if (source.ProgramMode == 11) depthWrite = false;
         // Native color passes use greater/equal with reversed depth. The viewport
         // projection has near depth zero, so the corresponding test is less/equal.
+        if (refraction) depthWrite = false;
         var comparison = opaqueDepth || (source.Flags & 0x400) != 0
             ? Comparison.LessEqual : Comparison.Always;
         var depth = DefaultDepthStencilDescriptions.DSSDepthLessEqual;
         depth.IsDepthEnabled = true;
         depth.DepthWriteMask = depthWrite ? DepthWriteMask.All : DepthWriteMask.Zero;
         depth.DepthComparison = comparison;
-        return new(blend, depth, transparent, $"{selector}-{separateAlpha}-{depthWrite}-{comparison}");
+        return new(blend, depth, transparent, $"{selector}-{separateAlpha}-{depthWrite}-{comparison}" +
+            (refraction ? "-refract" : ""));
     }
 }

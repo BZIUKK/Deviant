@@ -794,9 +794,10 @@ public partial class SceneView
         if (!SceneViewport.IsStreamingMaterials && SceneViewport.ReducedMaterialPartCount > 0)
             materialStatus += $" · {SceneViewport.ReducedMaterialPartCount:N0} parts at lower texture detail (GPU limit)";
         if (HasIncompleteRenderedMaterials) materialStatus += " · Materials incomplete";
+        if (SceneViewport.RefractionLimitation is { } reason) materialStatus += $" · Refraction unavailable. {reason}";
         RenderStatus.Text = $"{SceneViewport.VisibleOccurrenceCount:N0} objects · {SceneViewport.VisibleMeshCount:N0} meshes" + materialStatus;
     }
-    private bool HasIncompleteRenderedMaterials => renderSnapshot?.HasIncompleteMaterials == true ||
+    private bool HasIncompleteRenderedMaterials => renderSnapshot?.HasIncompleteMaterials == true || SceneViewport?.RefractionLimitation is not null ||
         SceneViewport?.RendererIssues.Any(issue => issue.Code == AssetViewportService.UnsupportedMaterialPassIssueCode) == true;
     private void RenderHierarchy_SelectionChanged(object sender, RoutedPropertyChangedEventArgs<object> e)
     {

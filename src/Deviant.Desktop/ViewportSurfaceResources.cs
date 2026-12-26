@@ -20,6 +20,7 @@ public sealed partial class AssetViewportService
     private ShaderBytecodeCache? shaderBytecodeCache;
     private ShaderCompilerIdentity? surfaceCompilerIdentity;
     private ShaderBytecodeCache.ShaderBytecodeLease? invariantSurfaceVertex;
+    private ShaderBytecodeCache.ShaderBytecodeLease? invariantMask;
 
     public void ConfigureShaderBytecodeCache(CacheManager? cache)
     {
@@ -34,6 +35,7 @@ public sealed partial class AssetViewportService
         dispatcher.VerifyAccess();
         if (graphTechniques.Count != 0) throw new InvalidOperationException("Close material users before releasing the shader bytecode cache.");
         invariantSurfaceVertex?.Dispose(); invariantSurfaceVertex = null;
+        invariantMask?.Dispose(); invariantMask = null;
         shaderBytecodeCache?.Dispose(); shaderBytecodeCache = null;
         surfaceCompilerIdentity = null;
         shaderBundleUses = new();
@@ -68,8 +70,10 @@ public sealed partial class AssetViewportService
         CompiledMaterialGraph program;
         using (AssetLoadDiagnostics.Measure("SceneGraphWait"))
             program = nodes <= 128 ? CompileGraph() : await Task.Run(CompileGraph, token);
-        if (program.RequiresSceneDepth && !state.IsTransparent)
+        if (program.RequiresSceneDepth && !state.IsTransparent && !program.RequiresSceneColor)
             throw new UnsupportedMaterialPassException("This material requires scene depth in an unsupported opaque pass.");
+        if (program.RequiresSceneColor && (state.IsTransparent || samplerGroups.Values.Any(group => group >= 13)))
+            throw new UnsupportedMaterialPassException("The refraction blend or sampler layout is unavailable.");
         diagnostics.AddRange(program.Diagnostics);
         if (!program.HasBaseColor && !program.HasOpacity && !program.HasAlphaCutoff) return null;
         var normalInput = normalUv switch { 1 => "input.uv1", 2 => "input.uv2", 3 => "input.uv3", _ => "input.t" };
@@ -77,10 +81,11 @@ public sealed partial class AssetViewportService
         bool shaderHit = graphTechniques.TryGetValue(techniqueKey, out var cached);
         AssetLoadDiagnostics.Cache("ShaderCache", techniqueKey, shaderHit);
         if (shaderHit)
-        { cached!.References++; TrackShaderUse(snapshot, cached.Cpu); return new(this, techniqueKey, cached, program.TextureSlots, program.TextureSlots.Select(slot => 1 + samplerGroups[slot]).ToArray()); }
+        { cached!.References++; TrackShaderUse(snapshot, cached.Cpu, cached.RequiresSceneColor && cached.RequiresSceneDepth); return new(this, techniqueKey, cached, program.TextureSlots, program.TextureSlots.Select(slot => 1 + samplerGroups[slot]).ToArray()); }
         shaderBytecodeCache ??= new(shaderDiskCache);
         surfaceCompilerIdentity ??= ShaderCompilerIdentity.FromLoadedCompiler();
-        string pixelSource = ShaderSources.Layouts + program.Declarations + ShaderSources.Pixel
+        string pixelSource = ShaderSources.Layouts + program.Declarations +
+            (program.RequiresSceneColor ? ShaderSources.Refraction : "") + ShaderSources.Pixel
             .Replace("NORMAL_UV_INPUT", normalInput, StringComparison.Ordinal)
             .Replace("// MATERIAL_BODY", program.Body, StringComparison.Ordinal);
         const ShaderFlags flags = ShaderFlags.OptimizationLevel3;
@@ -100,16 +105,25 @@ public sealed partial class AssetViewportService
         try
         {
         var retained = pixelBytes ?? throw new InvalidOperationException("The surface pixel shader is unavailable.");
+        if (program.RequiresSceneColor && program.RequiresSceneDepth && invariantMask is null)
+        {
+            string maskSource = ShaderSources.Layouts + ReadShader("RefractionMask");
+            var mask = await shaderBytecodeCache.AcquireAsync(new(maskSource, "main", "ps_5_0", (int)flags, surfaceCompilerIdentity),
+                snapshot.MemoryBudget, cancellation => CompileAsync(maskSource, "ps_5_0", cancellation), token);
+            if (invariantMask is null) invariantMask = mask;
+            else mask.Dispose();
+        }
         var bytecodes = (Vertex: vertexBytes, Pixel: retained.Bytes);
         dispatcher.VerifyAccess();
         token.ThrowIfCancellationRequested();
         if (graphTechniques.TryGetValue(techniqueKey, out cached))
-        { cached.References++; TrackShaderUse(snapshot, cached.Cpu); return new(this, techniqueKey, cached, program.TextureSlots, program.TextureSlots.Select(slot => 1 + samplerGroups[slot]).ToArray()); }
+        { cached.References++; TrackShaderUse(snapshot, cached.Cpu, cached.RequiresSceneColor && cached.RequiresSceneDepth); return new(this, techniqueKey, cached, program.TextureSlots, program.TextureSlots.Select(slot => 1 + samplerGroups[slot]).ToArray()); }
         string techniqueName = "Surface_" + techniqueKey;
         IDisposable? gpu = null;
         try
         {
-            gpu = ReserveGpu(checked(bytecodes.Vertex.Length + bytecodes.Pixel.Length), "material shaders");
+            var maskBytes = program.RequiresSceneColor && program.RequiresSceneDepth ? invariantMask?.Bytes : null;
+            gpu = ReserveGpu(checked(bytecodes.Vertex.Length + bytecodes.Pixel.Length + (maskBytes?.Length ?? 0)), "material shaders");
             effects.AddTechnique(new TechniqueDescription(techniqueName)
             {
                 InputLayoutDescription = new InputLayoutDescription(bytecodes.Vertex,
@@ -123,17 +137,20 @@ public sealed partial class AssetViewportService
                         new ShaderDescription(techniqueName, ShaderStage.Pixel, new ShaderReflector(), bytecodes.Pixel)],
                     BlendStateDescription = state.Blend,
                     DepthStencilStateDescription = state.Depth
-                }, new ShaderPassDescription(DefaultPassNames.DepthPrepass)
+                }, new ShaderPassDescription(maskBytes is null ? DefaultPassNames.DepthPrepass : SurfacePhongMaterial.MaskPass)
                 {
                     ShaderList = [new ShaderDescription("SurfaceVertex", ShaderStage.Vertex, new ShaderReflector(), bytecodes.Vertex),
-                        new ShaderDescription(techniqueName, ShaderStage.Pixel, new ShaderReflector(), bytecodes.Pixel)],
-                    BlendStateDescription = DefaultBlendStateDescriptions.NoBlend,
-                    DepthStencilStateDescription = DefaultDepthStencilDescriptions.DSSDepthLessEqual
+                        new ShaderDescription(maskBytes is null ? techniqueName : SurfacePhongMaterial.MaskPass,
+                            ShaderStage.Pixel, new ShaderReflector(), maskBytes ?? bytecodes.Pixel)],
+                    // Helix NoBlend disables *all* target writes for its depth prepass.
+                    BlendStateDescription = maskBytes is null ? DefaultBlendStateDescriptions.NoBlend : state.Blend,
+                    DepthStencilStateDescription = maskBytes is null ? DefaultDepthStencilDescriptions.DSSDepthLessEqual : state.Depth
                 }]
             });
-            var entry = new GraphTechniqueEntry(techniqueName, retained, gpu, state.IsTransparent, requiresSceneDepth: program.RequiresSceneDepth);
+            var entry = new GraphTechniqueEntry(techniqueName, retained, gpu, state.IsTransparent,
+                requiresSceneDepth: program.RequiresSceneDepth, requiresSceneColor: program.RequiresSceneColor);
             graphTechniques.Add(techniqueKey, entry);
-            TrackShaderUse(snapshot, retained);
+            TrackShaderUse(snapshot, retained, maskBytes is not null);
             pixelBytes = null; // The device technique retains its bytecode consumer until release.
             return new(this, techniqueKey, entry, program.TextureSlots, program.TextureSlots.Select(slot => 1 + samplerGroups[slot]).ToArray());
         }
@@ -152,6 +169,7 @@ public sealed partial class AssetViewportService
     private static class ShaderSources
     {
         internal static readonly string Layouts = ReadShader("SurfaceLayouts");
+        internal static readonly string Refraction = ReadShader("SceneRefraction");
         internal static readonly string Vertex = Layouts + ReadShader("SurfaceVertex");
         internal static readonly string Pixel = ReadShader("SurfacePixel")
             .Replace("// HIDDEN_GRID_HELPER", ReadShader("HiddenGrid"), StringComparison.Ordinal);
@@ -293,12 +311,13 @@ public sealed partial class AssetViewportService
     }
 
     internal sealed class GraphTechniqueEntry(string techniqueName, IDisposable cpu, IDisposable gpu, bool isTransparent,
-        bool isSurfaceGraph = true, bool requiresSceneDepth = false)
+        bool isSurfaceGraph = true, bool requiresSceneDepth = false, bool requiresSceneColor = false)
     {
         public string TechniqueName { get; } = techniqueName;
         public bool IsTransparent { get; } = isTransparent;
         public bool IsSurfaceGraph { get; } = isSurfaceGraph;
         public bool RequiresSceneDepth { get; } = requiresSceneDepth;
+        public bool RequiresSceneColor { get; } = requiresSceneColor;
         public IDisposable Cpu { get; } = cpu; public IDisposable Gpu { get; } = gpu; public int References = 1;
     }
     internal sealed class GraphTechniqueLease(AssetViewportService owner, string key, GraphTechniqueEntry entry,
@@ -309,6 +328,7 @@ public sealed partial class AssetViewportService
         public bool IsTransparent => entry.IsTransparent;
         public bool IsSurfaceGraph => entry.IsSurfaceGraph;
         public bool RequiresSceneDepth => entry.RequiresSceneDepth;
+        public bool RequiresSceneColor => entry.RequiresSceneColor;
         public IReadOnlyList<int> TextureSlots { get; } = textureSlots;
         public IReadOnlyList<int> SamplerSlots { get; } = samplerSlots;
         public void Dispose() => Interlocked.Exchange(ref current, null)?.ReleaseGraphTechnique(key);

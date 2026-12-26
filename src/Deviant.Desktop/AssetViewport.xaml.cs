@@ -51,6 +51,22 @@ public partial class AssetViewport : UserControl, IAsyncDisposable
     private Exception? renderException;
     private Func<CancellationToken, Task>? frameWaitAsyncOverride = null;
     private MSAALevel? previousDepthMsaa;
+    private ViewportRefraction? refraction;
+
+    public string? RefractionLimitation => refraction?.Limitation;
+
+    private ViewportRefraction? RefractionFor(AssetViewportService.MaterialLease material)
+    {
+        if (!material.RequiresSceneColor) return null;
+        if (refraction is not null) return refraction;
+        var created = new ViewportRefraction(service!);
+        created.AvailabilityChanged += () => Dispatcher.BeginInvoke(DispatcherPriority.Background, () =>
+        {
+            if (!disposed && ReferenceEquals(created, refraction))
+                MaterialResidencyChanged?.Invoke(this, EventArgs.Empty);
+        });
+        return refraction = created;
+    }
 
     public AssetViewport()
     {
@@ -228,7 +244,7 @@ public partial class AssetViewport : UserControl, IAsyncDisposable
                         leases.Add(service.ReserveGpu(checked((long)job.Rows.Length * 104), "instance buffers"));
                         var keys = job.Rows.Select(x => Guid.NewGuid()).ToArray();
                         for (int i = 0; i < job.Rows.Length; i++) instanceKeys.Add(keys[i], job.Rows[i].Key);
-                        InstancingMeshGeometryModel3D model = new SurfaceInstancingModel(job.Material.TechniqueName);
+                        InstancingMeshGeometryModel3D model = new SurfaceInstancingModel(job.Material.TechniqueName, RefractionFor(job.Material));
                         model.Geometry = geometry.Geometry; model.Material = job.Material.Material;
                         model.IsTransparent = job.Material.IsTransparent;
                         model.OctreeManager = new InstancingModel3DOctreeManager();
@@ -735,6 +751,7 @@ public partial class AssetViewport : UserControl, IAsyncDisposable
         ClearPoseGeometry();
         hiddenTimer.Stop();
         foreach (var part in parts) { RenderView.Items.Remove(part.Model); part.Model.Dispose(); }
+        refraction?.Dispose(); refraction = null;
         InvalidateVisibleCounts();
         parts.Clear(); loadedGeometryKeys.Clear(); instanceKeys.Clear(); occurrences.Clear(); visibility.Clear(); manuallyHiddenCount = 0; isolatedObjects = null; rendererIssues.Clear(); selection = null; meshSelections.Clear();
         UpdateInteractionButtons();
