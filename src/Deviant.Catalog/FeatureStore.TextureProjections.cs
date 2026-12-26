@@ -307,13 +307,16 @@ public sealed partial class FeatureStore
     {
         lock (gate) return CatalogService.ExecuteInterruptible(connection, token, () =>
         {
-            EnsureTextureSchema(); using var command = TextureCommand("SELECT payload FROM texture_projection_owners WHERE revision=$revision AND profile=$profile ORDER BY identity", profile);
+            EnsureTextureSchema(); using var command = TextureCommand("SELECT identity,CASE WHEN length(payload)<=16384 THEN payload END FROM texture_projection_owners WHERE revision=$revision AND profile=$profile ORDER BY identity", profile);
             var result = new List<TextureProjectionOwnerCheckpoint>(); using var reader = command.ExecuteReader();
             while (reader.Read())
             {
-                token.ThrowIfCancellationRequested(); var json = reader.GetString(0);
-                if (json.Length > 16 * 1024) throw new InvalidDataException("TextureProjectionCheckpointLimit");
-                result.Add(JsonSerializer.Deserialize<TextureProjectionOwnerCheckpoint>(json) ?? throw new InvalidDataException("TextureProjectionCheckpointInvalid"));
+                token.ThrowIfCancellationRequested();
+                // An unusable checkpoint leaves this owner eligible for a source
+                // read. Other owners still have independently valid checkpoints.
+                if (reader.IsDBNull(1)) continue;
+                var checkpoint = ReadTextureCheckpoint(reader.GetString(1), reader.GetString(0));
+                if (checkpoint is not null) result.Add(checkpoint);
             }
             return (IReadOnlyList<TextureProjectionOwnerCheckpoint>)result;
         });
@@ -327,7 +330,7 @@ public sealed partial class FeatureStore
             using var read = TextureCommand("SELECT payload FROM texture_projection_owners WHERE revision=$revision AND profile=$profile AND identity=$identity", profile, transaction);
             read.Parameters.AddWithValue("$identity", identity.Key);
             if (read.ExecuteScalar() is not string json) return false;
-            var checkpoint = JsonSerializer.Deserialize<TextureProjectionOwnerCheckpoint>(json);
+            var checkpoint = ReadTextureCheckpoint(json, identity.Key);
             if (checkpoint is null || checkpoint.MembershipKey != membershipKey) return false;
             if (!checkpoint.MembershipComplete)
             {
@@ -360,23 +363,33 @@ public sealed partial class FeatureStore
             bool historyWasClean = TextureHistoryIsClean(profile, transaction);
             using var current = TextureCommand("SELECT generation FROM texture_projection_heads WHERE revision=$revision AND profile=$profile", profile, transaction);
             long headGeneration = Convert.ToInt64(current.ExecuteScalar() ?? throw new InvalidOperationException("Texture projection baseline is unavailable."));
-            if (completedRebuildRequest is null && TextureOwnerPublicationUnchanged(profile, checkpoint, rows, headGeneration, transaction, token))
+            bool sameCheckpoint = completedRebuildRequest is null && TextureOwnerCheckpointUnchanged(profile, checkpoint, transaction);
+            int reused = 0;
+            long generation = checked(headGeneration + 1);
+            foreach (var row in rows)
+            {
+                token.ThrowIfCancellationRequested();
+                if (row.Identity.IndexContentId != checkpoint.Revision.IndexContentId) throw new InvalidDataException("TextureProjectionSourceMismatch");
+                if ((sameCheckpoint || completedRebuildRequest.HasValue) &&
+                    TextureRowUnchanged(profile, checkpoint, row, headGeneration, transaction, token))
+                {
+                    reused++;
+                    continue;
+                }
+                WriteTextureRow(profile, generation, row, true, transaction);
+                using var provenance = TextureCommand("INSERT OR IGNORE INTO texture_projection_links VALUES($revision,$profile,$identity,$generation,4,$owner,'','',1)", profile, transaction);
+                provenance.Parameters.AddWithValue("$identity", row.Identity.Key); provenance.Parameters.AddWithValue("$generation", generation);
+                provenance.Parameters.AddWithValue("$owner", checkpoint.Identity.Key); provenance.ExecuteNonQuery();
+            }
+            if (sameCheckpoint && reused == rows.Count)
             {
                 token.ThrowIfCancellationRequested(); transaction.Commit();
                 AssetLoadDiagnostics.Counters("TextureBrowser.Store.OwnerUnchanged", diagnosticKey,
                     new Dictionary<string, long> { ["Rows"] = rows.Count });
                 return headGeneration;
             }
-            long generation = checked(headGeneration + 1);
-            foreach (var row in rows)
-            {
-                token.ThrowIfCancellationRequested();
-                if (row.Identity.IndexContentId != checkpoint.Revision.IndexContentId) throw new InvalidDataException("TextureProjectionSourceMismatch");
-                WriteTextureRow(profile, generation, row, true, transaction);
-                using var provenance = TextureCommand("INSERT OR IGNORE INTO texture_projection_links VALUES($revision,$profile,$identity,$generation,4,$owner,'','',1)", profile, transaction);
-                provenance.Parameters.AddWithValue("$identity", row.Identity.Key); provenance.Parameters.AddWithValue("$generation", generation);
-                provenance.Parameters.AddWithValue("$owner", checkpoint.Identity.Key); provenance.ExecuteNonQuery();
-            }
+            AssetLoadDiagnostics.Counters("TextureBrowser.Store.OwnerPublication", diagnosticKey,
+                new Dictionary<string, long> { ["Reused"] = reused, ["Written"] = rows.Count - reused });
             using var owner = TextureCommand("INSERT OR REPLACE INTO texture_projection_owners VALUES($revision,$profile,$identity,$generation,$payload)", profile, transaction);
             owner.Parameters.AddWithValue("$identity", checkpoint.Identity.Key); owner.Parameters.AddWithValue("$generation", generation);
             owner.Parameters.AddWithValue("$payload", JsonSerializer.Serialize(checkpoint)); owner.ExecuteNonQuery();
@@ -744,8 +757,20 @@ public sealed partial class FeatureStore
         {
             EnsureTextureSchema(); using var command = TextureCommand("SELECT payload FROM texture_projection_owners WHERE revision=$revision AND profile=$profile AND identity=$identity", profile);
             command.Parameters.AddWithValue("$identity", identity.Key);
-            return command.ExecuteScalar() is string json && json.Length <= 16 * 1024 ? JsonSerializer.Deserialize<TextureProjectionOwnerCheckpoint>(json) : null;
+            return command.ExecuteScalar() is string json ? ReadTextureCheckpoint(json, identity.Key) : null;
         });
+    }
+
+    private static TextureProjectionOwnerCheckpoint? ReadTextureCheckpoint(string json, string key)
+    {
+        if (json.Length > 16 * 1024) return null;
+        try
+        {
+            var row = JsonSerializer.Deserialize<TextureProjectionOwnerCheckpoint>(json);
+            return row is { Identity: not null, MetadataExtent: not null, Revision: not null, MembershipKey: not null } &&
+                row.Identity.Key == key ? row : null;
+        }
+        catch (JsonException) { return null; }
     }
 
     private static string TextureOrder(TextureDiscoveryQuery query, bool current = false) => !query.SortByName ? "p.ordinal,p.identity" :
@@ -971,6 +996,16 @@ public sealed partial class FeatureStore
         lock (gate) return CatalogService.ExecuteInterruptible(connection, token, () =>
         {
             EnsureTextureSchema(); using var transaction = connection.BeginTransaction();
+            _ = ReadTextureProjectionHead(connection, transaction, profile, generation);
+            if (TextureHistoryIsClean(profile, transaction) &&
+                TryReadPreparedTextureBrowseSummary(profile, generation, connection, transaction, token) is { Coverage: var coverage })
+            {
+                token.ThrowIfCancellationRequested();
+                transaction.Commit();
+                return new TextureProjectionStatistics(coverage.Resources, coverage.TexturesWithMetadata, coverage.OriginalNames,
+                    coverage.OwnerNames, coverage.InferredNames, coverage.FallbackNames, coverage.Aliases, coverage.Conflicts,
+                    coverage.Images, coverage.Lighting, coverage.LodBuffers, coverage.MetadataRecords);
+            }
             bool current = UseCurrentTextureProjection(profile, generation, transaction);
             using var command = TextureCommand((current ? TextureCurrentLatest : TextureHistoricalLatest) + "SELECT COUNT(*),COALESCE(SUM(has_metadata),0)," +
                 "COALESCE(SUM(name_kind IN (0,1)),0),COALESCE(SUM(name_kind=2),0),COALESCE(SUM(name_kind=3),0),COALESCE(SUM(name_kind=4),0)," +
@@ -1112,12 +1147,26 @@ public sealed partial class FeatureStore
         foreach (var term in terms)
         {
             string key = "$term" + command.Parameters.Count;
-            command.CommandText += " AND deviant_contains(p.search||char(10)||COALESCE(p.alias,'')," + key + ")";
-            command.Parameters.AddWithValue(key, term);
-            if (term.EnumerateRunes().Count() >= 3)
+            bool exact = TextureDiscoveryQuery.TryParseId(term, out uint id);
+            string text = exact ? $"0x{id:X8}" : term;
+            if (exact)
+            {
+                // Narrow by indexed hex text before verifying the actual ID.
+                // Owner IDs and aliases can contain the same token.
+                command.CommandText += " AND json_extract(" + (current ? "p.thin" :
+                    "(SELECT r.thin FROM texture_projection_rows r WHERE r.revision=p.revision AND r.profile=p.profile " +
+                    "AND r.identity=p.identity AND r.generation=" + HistoricalTextureDataGeneration + ")") + ",'$.ResourceId')=" + key;
+                command.Parameters.AddWithValue(key, (long)id);
+            }
+            else
+            {
+                command.CommandText += " AND deviant_contains(p.search||char(10)||COALESCE(p.alias,'')," + key + ")";
+                command.Parameters.AddWithValue(key, text);
+            }
+            if (text.EnumerateRunes().Count() >= 3)
             {
                 command.CommandText += " AND p.row_id IN(SELECT rowid FROM " + fts + " WHERE " + fts + " MATCH " + key + "Fts)";
-                command.Parameters.AddWithValue(key + "Fts", "\"" + term.ToUpperInvariant().Replace("\"", "\"\"", StringComparison.Ordinal) + "\"");
+                command.Parameters.AddWithValue(key + "Fts", "\"" + text.ToUpperInvariant().Replace("\"", "\"\"", StringComparison.Ordinal) + "\"");
             }
         }
         Value("width", query.Width); Value("height", query.Height); Value("format", query.Format); Value("context_key", query.ContextKey);

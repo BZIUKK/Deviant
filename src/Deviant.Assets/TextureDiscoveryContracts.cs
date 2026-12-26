@@ -32,7 +32,18 @@ public sealed record TextureDiscoveryEntry(ResourceIdentity Identity, uint Resou
 public sealed record TextureDiscoveryQuery(string? Search = null, int? Width = null, int? Height = null,
     string? Format = null, string? VerifiedRole = null, bool? HasVerifiedOwner = null, string? ContextKey = null,
     long Offset = 0, int Limit = 100, bool SortByName = true, string? CatalogKey = null, bool NamedFirst = true,
-    TextureKindFilter Kind = TextureKindFilter.All, bool IncludeLodBuffers = false);
+    TextureKindFilter Kind = TextureKindFilter.All, bool IncludeLodBuffers = false)
+{
+    public static bool TryParseId(string term, out uint id)
+    {
+        id = 0;
+        if (!term.StartsWith("id:", StringComparison.OrdinalIgnoreCase)) return false;
+        var digits = term.AsSpan(3);
+        if (digits.StartsWith("0x", StringComparison.OrdinalIgnoreCase)) digits = digits[2..];
+        return digits.Length is >= 1 and <= 8 && uint.TryParse(digits, System.Globalization.NumberStyles.AllowHexSpecifier,
+            System.Globalization.CultureInfo.InvariantCulture, out id);
+    }
+}
 public sealed record TextureDiscoveryPage(IReadOnlyList<TextureDiscoveryEntry> Entries, long Total, long Offset);
 public sealed record TextureDimensionOption(int Width, int Height) { public override string ToString() => $"{Width} x {Height}"; }
 public sealed record TextureContextOption(string Key, string Label);

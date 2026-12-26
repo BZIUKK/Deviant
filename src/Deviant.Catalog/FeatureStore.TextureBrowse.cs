@@ -164,11 +164,7 @@ public sealed partial class FeatureStore
                 using var owner = ReadTextureCommand(read, transaction,
                     "SELECT payload FROM texture_projection_owners WHERE revision=$revision AND profile=$profile AND identity=$identity", revision, pin.Profile);
                 owner.Parameters.AddWithValue("$identity", evidence.Source.Key);
-                if (owner.ExecuteScalar() is string json && json.Length <= 16 * 1024)
-                {
-                    try { checkpoint = JsonSerializer.Deserialize<TextureProjectionOwnerCheckpoint>(json); }
-                    catch (JsonException) { checkpoint = null; }
-                }
+                if (owner.ExecuteScalar() is string json) checkpoint = ReadTextureCheckpoint(json, evidence.Source.Key);
                 checkpoints[evidence.Source] = checkpoint;
             }
             return evidenceValidator!(evidence, checkpoint);
@@ -312,7 +308,7 @@ public sealed partial class FeatureStore
                 catalogs.Add(new(rows.GetString(0), rows.IsDBNull(1) ? "Catalog " + IdentityOrdinal(rows.GetString(0)) : rows.GetString(1)));
             }
         }
-        if (TryReadPreparedTextureBrowseSummary(pin, read, transaction, cancellation) is { } prepared)
+        if (TryReadPreparedTextureBrowseSummary(pin.Profile, pin.Generation, read, transaction, cancellation) is { } prepared)
             return prepared with { Options = prepared.Options with { Catalogs = Array.AsReadOnly(catalogs.ToArray()) } };
         var options = ReadTextureProjectionOptions(read, transaction, pin.Profile, pin.Generation, false, cancellation)
             with { Catalogs = catalogs };

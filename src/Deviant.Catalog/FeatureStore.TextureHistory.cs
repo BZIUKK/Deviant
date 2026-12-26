@@ -33,7 +33,7 @@ public sealed partial class FeatureStore
                 CASE WHEN p.name_kind IN(0,1) THEN 0 WHEN p.name_kind=2 THEN 1 WHEN p.name_kind=3 THEN 2 WHEN a.alias IS NOT NULL THEN 3 ELSE 4 END,
                 CASE WHEN a.alias IS NULL THEN p.sort_key ELSE deviant_natural(a.alias) END,
                 deviant_texture_fold(p.search||char(10)||COALESCE(a.alias,'')),p.generation
-            FROM texture_projection_history_dirty d JOIN texture_projection_rows p
+            FROM texture_projection_history_dirty d CROSS JOIN texture_projection_rows p
                 ON p.revision=d.revision AND p.profile=d.profile AND p.identity=d.identity
             LEFT JOIN texture_projection_alias_versions a ON a.revision=p.revision AND a.profile=p.profile AND a.identity=p.identity
                 AND a.generation=(SELECT MAX(v.generation) FROM texture_projection_alias_versions v WHERE v.revision=p.revision

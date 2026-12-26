@@ -94,8 +94,9 @@ public partial class TextureExplorerView
             if (selectedDimension is not null && !dimensions.Contains(selectedDimension)) dimensions.Add(selectedDimension);
             Dimensions.ItemsSource = new object[] { "Any" }.Concat(dimensions).ToArray();
             Dimensions.SelectedItem = selectedDimension is null ? Dimensions.Items[0] : selectedDimension;
-            Formats.ItemsSource = Strings(options.Formats, query.Format);
-            Formats.SelectedItem = query.Format ?? "Any";
+            Formats.ItemsSource = Strings(options.Formats, query.Format)
+                .Select(key => new FormatOption(key == "Any" ? null : key)).ToArray();
+            Formats.SelectedItem = new FormatOption(query.Format);
             Roles.ItemsSource = Strings(options.VerifiedRoles, query.VerifiedRole);
             Roles.SelectedItem = query.VerifiedRole ?? "Any";
             Contexts.ItemsSource = Choices(options.Contexts, query.ContextKey, context);

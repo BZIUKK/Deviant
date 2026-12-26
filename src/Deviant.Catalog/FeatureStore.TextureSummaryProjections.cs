@@ -214,7 +214,7 @@ public sealed partial class FeatureStore
         return updates.Count;
     }
 
-    private TextureBrowseSummary? TryReadPreparedTextureBrowseSummary(TextureBrowseToken pin, SqliteConnection read,
+    private TextureBrowseSummary? TryReadPreparedTextureBrowseSummary(string profile, long generation, SqliteConnection read,
         SqliteTransaction transaction, CancellationToken token)
     {
         using (var schema = read.CreateCommand())
@@ -229,9 +229,9 @@ public sealed partial class FeatureStore
             FROM texture_browse_summary_state s JOIN texture_projection_heads h ON h.revision=s.revision AND h.profile=s.profile
             WHERE s.revision=$revision AND s.profile=$profile AND s.version=1 AND s.seed_complete=1 AND h.generation=$generation
                 AND NOT EXISTS(SELECT 1 FROM texture_browse_summary_dirty d WHERE d.revision=s.revision AND d.profile=s.profile)
-            """, revision, pin.Profile))
+            """, revision, profile))
         {
-            ready.Parameters.AddWithValue("$generation", pin.Generation);
+            ready.Parameters.AddWithValue("$generation", generation);
             if (ready.ExecuteScalar() is not long count) return null;
             metadata = count;
         }
@@ -239,7 +239,7 @@ public sealed partial class FeatureStore
         var dimensions = new List<TextureDimensionOption>(); var formats = new List<string>();
         var roles = new List<string>(); var contexts = new List<TextureContextOption>();
         using (var values = ReadTextureCommand(read, transaction, "SELECT facet,key_value,qualifier,reference_count FROM texture_browse_summary_values " +
-            "WHERE revision=$revision AND profile=$profile AND facet<5 ORDER BY facet,key_value,qualifier", revision, pin.Profile))
+            "WHERE revision=$revision AND profile=$profile AND facet<5 ORDER BY facet,key_value,qualifier", revision, profile))
         using (var rows = values.ExecuteReader())
         {
             while (rows.Read())
@@ -256,8 +256,8 @@ public sealed partial class FeatureStore
             }
         }
         token.ThrowIfCancellationRequested();
-        AssetLoadDiagnostics.Counters("TextureBrowser.Store.PreparedSummaryRead", pin.Profile,
-            new Dictionary<string, long> { ["Generation"] = pin.Generation });
+        AssetLoadDiagnostics.Counters("TextureBrowser.Store.PreparedSummaryRead", profile,
+            new Dictionary<string, long> { ["Generation"] = generation });
         return new(new(Array.AsReadOnly(dimensions.OrderBy(value => value.Width).ThenBy(value => value.Height).ToArray()),
             Array.AsReadOnly(formats.ToArray()), Array.AsReadOnly(roles.ToArray()),
             Array.AsReadOnly(contexts.OrderBy(value => value.Label, StringComparer.Ordinal).ToArray())),

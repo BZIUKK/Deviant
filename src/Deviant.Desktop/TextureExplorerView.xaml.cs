@@ -29,7 +29,7 @@ public sealed record TextureExplorerCard(TextureDiscoveryEntry Entry)
     public string SizeFormat => string.Join(" · ", new[]
     {
         Entry.Width is { } width && Entry.Height is { } height ? $"{width:N0} × {height:N0}" : null,
-        Entry.Format,
+        DisplayFormat(Entry.Format),
         Entry.Kind == TextureKind.LodBuffer ? "Mip buffer" : Entry.Kind == TextureKind.Lighting
             ? Entry.IsCubeMap ? "Reflection probe" : "Lighting" : null
     }.Where(value => !string.IsNullOrWhiteSpace(value)));
@@ -39,6 +39,15 @@ public sealed record TextureExplorerCard(TextureDiscoveryEntry Entry)
     public string Inferred => Entry.Alias is not null ? "Alias" : Entry.NameKind == TextureNameKind.InferredDescription ? "Inferred" : "";
 
     public static string DisplayName(string name) => TextureNameDisplay.Project(name);
+    // Keep the stored filter keys stable for existing saved queries. These
+    // unconverted FILETEXT encodings follow NativeTextureDecoder.DxgiFormat.
+    internal static string? DisplayFormat(string? key) => key switch
+    {
+        "Format 2" => "RGBA16 float",
+        "Format 11" => "R8 UNORM",
+        "Format 19" => "BC5 UNORM",
+        _ => key
+    };
     private static string DisplayContext(string value)
     {
         var parts = value.Split(':', 2);
@@ -264,7 +273,7 @@ public partial class TextureExplorerView : UserControl, IAsyncDisposable
     {
         var dimension = Dimensions.SelectedItem as TextureDimensionOption;
         return new(Search.Text, dimension?.Width, dimension?.Height,
-            Formats.SelectedItem is string format && format != "Any" ? format : null,
+            Formats.SelectedItem is FormatOption format ? format.Key : null,
             Roles.SelectedItem is string role && role != "Any" ? role : null,
             Relationships.SelectedIndex switch { 1 => true, 2 => false, _ => null },
             (Contexts.SelectedItem as TextureContextOption)?.Key is { Length: > 0 } context ? context : null,
@@ -923,10 +932,16 @@ public partial class TextureExplorerView : UserControl, IAsyncDisposable
         }
     }
 
+    private sealed record FormatOption(string? Key)
+    {
+        public override string ToString() => TextureExplorerCard.DisplayFormat(Key) ?? "Any";
+    }
+
     private sealed record TextureMetadataChoiceRow(TextureMetadataContext Context, int Number)
     {
         public string Label => string.Join(" · ", new[] { Context.Label ?? $"Texture record {Number}",
-            Context.Width is { } width && Context.Height is { } height ? $"{width:N0} × {height:N0}" : null, Context.Format }
+            Context.Width is { } width && Context.Height is { } height ? $"{width:N0} × {height:N0}" : null,
+            TextureExplorerCard.DisplayFormat(Context.Format) }
             .Where(value => !string.IsNullOrWhiteSpace(value)));
     }
 }

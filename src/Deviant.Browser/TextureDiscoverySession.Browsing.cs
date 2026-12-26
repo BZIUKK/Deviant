@@ -57,8 +57,7 @@ public sealed partial class TextureDiscoverySession
                 using (AssetLoadDiagnostics.Measure("TextureBrowser.Open.Lease"))
                     lease = store.AcquireTextureBrowseReadLease(ProjectionProfile, Revision, token: own.Token,
                         evidenceValidator: ValidBrowseEvidence, rebindUnpublished: true);
-            TextureBrowseResponse? memory = lease is null && catalogs.Groups.Count == 0
-                ? InitialTexturePage(query, own.Token) : null;
+            TextureBrowseResponse? memory = lease is null ? InitialTexturePage(query, own.Token) : null;
             if (lease is null && memory is null)
             {
                 // Snapshot immutable rows under the gate. Filtering, sorting

@@ -85,7 +85,11 @@ public partial class AudioWindow
         else if (currentView == "textures" && TextureIndexingActive)
         {
             active = true;
-            if (textureCatalogs?.Progress is { State: TextureCatalogSessionState.Running } catalogs)
+            if (textureDiscovery?.BaselineProgress is { } baseline)
+            {
+                stage = "Indexing texture records"; completed = baseline.Completed; total = baseline.Total;
+            }
+            else if (textureCatalogs?.Progress is { State: TextureCatalogSessionState.Running } catalogs)
             {
                 stage = "Reading image catalogs"; completed = catalogs.CatalogsVisited; total = catalogs.TotalCatalogs;
             }

@@ -44,8 +44,8 @@ public sealed partial class FeatureStore
         return EncodeCompactTextureNameProof(thin, sources);
     }
 
-    private bool TextureOwnerPublicationUnchanged(string profile, TextureProjectionOwnerCheckpoint checkpoint,
-        IReadOnlyList<TextureDiscoveryEntry> entries, long head, SqliteTransaction transaction, CancellationToken token)
+    private bool TextureOwnerCheckpointUnchanged(string profile, TextureProjectionOwnerCheckpoint checkpoint,
+        SqliteTransaction transaction)
     {
         using (var pending = TextureCommand("SELECT 1 FROM texture_projection_owner_rebuilds " +
             "WHERE revision=$revision AND profile=$profile AND identity=$identity", profile, transaction))
@@ -59,60 +59,62 @@ public sealed partial class FeatureStore
             owner.Parameters.AddWithValue("$identity", checkpoint.Identity.Key);
             if (owner.ExecuteScalar() is not string stored || !StringComparer.Ordinal.Equals(stored, JsonSerializer.Serialize(checkpoint))) return false;
         }
-        foreach (var entry in entries)
+        return true;
+    }
+
+    private bool TextureRowUnchanged(string profile, TextureProjectionOwnerCheckpoint checkpoint,
+        TextureDiscoveryEntry entry, long head, SqliteTransaction transaction, CancellationToken token)
+    {
+        var thin = ThinTextureProjection(entry);
+        byte[] encoded = JsonSerializer.SerializeToUtf8Bytes(entry with { Alias = null });
+        if (encoded.Length > MaximumTextureEvidenceBytes) return false;
+        var scalars = TextureProjectionScalars(entry);
+        using var read = TextureCommand($$"""
+            SELECT p.thin,CASE WHEN length(e.payload)<=$maximum THEN e.payload ELSE NULL END,e.sha256,
+                CASE WHEN length(n.payload)<=$proofMaximum THEN n.payload ELSE NULL END,n.sha256,n.evidence_sha256,{{string.Join(",", scalars.Select(value => "p." + value.Column))}}
+            FROM texture_projection_rows p
+            JOIN texture_projection_evidence e ON e.revision=p.revision AND e.profile=p.profile AND e.identity=p.identity AND e.generation=p.generation
+            JOIN texture_projection_name_proofs n ON n.revision=p.revision AND n.profile=p.profile AND n.identity=p.identity AND n.generation=p.generation
+            WHERE p.revision=$revision AND p.profile=$profile AND p.identity=$identity AND p.generation=(
+                SELECT MAX(v.generation) FROM texture_projection_rows v WHERE v.revision=p.revision AND v.profile=p.profile AND v.identity=p.identity AND v.generation<=$head)
+            AND EXISTS(SELECT 1 FROM texture_projection_links l WHERE l.revision=p.revision AND l.profile=p.profile
+                AND l.identity=p.identity AND l.generation=p.generation AND l.relation=4 AND l.link_key=$owner)
+            """, profile, transaction);
+        read.Parameters.AddWithValue("$identity", entry.Identity.Key); read.Parameters.AddWithValue("$head", head);
+        read.Parameters.AddWithValue("$owner", checkpoint.Identity.Key);
+        read.Parameters.AddWithValue("$maximum", MaximumTextureEvidenceBytes); read.Parameters.AddWithValue("$proofMaximum", MaximumTextureNameProofBytes);
+        using (var rows = read.ExecuteReader())
         {
-            token.ThrowIfCancellationRequested();
-            var thin = ThinTextureProjection(entry);
-            byte[] encoded = JsonSerializer.SerializeToUtf8Bytes(entry with { Alias = null });
-            if (encoded.Length > MaximumTextureEvidenceBytes) return false;
-            var scalars = TextureProjectionScalars(entry);
-            using var read = TextureCommand($$"""
-                SELECT p.thin,CASE WHEN length(e.payload)<=$maximum THEN e.payload ELSE NULL END,e.sha256,
-                    CASE WHEN length(n.payload)<=$proofMaximum THEN n.payload ELSE NULL END,n.sha256,n.evidence_sha256,{{string.Join(",", scalars.Select(value => "p." + value.Column))}}
-                FROM texture_projection_rows p
-                JOIN texture_projection_evidence e ON e.revision=p.revision AND e.profile=p.profile AND e.identity=p.identity AND e.generation=p.generation
-                JOIN texture_projection_name_proofs n ON n.revision=p.revision AND n.profile=p.profile AND n.identity=p.identity AND n.generation=p.generation
-                WHERE p.revision=$revision AND p.profile=$profile AND p.identity=$identity AND p.generation=(
-                    SELECT MAX(v.generation) FROM texture_projection_rows v WHERE v.revision=p.revision AND v.profile=p.profile AND v.identity=p.identity AND v.generation<=$head)
-                AND EXISTS(SELECT 1 FROM texture_projection_links l WHERE l.revision=p.revision AND l.profile=p.profile
-                    AND l.identity=p.identity AND l.generation=p.generation AND l.relation=4 AND l.link_key=$owner)
-                """, profile, transaction);
-            read.Parameters.AddWithValue("$identity", entry.Identity.Key); read.Parameters.AddWithValue("$head", head);
-            read.Parameters.AddWithValue("$owner", checkpoint.Identity.Key);
-            read.Parameters.AddWithValue("$maximum", MaximumTextureEvidenceBytes); read.Parameters.AddWithValue("$proofMaximum", MaximumTextureNameProofBytes);
-            using (var rows = read.ExecuteReader())
+            if (!rows.Read() || rows.IsDBNull(1) || rows.IsDBNull(3) || rows.GetString(0) != JsonSerializer.Serialize(thin) ||
+                !encoded.AsSpan().SequenceEqual((byte[])rows[1])) return false;
+            string evidenceHash = Convert.ToHexString(SHA256.HashData(encoded)).ToLowerInvariant();
+            if (rows.GetString(2) != evidenceHash || rows.GetString(5) != evidenceHash) return false;
+            var proof = (byte[])rows[3];
+            if (rows.GetString(4) != Convert.ToHexString(SHA256.HashData(proof)).ToLowerInvariant() ||
+                !proof.AsSpan().SequenceEqual(EncodeTextureProjectionNameProof(entry, thin))) return false;
+            for (int index = 0; index < scalars.Length; index++)
             {
-                if (!rows.Read() || rows.IsDBNull(1) || rows.IsDBNull(3) || rows.GetString(0) != JsonSerializer.Serialize(thin) ||
-                    !encoded.AsSpan().SequenceEqual((byte[])rows[1])) return false;
-                string evidenceHash = Convert.ToHexString(SHA256.HashData(encoded)).ToLowerInvariant();
-                if (rows.GetString(2) != evidenceHash || rows.GetString(5) != evidenceHash) return false;
-                var proof = (byte[])rows[3];
-                if (rows.GetString(4) != Convert.ToHexString(SHA256.HashData(proof)).ToLowerInvariant() ||
-                    !proof.AsSpan().SequenceEqual(EncodeTextureProjectionNameProof(entry, thin))) return false;
-                for (int index = 0; index < scalars.Length; index++)
-                {
-                    object expected = scalars[index].Value is int number ? (long)number : scalars[index].Value ?? DBNull.Value;
-                    if (!Equals(rows.GetValue(index + 6), expected)) return false;
-                }
+                object expected = scalars[index].Value is int number ? (long)number : scalars[index].Value ?? DBNull.Value;
+                if (!Equals(rows.GetValue(index + 6), expected)) return false;
             }
-            var expectedLinks = TextureProjectionLinks(entry).DistinctBy(link => (link.Relation, link.Key, link.Role)).ToHashSet();
-            using var links = TextureCommand("SELECT relation,link_key,role,label,verified FROM texture_projection_links " +
-                "WHERE revision=$revision AND profile=$profile AND identity=$identity AND generation=(SELECT MAX(generation) " +
-                "FROM texture_projection_rows WHERE revision=$revision AND profile=$profile AND identity=$identity AND generation<=$head) " +
-                "AND relation IN(0,1,2,3)", profile, transaction);
-            links.Parameters.AddWithValue("$identity", entry.Identity.Key); links.Parameters.AddWithValue("$head", head);
-            using var storedLinks = links.ExecuteReader();
-            int count = 0;
-            while (storedLinks.Read())
-            {
-                token.ThrowIfCancellationRequested(); count++;
-                long verified = storedLinks.GetInt64(4);
-                if (verified is not (0 or 1)) return false;
-                if (!expectedLinks.Contains((storedLinks.GetInt32(0), storedLinks.GetString(1), storedLinks.GetString(2),
-                    storedLinks.GetString(3), verified == 1))) return false;
-            }
-            if (count != expectedLinks.Count) return false;
         }
+        var expectedLinks = TextureProjectionLinks(entry).DistinctBy(link => (link.Relation, link.Key, link.Role)).ToHashSet();
+        using var links = TextureCommand("SELECT relation,link_key,role,label,verified FROM texture_projection_links " +
+            "WHERE revision=$revision AND profile=$profile AND identity=$identity AND generation=(SELECT MAX(generation) " +
+            "FROM texture_projection_rows WHERE revision=$revision AND profile=$profile AND identity=$identity AND generation<=$head) " +
+            "AND relation IN(0,1,2,3)", profile, transaction);
+        links.Parameters.AddWithValue("$identity", entry.Identity.Key); links.Parameters.AddWithValue("$head", head);
+        using var storedLinks = links.ExecuteReader();
+        int count = 0;
+        while (storedLinks.Read())
+        {
+            token.ThrowIfCancellationRequested(); count++;
+            long verified = storedLinks.GetInt64(4);
+            if (verified is not (0 or 1)) return false;
+            if (!expectedLinks.Contains((storedLinks.GetInt32(0), storedLinks.GetString(1), storedLinks.GetString(2),
+                storedLinks.GetString(3), verified == 1))) return false;
+        }
+        if (count != expectedLinks.Count) return false;
         return true;
     }
 }
