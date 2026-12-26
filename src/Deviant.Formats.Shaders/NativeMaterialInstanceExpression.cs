@@ -188,20 +188,34 @@ public static class NativeMaterialInstanceExpression
                 var second = ParseExpression(depth + 1);
 
                 double value;
-                if (function == "dist")
+                if (function is "dist" or "pow")
                 {
                     Expect(TokenKind.RightParen, "A closing parenthesis is missing.");
-                    value = Distance(ResolveOrdinal(first), ResolveOrdinal(second));
+                    value = function == "pow" ? Math.Pow(first, second) :
+                        Distance(ResolveOrdinal(first), ResolveOrdinal(second));
                 }
-                else if (function == "dotProduct")
+                else if (function is "dotProduct" or "angleInDegrees" or "angleInRadians" or "remap")
                 {
                     Expect(TokenKind.Comma, "A function argument separator is missing.");
                     var third = ParseExpression(depth + 1);
                     Expect(TokenKind.RightParen, "A closing parenthesis is missing.");
-                    value = DotProduct(
-                        ResolveOrdinal(first),
-                        ResolveOrdinal(second),
-                        ResolveOrdinal(third));
+                    if (function == "remap")
+                    {
+                        if (second == third) throw new EvaluationException("The material remap interval is empty.");
+                        // The authored interval may be descending. Saturate before
+                        // returning to the surrounding expression, including pow.
+                        value = Math.Clamp((float)((first - second) / (third - second)), 0f, 1f);
+                    }
+                    else
+                    {
+                        var cosine = DotProduct(ResolveOrdinal(first), ResolveOrdinal(second), ResolveOrdinal(third));
+                        value = function switch
+                        {
+                            "angleInRadians" => MathF.Acos(Math.Clamp(cosine, -1f, 1f)),
+                            "angleInDegrees" => MathF.Acos(Math.Clamp(cosine, -1f, 1f)) * (180f / MathF.PI),
+                            _ => cosine
+                        };
+                    }
                 }
                 else
                 {
@@ -243,12 +257,12 @@ public static class NativeMaterialInstanceExpression
             return (float)(100f * Vector3.Distance(first, second));
         }
 
-        private static double DotProduct(Vector3 first, Vector3 origin, Vector3 third)
+        private static float DotProduct(Vector3 first, Vector3 origin, Vector3 third)
         {
             var firstDirection = first - origin;
             var secondDirection = third - origin;
             if (firstDirection == Vector3.Zero || secondDirection == Vector3.Zero)
-                return 0d;
+                return 0f;
             return Vector3.Dot(Vector3.Normalize(firstDirection), Vector3.Normalize(secondDirection));
         }
 

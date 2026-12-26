@@ -4,5 +4,6 @@
   </PropertyGroup>
   <ItemGroup>
     <ProjectReference Include="../../src/Deviant.Export.Models/Deviant.Export.Models.csproj" />
+    <ProjectReference Include="../../src/Deviant.Formats.Shaders/Deviant.Formats.Shaders.csproj" />
   </ItemGroup>
 </Project>

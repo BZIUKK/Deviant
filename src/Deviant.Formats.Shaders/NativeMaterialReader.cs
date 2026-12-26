@@ -11,7 +11,7 @@ namespace Deviant.Formats.Shaders;
 /// <summary>Recognizes bounded stored material graphs and retains every native texture reference.</summary>
 public sealed partial class NativeMaterialReader
 {
-    public const string Version = "native-material-15";
+    public const string Version = "native-material-16";
     public bool UseSerializedScalarInitialValues { get; init; }
     public float? ProjectionDepthNormalizationDistance { get; init; }
     public IReadOnlyList<Vector3>? JointWorldPositions { get; init; }
@@ -500,7 +500,7 @@ public sealed partial class NativeMaterialReader
 
     private sealed class Expression(List<Token> tokens, Dictionary<string, Value> values, IReadOnlySet<string>? identityCalls = null,
         string? linearizedDepthFunction = null, float? normalizationDistance = null, bool tangentDecode = false,
-        IReadOnlyDictionary<string, int>? colorSamplers = null)
+        IReadOnlyDictionary<string, int>? colorSamplers = null, bool viewRotation = false)
     {
         private int cursor;
         private int nodes;
@@ -541,6 +541,23 @@ public sealed partial class NativeMaterialReader
             if (float.TryParse(name.TrimEnd('f', 'F'), NumberStyles.Float, CultureInfo.InvariantCulture, out var number))
                 return float.IsFinite(number) ? new(ValueKind.Constant, [number]) : Value.Unknown;
             if (name == "texture" && Peek("(")) return Postfix(Sample(depth + 1));
+            if (viewRotation && name == "normalize" && Peek("(") &&
+                TryArguments(tokens, cursor, out var args, out var end) && args.Count == 1)
+            {
+                var product = StripWrappingParentheses(args[0]);
+                if (product.Count > 4 && product[^4].Text == "*" && product[^3].Text == "(" &&
+                    IsIdentifier(product[^2].Text) && product[^1].Text == ")" &&
+                    Concat(StripWrappingParentheses(product.Take(product.Count - 4).ToArray())) ==
+                        "CONVERT_M4X4_TO_M3X3(g_P._EyeData._mCurrentFrameMatrices[0]._mInvView)")
+                {
+                    cursor = end + 1;
+                    var direction = ToNode(ReadValue(product[^2].Text, values));
+                    if (direction?.ValueType != MaterialValueType.Vector3) return Value.Unknown;
+                    var world = ExpressionValue(new(MaterialExpressionOperation.ViewToWorldDirection,
+                        MaterialValueType.Vector3, [direction]));
+                    return Postfix(PureCall("normalize", [world]));
+                }
+            }
             if (colorSamplers is not null && Peek("(") && colorSamplers.TryGetValue(name, out var slot))
             {
                 cursor++;

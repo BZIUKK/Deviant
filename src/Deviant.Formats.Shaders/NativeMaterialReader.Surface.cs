@@ -358,7 +358,9 @@ public sealed partial class NativeMaterialReader
             }
             bool tangentDecode = Calls(body, "ComputeNormal") &&
                 Function(source.Tokens, "ComputeNormal") is { } decoder && StandardNormalDecode(source.Tokens, decoder);
-            EvaluateSurfaceBody(body, values, source.Source, identityCalls, token, surfaceDepth, tangentDecode, colorSamplers);
+            var viewRotation = tangentDecode && Calls(body, "CONVERT_M4X4_TO_M3X3") &&
+                HasRotationExtractor(functions);
+            EvaluateSurfaceBody(body, values, source.Source, identityCalls, token, surfaceDepth, tangentDecode, colorSamplers, viewRotation);
             var localColor = FindOutput(values, "baseColor", "bcbaseColor", "diffuseColor", "color");
             var localOpacity = directPixelAlpha || discardConsumesAlpha
                 ? FindOutput(values, "transparency") : consumesTransparency || testsTransparency || zeroAlphaCoverage ? transparencyOpacity : Value.Unknown;
@@ -389,7 +391,10 @@ public sealed partial class NativeMaterialReader
                     sourceUnlit = true;
                     diagnostics.Add("MaterialPreviewUsesUnitExposure");
                 }
-                else localColor = Value.Unknown;
+                else if (!viewRotation || resultVariable is null ||
+                    !ReferenceEquals(baseNode, ToNode(FindOutput(values, "diffuseColor"))) ||
+                    !ExportsSkinDiffuse(source.Tokens, functions, main, resultVariable))
+                    localColor = Value.Unknown;
             }
             if (terminal is not null)
             {
@@ -479,6 +484,38 @@ public sealed partial class NativeMaterialReader
                 .Any(item => item.Operation == MaterialExpressionOperation.CubeSample);
         }
         catch (ArgumentException) { throw new GraphException("MaterialExpressionNodeLimit"); }
+    }
+
+    private static bool HasRotationExtractor(ShaderFunction[] functions)
+    {
+        var helpers = functions.Where(f => f.Name == "CONVERT_M4X4_TO_M3X3").ToArray();
+        if (helpers is not [{ ReturnType: "mat3x3", ParameterTypes: ["mat4"] } helper] ||
+            helper.Body.Count < 2 || !IsIdentifier(helper.Body[1].Text)) return false;
+        var input = helper.ParameterNames[0];
+        var output = helper.Body[1].Text;
+        return input != output && Concat(helper.Body) == $"mat3x3{output};" +
+            $"{output}[0]={input}[0].xyz;{output}[1]={input}[1].xyz;{output}[2]={input}[2].xyz;return{output};";
+    }
+
+    private static bool ExportsSkinDiffuse(List<Token> source, ShaderFunction[] functions, List<Token> main, string result)
+    {
+        // Skin writes diffuse RGB to a separate target. Its fourth channel
+        // carries the diffusion profile, not opacity or emissive intensity.
+        var writers = functions.Where(f => f.Name == "ExportPixel").ToArray();
+        if (writers is not [{ ReturnType: "void", ParameterTypes:
+            ["vec3", "float", "uint", "vec3", "vec3", "float", "float", "vec3", "float", "float", "int"] } writer])
+            return false;
+        int call = main.FindIndex(t => t.Text == writer.Name);
+        if (call < 0 || call + 1 >= main.Count || main[call + 1].Text != "(" ||
+            main.Count(t => t.Text == writer.Name) != 1 || !TryArguments(main, call + 1, out var args, out _) ||
+            args.Count != writer.ParameterNames.Length || Concat(args[4]) != result + ".diffuseColor" ||
+            Concat(args[5]) != result + ".subSurfaceStrength" || Concat(args[6]) != result + ".skinDiffusionProfileID")
+            return false;
+        string rgb = writer.ParameterNames[4], strength = writer.ParameterNames[5], profile = writer.ParameterNames[6];
+        return TopLevelVec4Outputs(source).Contains("out_color2") &&
+            writer.Body.Count(t => t.Text == "out_color2") == 1 && writer.Body.Count(t => t.Text == rgb) == 1 &&
+            Concat(writer.Body).Contains($"out_color2=vec4({rgb},PackSubSurfaceStrength_DiffusionProfile(" +
+                $"clamp({strength},1.0/63.0,1.0),int({profile})));", StringComparison.Ordinal);
     }
 
     private static bool TryEmissiveOutput(List<Token> source, List<Token> main, string result,
@@ -1053,7 +1090,7 @@ public sealed partial class NativeMaterialReader
 
     private static void EvaluateSurfaceBody(List<Token> body, Dictionary<string, Value> values, StoredGlslSource source,
         IReadOnlySet<string> identityCalls, CancellationToken token, ProjectionDepthSource? projectionDepth = null,
-        bool tangentDecode = false, IReadOnlyDictionary<string, int>? colorSamplers = null)
+        bool tangentDecode = false, IReadOnlyDictionary<string, int>? colorSamplers = null, bool viewRotation = false)
     {
         var scopes = new Stack<(bool Conditional, Dictionary<string, Dictionary<string, Value>> Locals)>();
         scopes.Push((false, new(StringComparer.Ordinal)));
@@ -1116,7 +1153,7 @@ public sealed partial class NativeMaterialReader
                     value = projectionDepth is not null && key == projectionDepth.DepthVariable && statement[equals].Text == "="
                         ? new(ValueKind.PassDepthSample)
                         : new Expression(statement.Skip(equals + 1).ToList(), values, identityCalls,
-                            projectionDepth?.LinearizeFunction, projectionDepth?.NormalizationDistance, tangentDecode, colorSamplers).Read();
+                            projectionDepth?.LinearizeFunction, projectionDepth?.NormalizationDistance, tangentDecode, colorSamplers, viewRotation).Read();
                 }
                 catch (GraphException error) when (error.Message == "MaterialExpressionUnsupported") { value = Value.Unknown; }
                 if (pendingConditional || scopes.Peek().Conditional) value = Value.Unknown;

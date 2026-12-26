@@ -5,7 +5,7 @@ public enum MaterialExpressionOperation
 {
     Constant, Input, TextureSample, Swizzle, Construct, Add, Subtract, Multiply, Divide,
     Negate, Mix, Clamp, Pow, Min, Max, Abs, Dot, Normalize, Sin, Cos, Floor, Fract, Step, Smoothstep,
-    CubeSample, SceneRefraction
+    CubeSample, SceneRefraction, ViewToWorldDirection
 }
 public enum MaterialInput
 {

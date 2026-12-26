@@ -200,6 +200,8 @@ public static class MaterialSurfaceMapBaker
                     if (!visited.Add(node)) continue;
                     diagnosticNodes?.Add(node);
                     if (visited.Count > 4096) throw new InvalidDataException("The material graph exceeds the bake limit.");
+                    if (node.Operation == MaterialExpressionOperation.ViewToWorldDirection)
+                        throw new InvalidDataException("A view-dependent direction cannot be baked as a fixed UV map.");
                     if (node.Operation == MaterialExpressionOperation.SceneRefraction)
                         throw new InvalidDataException("Scene refraction cannot be baked as a fixed UV map.");
                     if (node.Operation == MaterialExpressionOperation.CubeSample)

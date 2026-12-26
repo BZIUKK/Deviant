@@ -3,6 +3,8 @@ using Deviant.Assets;
 using Deviant.Core;
 using Deviant.Export.Models;
 
+JointExpressionChecks.Run();
+
 // Synthetic export fixtures. No archive, GPU, filesystem cache or native atlas generator needed.
 Vector2[] uv = [new(0, 0), new(1, 0), new(0, 1), new(1, 1)];
 Vector4[] colors = [new(1, 0, 0, 1), new(0, 1, 0, 0), new(0, 0, 1, .5f), new(1, 1, 1, .25f)];

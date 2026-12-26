@@ -1987,8 +1987,11 @@ public sealed partial class FbxGeometryExporter
         new("C", [FbxBinary7400Property.String(type), FbxBinary7400Property.Int64(source),
             FbxBinary7400Property.Int64(destination)]);
 
+    // Importers can truncate long node names. Expose the complete source key
+    // on both the object and its geometry, even for identical primitives.
+    private static string StringPropertyFlags(string name) => name == "DeviantSourcePrimitiveKey" ? "U" : "";
     private static FbxBinary7400Node PString(string name, string value) =>
-        P(name, "KString", "", "", FbxBinary7400Property.String(value));
+        P(name, "KString", "", StringPropertyFlags(name), FbxBinary7400Property.String(value));
     private static FbxBinary7400Node PInt(string name, string type, string subtype, int value) =>
         P(name, type, subtype, "", FbxBinary7400Property.Int32(value));
     private static FbxBinary7400Node PDouble(string name, string type, string subtype, double value) =>
@@ -2395,7 +2398,7 @@ public sealed partial class FbxGeometryExporter
     private static void WriteProperty(TextWriter writer, string name, string type, string subtype, object value) =>
         WriteScalarProperty(writer, name, type, subtype, Convert.ToString(value, CultureInfo.InvariantCulture) ?? "0");
     private static void WriteProperty(TextWriter writer, string name, string type, string subtype, string value) =>
-        writer.WriteLine($"\t\t\tP: \"{Escape(name)}\",\"{Escape(type)}\",\"{Escape(subtype)}\",\"\",\"{Escape(value)}\"");
+        writer.WriteLine($"\t\t\tP: \"{Escape(name)}\",\"{Escape(type)}\",\"{Escape(subtype)}\",\"{StringPropertyFlags(name)}\",\"{Escape(value)}\"");
     private static void WriteNumericProperty(TextWriter writer, string name, string type, string subtype, string values) =>
         writer.WriteLine($"\t\t\tP: \"{Escape(name)}\",\"{Escape(type)}\",\"{Escape(subtype)}\",\"A\",{values}");
     private static void WriteScalarProperty(TextWriter writer, string name, string type, string subtype, string value) =>

@@ -165,6 +165,11 @@ public static class MaterialGraphCompiler
                     MaterialExpressionOperation.Constant => Constant(),
                     MaterialExpressionOperation.Input => Input(),
                     MaterialExpressionOperation.TextureSample or MaterialExpressionOperation.CubeSample => Sample(),
+                    // The viewport's view transform is rigid. Its inverse rotation
+                    // is the transpose, with no camera translation for a direction.
+                    MaterialExpressionOperation.ViewToWorldDirection when width == 3 &&
+                        arguments is [{ ValueType: MaterialValueType.Vector3 }]
+                        => $"mul((float3x3)mView, {args[0]})",
                     MaterialExpressionOperation.SceneRefraction when prefix == "BaseColor" && width == 3 &&
                         arguments.Count is 1 or 2 && arguments[0].ValueType == MaterialValueType.Vector2 &&
                         (arguments.Count == 1 || arguments[1].ValueType == MaterialValueType.Scalar)

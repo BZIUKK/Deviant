@@ -8,6 +8,12 @@ using Deviant.Core;
 using Deviant.Formats.Audio;
 using Deviant.Formats.Audio.Model;
 
+if (args is ["--check-color-cubes"])
+{
+    ColorCubeChecks.Run();
+    return 0;
+}
+
 var options = new Dictionary<string, string>();
 for (var i = 0; i < args.Length; i++) if (args[i].StartsWith("--", StringComparison.Ordinal))
     options[args[i][2..]] = i + 1 < args.Length && !args[i + 1].StartsWith("--", StringComparison.Ordinal) ? args[++i] : "true";
