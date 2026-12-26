@@ -17,9 +17,41 @@ public partial class AudioWindow
     private AudioExplorerSession? relationshipSession;
 
     private sealed record EventName(string Label, ResourceIdentity Clip);
+    private CancellationTokenSource? sharedEventLookup;
+
+    private async Task ShowSharedEventsAsync(AudioExplorerSession owner, AudioExplorerRow row, CancellationTokenSource lookup)
+    {
+        try
+        {
+            var matches = await owner.FindSharedEventsAsync(row, lookup.Token);
+            if (lookup.IsCancellationRequested || !ReferenceEquals(sharedEventLookup, lookup) ||
+                !ReferenceEquals(session, owner) || CurrentRow?.Identity != row.Identity || currentView != "audio") return;
+            if (matches.Count == 0) return;
+            var names = matches.SelectMany(match => match.Names).Distinct(StringComparer.OrdinalIgnoreCase)
+                .Order(StringComparer.OrdinalIgnoreCase).Select(name => new EventName(name, row.Identity)).ToArray();
+            ClipEventStatus.Text = "Identical audio in other banks\n" + string.Join("\n", matches.Select(match =>
+                $"{match.Bank} · {match.Category} · " + (match.EventCount == 1 ? "1 event" : $"{match.EventCount} events")));
+            ClipEvents.ItemsSource = names;
+            ClipEvents.Visibility = names.Length > 0 ? Visibility.Visible : Visibility.Collapsed;
+            ClipEvents.SelectedItem = names.FirstOrDefault();
+        }
+        catch (OperationCanceledException) when (lookup.IsCancellationRequested) { }
+        catch (Exception error)
+        {
+            WorkflowDiagnostics.Failure("Audio.SharedEvents", error, row.Identity.Key, partial: true);
+            if (!lookup.IsCancellationRequested && ReferenceEquals(sharedEventLookup, lookup))
+                ClipEventStatus.Text = "No direct events. Could not verify copies in other banks.";
+        }
+        finally
+        {
+            if (ReferenceEquals(sharedEventLookup, lookup)) sharedEventLookup = null;
+            lookup.Dispose();
+        }
+    }
 
     private void ShowClipEvents(AudioExplorerRow? row)
     {
+        sharedEventLookup?.Cancel();
         // The page already carries event-derived labels. A name can be shared by
         // multiple events, so count references separately and search by name only.
         var media = row?.SourceMedia;
@@ -41,6 +73,12 @@ public partial class AudioWindow
             _ => (count == 1 ? "1 event" : $"{count:N0} events") +
                 (names.Length == 0 ? " · IDs in Advanced" : names.Length < count ? $" · {names.Length:N0} distinct names" : "")
         };
+        if (count == 0 && currentView == "audio" && session is { IsEnrichmentComplete: true } owner &&
+            row is { SelectedSourceVerified: true, SourceMedia.BankKey.Length: > 0 })
+        {
+            sharedEventLookup = CancellationTokenSource.CreateLinkedTokenSource(navigationCancellation.Token);
+            _ = TrackLibraryTask(ShowSharedEventsAsync(owner, row, sharedEventLookup));
+        }
     }
 
     private void ClipEvents_SelectionChanged(object sender, SelectionChangedEventArgs e)

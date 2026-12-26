@@ -92,6 +92,7 @@ public partial class AudioWindow
 
     private void CancelSelectedAudioDetails()
     {
+        sharedEventLookup?.Cancel();
         ++selectedAudioDetailsGeneration;
         selectedAudioDetailsCancellation?.Cancel();
         selectedAudioDetailsIdentity = null;
