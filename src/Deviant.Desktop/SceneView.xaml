@@ -24,6 +24,10 @@
     <CheckBox x:Name="MergeExport" Content="Merge selected meshes" VerticalAlignment="Center" Margin="6,0"/>
     <CheckBox x:Name="IncludeHiddenExport" Content="Include hidden" VerticalAlignment="Center" Margin="6,0"/>
     <Button x:Name="MetadataButton" Content="Export metadata" Click="ExportMetadata_Click"/>
+    <ComboBox x:Name="QueueSceneScope" SelectedIndex="0" MinWidth="114" Margin="10,0,4,0" AutomationProperties.Name="Queue scope">
+     <ComboBoxItem Content="Selection"/><ComboBoxItem Content="Loaded scene"/><ComboBoxItem Content="All regions"/>
+    </ComboBox>
+    <Button x:Name="QueueScene" Content="Add to queue" Click="QueueScene_Click" ToolTip="Save the current scope, visibility, placement and merge choices for later"/>
    </WrapPanel>
    </Border>
    <Border x:Name="RegionPanel" Visibility="Collapsed" Background="{DynamicResource SurfaceAlternateBackground}" CornerRadius="4" Margin="0,6,0,0" Padding="6">

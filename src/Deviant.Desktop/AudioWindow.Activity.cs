@@ -98,13 +98,22 @@ public partial class AudioWindow
                 stage = "Reading image details"; completed = images.Completed; total = images.Total;
             }
         }
+        displayingQueueProgress = !active && queueStop is not null;
+        if (displayingQueueProgress)
+        {
+            active = true;
+            stage = queueProgress?.Stage ?? queueActivity ?? "Starting export queue";
+            completed = queueProgress?.Completed ?? 0;
+            total = queueProgress?.Total ?? 0;
+        }
+        WorkspaceCancelButton.Content = displayingQueueProgress ? "Pause queue" : "Cancel";
         WindowProcessing.IsActive = active;
         ProgressBar.Visibility = active ? Visibility.Visible : Visibility.Collapsed;
         ProgressBar.IsIndeterminate = active && total <= 0;
         ProgressBar.Maximum = Math.Max(1, total);
         ProgressBar.Value = Math.Clamp(completed, 0, Math.Max(1, total));
         WorkspaceCancelButton.Visibility = active ? Visibility.Visible : Visibility.Collapsed;
-        WorkspaceCancelButton.IsEnabled = !workspaceCancellationActive;
+        WorkspaceCancelButton.IsEnabled = !workspaceCancellationActive && !(displayingQueueProgress && queueStop!.IsCancellationRequested);
         if (active) StatusText.Text = FormatActivity(stage, completed, total);
         else if ((workspaceActivityDisplayed || childChanged) && childActivity is { IsActive: false, Stage.Length: > 0 } settled) StatusText.Text = settled.Stage;
         else if (workspaceActivityDisplayed) StatusText.Text = currentView == "audio" ? audioResultStatus : "Ready";

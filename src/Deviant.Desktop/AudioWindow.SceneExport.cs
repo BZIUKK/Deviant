@@ -9,19 +9,27 @@ public partial class AudioWindow
     private async Task<FbxGeometryExportReport> ExportSceneFbxAsync(RenderAssetSnapshot source, SceneFbxExportRequest request,
         string destination, IProgress<RenderLoadProgress>? progress, CancellationToken token)
     {
+        using var writer = await AcquireExportWriterAsync(token);
         using var foreground = BeginRenderForeground();
         await EnsureWorkspacePreparation().DrainAsync(token);
         var owner = session ?? throw new InvalidOperationException("Open an archive first.");
         var revision = new SourceRevision(owner.Snapshot.IndexContentId, owner.Snapshot.PhysicalSourceStamp);
         if (source.Revision != revision) throw new InvalidOperationException("Reload the scene before exporting.");
         var models = nativeModels ?? throw new InvalidOperationException("The model loader is unavailable.");
+        return await WriteSceneFbxAsync(owner, models, source, request, destination, true, progress, token);
+    }
+
+    private async Task<FbxGeometryExportReport> WriteSceneFbxAsync(AudioExplorerSession owner, NativeModelSession models,
+        RenderAssetSnapshot source, SceneFbxExportRequest request, string destination, bool overwrite,
+        IProgress<RenderLoadProgress>? progress, CancellationToken token)
+    {
         using var pins = await new SourceExtentVerifier().AcquireAsync(owner.Snapshot, source.SourceExtents, token,
             SourceExtentVerifier.MaximumBytes, SourceExtentVerifier.MaximumLargeExtentCount);
         var containers = new Dictionary<ResourceIdentity, NativeContainerLease>();
         var bakeCache = new MaterialBakeCache(cache);
         var preparationCache = new NativeModelExportPreparationCache(cache);
         using var reuse = new NativeModelSession.SceneTextureReuse();
-        var options = SceneFbxExportCoordinator.CreateOptions(overwrite: true);
+        var options = SceneFbxExportCoordinator.CreateOptions(overwrite);
         try
         {
             return await new SceneFbxExportCoordinator().ExportAsync(source, request, owner.Snapshot.SourceRoot,

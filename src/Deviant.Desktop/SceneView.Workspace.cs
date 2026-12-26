@@ -93,6 +93,7 @@ public partial class SceneView
         Previous.Visibility = Next.Visibility = Previous.IsEnabled || Next.IsEnabled ? Visibility.Visible : Visibility.Collapsed;
         ExportLoadedButton.IsEnabled = loaded && !busy;
         ExportAllButton.IsEnabled = loaded && !busy && SelectedBranchIdentity is not null;
+        QueueScene.IsEnabled = loaded && !busy && QueueRequested is not null;
         RegionToggle.IsEnabled = section is not null;
         ExportToggle.IsEnabled = section is not null;
         ShowHidden.IsEnabled = loaded;

@@ -110,6 +110,7 @@ public partial class AudioWindow : Window, IAssetNavigator
         sceneView.TextureOwnerQueryProvider = QueryTexturesByOwnerAsync;
         InitializeSceneRendering();
         InitializeTextureExplorer();
+        InitializeExportQueue();
         InitializeCommonGroups();
         familyView.PreviewUnavailableReason="";
         player.PlaybackStopped+=Player_PlaybackStopped;
@@ -251,6 +252,7 @@ public partial class AudioWindow : Window, IAssetNavigator
             await workspaceCommit.WaitAsync(token);entered=true;
             ++workspaceTransitionDepth;
             if (generation != openGeneration || token.IsCancellationRequested || closingInProgress) return;
+            await PauseQueueAsync();
             await CancelQueryAsync();
             await StopPlaybackAsync();
             await ClearPhysicsAsync();
@@ -789,7 +791,13 @@ public partial class AudioWindow : Window, IAssetNavigator
         if (session is not { } current) return;
         jobCancellation?.Cancel(); jobCancellation?.Dispose(); jobCancellation = new CancellationTokenSource();
         var token = jobCancellation.Token; SetBusy(true, "Preparing matching export…");
-        try { var rows = await current.ReadMatchingAsync(ReadQuery(0, 10000), cancellationToken: token); await ExportAsync(current.Review(rows), cancellationToken: token); }
+        try
+        {
+            var rows = await current.ReadMatchingAsync(ReadQuery(0, 10000), cancellationToken: token);
+            var review = current.Review(rows);
+            SetBusy(false, "Export ready");
+            await ExportAsync(review, cancellationToken: token);
+        }
         catch (OperationCanceledException) { SetBusy(false, "Export cancelled."); }
         catch (Exception ex) { WorkflowDiagnostics.Failure("Audio.Operation", ex); SetBusy(false, ex.Message); }
         finally { if (jobCancellation?.Token == token) { jobCancellation.Dispose(); jobCancellation = null; } }
@@ -809,6 +817,7 @@ public partial class AudioWindow : Window, IAssetNavigator
         lastReportSourceRoot = current.Snapshot.SourceRoot;
         try
         {
+            using var writer = await AcquireExportWriterAsync(jobCancellation.Token);
             lastReport = await current.ExportBankAsync(row.Media.BankKey, dialog.FolderName, cancellationToken: jobCancellation.Token);
             ActivityText.Text = $"{lastReport.Manifest.Entries[0].Status}{(lastReport.Manifest.Entries[0].Completeness == MediaCompleteness.Fragment ? " · Partial" : "")}\n{lastReport.ManifestPath}";
             SetBusy(false, "Bank export report saved.");
@@ -831,12 +840,21 @@ public partial class AudioWindow : Window, IAssetNavigator
         if (!ReferenceEquals(current.Snapshot, review.Snapshot))
             throw new ArchiveException("StaleReview", "The workspace changed. Select the clips again.");
         var dialog = new OpenFolderDialog { Title = "Choose audio export folder", Multiselect = false };
-        if (dialog.ShowDialog(this) != true) return;
+        var folder = AudioExportFolderPicker is { } picker ? picker() : dialog.ShowDialog(this) == true ? dialog.FolderName : null;
+        if (folder is null) return;
         cancellationToken.ThrowIfCancellationRequested();
         var choose = new AudioExportOptionsDialog(review, allowPartial);
         choose.Owner = this;
         if (choose.ShowDialog() != true) return;
         cancellationToken.ThrowIfCancellationRequested();
+        if (choose.QueueRequested)
+        {
+            var keys = review.Rows.Select(row => row.Identity.Key).Distinct(StringComparer.Ordinal).ToArray();
+            await EnqueueObservedAsync(new(Guid.NewGuid(), RevisionOf(current),
+                keys.Length == 1 ? review.Rows[0].Label : $"Audio selection ({keys.Length:N0})",
+                folder, Audio: new(keys, choose.CreateOptions(folder, cache.EffectiveWorkers))));
+            return;
+        }
         var ownsJobCancellation = !cancellationToken.CanBeCanceled;
         if (ownsJobCancellation)
         {
@@ -848,7 +866,8 @@ public partial class AudioWindow : Window, IAssetNavigator
         try
         {
             using var progress = JobProgress();
-            var report = await current.ExportAsync(review, choose.CreateOptions(dialog.FolderName, cache.EffectiveWorkers), progress, cancellationToken);
+            using var writer = await AcquireExportWriterAsync(cancellationToken);
+            var report = await current.ExportAsync(review, choose.CreateOptions(folder, cache.EffectiveWorkers), progress, cancellationToken);
             lastReport = report;
             ActivityText.Text = $"{report.Manifest.Entries.Count(item => item.Status == AudioExportStatus.Completed):N0} completed · {report.Manifest.Entries.Count(item => item.Status == AudioExportStatus.Failed):N0} failed · {report.Manifest.Entries.Count(item => item.Status == AudioExportStatus.Skipped):N0} skipped\n{report.ManifestPath}";
             SetBusy(false, "Export report saved.");
@@ -897,6 +916,7 @@ public partial class AudioWindow : Window, IAssetNavigator
         ++workspaceTransitionDepth;
         try
         {
+        await PauseQueueAsync();
         await ClearPhysicsAsync();
         await ClearAudioDialogueAsync();
         await ClearCharactersAsync();

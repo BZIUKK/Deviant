@@ -39,7 +39,20 @@ The download includes the runtime and audio utilities. Keep the extracted files 
 
 ## Using the app
 
-After indexing finishes, choose a section on Home or in Explorer, then select an item to preview or inspect it. Use its export actions to save the files you want.
+Choose a section on Home or in Explorer. You can browse available results while indexing continues. Select an item to preview it or export it directly.
+
+### Export queue
+
+Open **Exports** to see jobs saved in your library. Add items from these views.
+
+- In **Scenes**, open **Export**, choose selection, loaded scene or all regions next to **Add to queue**, then click it. The job saves the scope, placement, merge and visibility choices. All regions uses source visibility unless you include hidden items.
+- In **Characters** or **Models**, choose a variant and detail level, then click **Queue FBX**. Use direct export for an imported pose.
+- In **Textures**, choose **Queue original** for the stored binary resource. Use the image preview for converted images.
+- In **Audio**, select clips or all matches, choose an output folder and format, then choose **Add to queue** in the review window.
+
+**Run waiting** runs the current batch in order. You can hide the panel and keep browsing. **Pause** stops the active job and leaves later jobs waiting. After restarting, open the same archive revision and choose **Resume selected**. FBX writing restarts using available verified material data. For paused audio batches, Deviant checks the files recorded as complete before continuing.
+
+Queued exports keep existing files. If a destination is occupied, select the failed job, choose **Change destination** and click **Run waiting**. Removing a job keeps its files.
 
 For the full archive list, open Advanced:
 

@@ -124,6 +124,9 @@
                             Margin="0,0,6,0" Click="LoadPoseClicked" />
                     <Button x:Name="ExportFbxButton" Content="Export FBX" Visibility="Collapsed"
                             Click="ExportFbxClicked" />
+                    <Button x:Name="QueueModel" Content="Queue FBX" Margin="6,0,0,0"
+                            Visibility="{Binding Visibility,ElementName=ExportFbxButton}"
+                            IsEnabled="{Binding IsEnabled,ElementName=ExportFbxButton}" ToolTip="Queue the chosen detail level in its bind pose"/>
                     <Button x:Name="CancelExportButton" Content="Cancel" Visibility="Collapsed"
                             Margin="6,0,0,0" Click="CancelExportClicked" />
                 </WrapPanel>

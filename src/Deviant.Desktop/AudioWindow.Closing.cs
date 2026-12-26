@@ -32,6 +32,7 @@ public partial class AudioWindow
             Run("Opening", () => openCancellation?.Cancel());
             Run("Queries", CancelAudioQueries);
             Run("Jobs", () => jobCancellation?.Cancel());
+            await Step("Export queue", CloseExportQueueAsync);
             await Step("Characters", ClearCharactersAsync);
             await Step("Dialogue", ClearAudioDialogueAsync);
             await Step("Physics", () => ClearPhysicsAsync());

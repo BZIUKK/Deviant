@@ -39,6 +39,7 @@ public partial class AudioWindow
         AdvancedButton.Visibility = visible ? Visibility.Visible : Visibility.Collapsed;
         RefreshButton.IsEnabled = visible;
         RefreshHistoryButtons();
+        RefreshQueueActions();
         if (!visible && charactersInitialized && WorkspaceTabs.SelectedItem == CharactersTab) SelectLibraryTab();
     }
 

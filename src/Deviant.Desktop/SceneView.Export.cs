@@ -14,6 +14,49 @@ public partial class SceneView
     private Task exportTask = Task.CompletedTask;
     private bool exportActive;
     private RenderLoadProgress? exportProgress;
+    internal event Action<SceneExportSource, SourceRevision, string>? QueueRequested;
+
+    internal SceneExportSource CaptureExport(bool entire, bool allRegions)
+    {
+        if (renderLoadingActive || sectionLoadingActive || scenePipelineActive || renderSnapshot is not { } source ||
+            lastSuccessfulSceneRenderRequest is not { } request || !ReferenceEquals(request.Section, section) ||
+            source.Revision != session?.Revision || request.Section.Result.Revision != source.Revision)
+            throw new InvalidOperationException("Finish loading the scene before queueing an export.");
+        var branch = allRegions ? SelectedBranchIdentity ?? throw new InvalidOperationException("Choose a branch.") : request.BranchInstance;
+        bool hidden = IncludeHiddenExport.IsChecked == true;
+        bool merge = MergeExport.IsChecked == true;
+        var choices = allRegions ? Array.Empty<RenderMeshSelection>() :
+            ResolveGeometryExportChoices(source, SceneViewport.SelectedMeshes, entire, false, hidden, SceneViewport.IsOccurrenceVisible);
+        return new(request.Section.Descriptor.Identity, branch, allRegions ? SceneRenderScope.Scene : request.Scope,
+            allRegions ? new(Vector3.Zero, Vector3.One) : request.Region, allRegions ? 1024 : request.MaximumPreviewDimension,
+            allRegions || request.AllowLargeData, allRegions,
+            new(choices, merge, ExportPlacement.SelectedIndex == 1 ? SceneExportPlacement.Centered : SceneExportPlacement.Scene, hidden)
+            { PreserveInstances = allRegions && !merge });
+    }
+
+    internal RenderAssetSnapshot? MatchingExportSnapshot(SceneExportSource saved, SourceRevision revision)
+    {
+        if (renderLoadingActive || sectionLoadingActive || scenePipelineActive || renderSnapshot is not { } source ||
+            lastSuccessfulSceneRenderRequest is not { } request || !ReferenceEquals(request.Section, section) ||
+            request.Section.Descriptor.Identity != saved.Section || source.Revision != revision ||
+            request.Scope != saved.Scope || request.BranchInstance != saved.Branch ||
+            request.MaximumPreviewDimension != saved.Dimension || request.AllowLargeData != saved.Large ||
+            saved.Scope != SceneRenderScope.Scene && request.Region != saved.Region ||
+            source.HasIncompleteMaterials || source.SourceExtents.Count == 0 ||
+            saved.AllRegions && (source.Coverage.OutsideOccurrences != 0 || source.Coverage.TestedOccurrences != source.Occurrences.Count))
+            return null;
+        return source;
+    }
+
+    private void QueueScene_Click(object sender, RoutedEventArgs e)
+    {
+        try
+        {
+            var job = CaptureExport(QueueSceneScope.SelectedIndex == 1, QueueSceneScope.SelectedIndex == 2);
+            QueueRequested?.Invoke(job, renderSnapshot!.Revision, SceneTitle.Text);
+        }
+        catch (Exception error) { RenderStatus.Text = error.Message; }
+    }
     private const int NoticesPerPage = 10;
     private IReadOnlyList<FbxGeometryExportLoss> exportNotices = [];
     private int noticeStart;

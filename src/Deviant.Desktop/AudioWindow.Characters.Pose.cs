@@ -75,6 +75,7 @@ public partial class AudioWindow
     private async Task ExportProductionCharacterFbxAsync(AssetDescriptor selected,
         CharacterModelBindingResult binding, CharacterMeshLodBinding detail, CancellationToken token)
     {
+        using var writer = await AcquireExportWriterAsync(token);
         var owner = session ?? throw new InvalidOperationException("Open a workspace first.");
         var navigation = navigationGeneration;
         VerifyCharacterPoseSelection(owner, navigation, selected, binding, detail, token);

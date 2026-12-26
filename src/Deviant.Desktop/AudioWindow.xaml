@@ -22,7 +22,7 @@
     <DockPanel>
         <Border DockPanel.Dock="Top" Padding="10,8" BorderBrush="{DynamicResource ControlBorder}" BorderThickness="0,0,0,1">
             <DockPanel>
-                <StackPanel Orientation="Horizontal" DockPanel.Dock="Left">
+                <StackPanel Orientation="Horizontal" DockPanel.Dock="Left" VerticalAlignment="Center">
                     <Button x:Name="HistoryBack" Content="←" FontSize="17" Padding="8,2" Click="HistoryBack_Click" ToolTip="Back (Alt+Left)" AutomationProperties.Name="Back" IsEnabled="False"/>
                     <Button x:Name="HistoryForward" Content="→" FontSize="17" Padding="8,2" Click="HistoryForward_Click" ToolTip="Forward (Alt+Right)" AutomationProperties.Name="Forward" IsEnabled="False"/>
                     <Button Content="Home" Click="Home_Click" />
@@ -35,6 +35,7 @@
                 <WrapPanel HorizontalAlignment="Right">
                     <StackPanel x:Name="StringsPlayerSummary" Visibility="Collapsed" Orientation="Horizontal" VerticalAlignment="Center"><TextBlock x:Name="StringsPlayingLabel" Margin="6,0"/><Button Content="Pause" Click="Pause_Click"/><Button Content="Stop" Click="Stop_Click"/></StackPanel>
                     <Button Content="Cache &amp; memory" Click="Cache_Click" />
+                    <Button x:Name="ExportQueueToggle" Content="Exports" Click="ExportQueue_Click" ToolTip="Show or hide the saved export queue" />
                     <Button Content="Diagnostics" Click="Diagnostics_Click" />
                     <Button x:Name="AdvancedButton" Visibility="Collapsed" Content="Advanced" Click="Advanced_Click" />
                 </WrapPanel>
@@ -60,6 +61,48 @@
                 </Grid>
             </Grid>
         </Border>
+        <Border x:Name="ExportQueuePanel" DockPanel.Dock="Bottom" Padding="12,8" Visibility="Collapsed"
+                Background="{DynamicResource SurfaceAlternateBackground}" BorderBrush="{DynamicResource ControlBorder}" BorderThickness="0,1,0,0">
+            <DockPanel>
+                <DockPanel DockPanel.Dock="Top" Margin="0,0,0,6">
+                    <StackPanel DockPanel.Dock="Right" Orientation="Horizontal">
+                        <Button x:Name="RunQueue" Content="Run waiting" Click="RunQueue_Click"/>
+                        <Button x:Name="RetryExport" Content="Resume selected" Click="RetryExport_Click"/>
+                        <Button x:Name="StopQueue" Content="Pause" Click="StopQueue_Click"/>
+                        <Button x:Name="ChangeExportPath" Content="Change destination" Click="ChangeExportPath_Click"/>
+                        <Button x:Name="RemoveExport" Content="Remove" Click="RemoveExport_Click" ToolTip="Remove the entry and keep any exported files"/>
+                        <Button Content="Hide" Click="ExportQueue_Click"/>
+                    </StackPanel>
+                    <TextBlock Text="Export queue" FontSize="16" FontWeight="SemiBold" VerticalAlignment="Center"/>
+                    <TextBlock x:Name="QueueSummary" Margin="12,0,8,0" VerticalAlignment="Center" TextTrimming="CharacterEllipsis"/>
+                </DockPanel>
+                <TextBlock x:Name="QueueMessage" DockPanel.Dock="Bottom" TextTrimming="CharacterEllipsis" Margin="0,5,0,0"
+                           ToolTip="{Binding Text,RelativeSource={RelativeSource Self}}" />
+                <ListView x:Name="QueueRows" Height="150" SelectionMode="Single" SelectionChanged="QueueSelectionChanged"
+                          ScrollViewer.HorizontalScrollBarVisibility="Auto" VirtualizingPanel.IsVirtualizing="True"
+                          VirtualizingPanel.ScrollUnit="Pixel">
+                    <ListView.View><GridView>
+                        <GridViewColumn Header="Status" Width="108" DisplayMemberBinding="{Binding State}"/>
+                        <GridViewColumn Header="Asset" Width="162"><GridViewColumn.CellTemplate><DataTemplate>
+                            <TextBlock Text="{Binding Label}" ToolTip="{Binding Label}" TextTrimming="CharacterEllipsis"/>
+                        </DataTemplate></GridViewColumn.CellTemplate></GridViewColumn>
+                        <GridViewColumn Header="Export" Width="176" DisplayMemberBinding="{Binding Kind}"/>
+                        <GridViewColumn Header="File or folder" Width="190">
+                            <GridViewColumn.CellTemplate><DataTemplate>
+                                <TextBlock Text="{Binding OutputName}" ToolTip="{Binding Destination}" TextTrimming="CharacterEllipsis"/>
+                            </DataTemplate></GridViewColumn.CellTemplate>
+                        </GridViewColumn>
+                        <GridViewColumn Header="Result" Width="294"><GridViewColumn.CellTemplate><DataTemplate>
+                            <TextBlock Text="{Binding Result}" ToolTip="{Binding Result}" TextTrimming="CharacterEllipsis">
+                                <TextBlock.Style><Style TargetType="TextBlock"><Style.Triggers>
+                                    <DataTrigger Binding="{Binding State}" Value="Failed"><Setter Property="FontWeight" Value="Bold"/></DataTrigger>
+                                </Style.Triggers></Style></TextBlock.Style>
+                            </TextBlock>
+                        </DataTemplate></GridViewColumn.CellTemplate></GridViewColumn>
+                    </GridView></ListView.View>
+                </ListView>
+            </DockPanel>
+        </Border>
         <Grid x:Name="WorkspaceLayout">
         <Grid.ColumnDefinitions>
             <ColumnDefinition x:Name="ExplorerPaneWidth" Width="220" MinWidth="140" MaxWidth="520"/>
@@ -82,9 +125,10 @@
                 <ContentPresenter ContentSource="SelectedContent"/>
             </ControlTemplate></TabControl.Template>
         <TabItem x:Name="LibraryTab" Header="Library" IsSelected="True"><Grid>
-        <Grid x:Name="HomeHost" Margin="24">
+        <Grid x:Name="HomeHost" Margin="24" SizeChanged="HomeSizeChanged">
+            <ScrollViewer VerticalScrollBarVisibility="Auto" HorizontalScrollBarVisibility="Disabled" VerticalContentAlignment="Center">
             <StackPanel MaxWidth="640" HorizontalAlignment="Center" VerticalAlignment="Center">
-                <Grid Height="140" Margin="0,0,0,18">
+                <Grid x:Name="HomeBrand" Height="140" Margin="0,0,0,18">
                     <Image x:Name="HomeLogo" Source="Assets/app-icon.png" Width="96" Height="96" HorizontalAlignment="Center" VerticalAlignment="Center"/>
                     <local:ProcessingAnimation x:Name="HomeProcessing" Width="128" Height="128" HorizontalAlignment="Center" VerticalAlignment="Center"/>
                 </Grid>
@@ -113,6 +157,7 @@
                            MaxWidth="540" TextAlignment="Center" TextWrapping="Wrap" Margin="0,26,0,0" Opacity="0.7"/>
                 <TextBlock x:Name="HomeStatus" TextAlignment="Center" TextWrapping="Wrap" Margin="0,12,0,0"/>
             </StackPanel>
+            </ScrollViewer>
         </Grid>
         <Grid x:Name="LibraryHost" Visibility="Collapsed" Margin="18"><DockPanel>
             <StackPanel DockPanel.Dock="Top"><TextBlock x:Name="LibraryTitle" FontSize="24" FontWeight="SemiBold"/><StackPanel Orientation="Horizontal" Margin="0,12,0,12"><Button Content="Open" Click="LibraryOpen_Click"/><Button Content="New collection" Click="NewCollection_Click"/><Button Content="Add to collection" Click="AddToCollection_Click"/><Button Content="Remove" Click="LibraryRemove_Click"/></StackPanel><TextBlock x:Name="LibraryEmpty" Margin="0,0,0,10"/></StackPanel>

@@ -19,6 +19,7 @@ internal sealed class AudioExportOptionsDialog : Window
     private readonly ComboBox format = new() { ItemsSource = Enum.GetValues<AudioExportFormat>(), SelectedItem = AudioExportFormat.Original, Margin = new Thickness(0, 4, 0, 8) };
     private readonly ComboBox wavFormat = new() { ItemsSource = Enum.GetValues<WavFormat>(), SelectedItem = WavFormat.Pcm16, Margin = new Thickness(0, 4, 0, 8) };
     private readonly CheckBox allowPartial;
+    public bool QueueRequested { get; private set; }
 
     public AudioExportOptionsDialog(AudioExportReview review, bool explicitPartial)
     {
@@ -35,8 +36,10 @@ internal sealed class AudioExportOptionsDialog : Window
         var buttons = new StackPanel { Orientation = Orientation.Horizontal, HorizontalAlignment = HorizontalAlignment.Right };
         var cancel = new Button { Content = "Cancel", IsCancel = true, MinWidth = 80, Margin = new Thickness(4) };
         var export = new Button { Content = "Export", IsDefault = true, MinWidth = 80, Margin = new Thickness(4) };
+        var queue = new Button { Content = "Add to queue", Margin = new Thickness(4) };
+        queue.Click += (_, _) => { QueueRequested = true; DialogResult = true; };
         export.Click += (_, _) => { DialogResult = true; };
-        buttons.Children.Add(cancel); buttons.Children.Add(export); content.Children.Add(buttons);
+        buttons.Children.Add(cancel); buttons.Children.Add(queue); buttons.Children.Add(export); content.Children.Add(buttons);
         Content = content;
     }
 

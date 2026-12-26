@@ -45,6 +45,7 @@ public partial class AudioWindow
 
     private async Task<ExportReport> ExportTextureOriginalCoreAsync(TextureDiscoveryEntry entry, string destination, bool overwrite, CancellationToken token)
     {
+        using var writer = await AcquireExportWriterAsync(token);
         var discovery = textureDiscovery ?? throw new InvalidOperationException("Open textures first.");
         var owner = session ?? throw new InvalidOperationException("Open an archive first.");
         var source = owner.Snapshot;

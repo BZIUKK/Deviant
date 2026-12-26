@@ -12,6 +12,12 @@ public partial class AudioWindow
     private ArchiveSnapshot? homeTypeSnapshot;
     private HashSet<uint> homeResourceTypes = [];
 
+    private void HomeSizeChanged(object sender, SizeChangedEventArgs e)
+    {
+        if (HomeBrand is not null)
+            HomeBrand.Visibility = e.NewSize.Height < 455 ? Visibility.Collapsed : Visibility.Visible;
+    }
+
     private void RefreshHomeState()
     {
         RefreshWorkspaceNavigation();

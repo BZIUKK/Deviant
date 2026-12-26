@@ -9,6 +9,7 @@ public partial class AudioWindow
     private async void WorkspaceCancel_Click(object sender, RoutedEventArgs e)
     {
         if (workspaceCancellationActive) return;
+        if (displayingQueueProgress) { RequestQueuePause(); return; }
         workspaceCancellationActive = true;
         try
         {
