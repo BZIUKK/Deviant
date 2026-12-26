@@ -42,12 +42,32 @@ public partial class CharactersView : UserControl
 
     /// <summary>The host-owned preview component, such as an existing model or rig view.</summary>
     public ContentControl PreviewContent => PreviewHost;
+    internal void ResetPreviewHost() => PreviewHost.Content = PreviewPrompt;
 
     /// <summary>The exact selected descriptor, including when duplicate identities are present.</summary>
     private AssetDescriptor? variantSelection;
     private AssetDescriptor? focusedEntrySelection;
     private AssetDescriptor? FocusedEntryDescriptor => (Entries.SelectedItem as CharacterEntryRow)?.Descriptor ?? focusedEntrySelection;
     public AssetDescriptor? SelectedDescriptor => variantSelection ?? FocusedEntryDescriptor;
+    internal string SelectedDisplayName => SelectedDescriptor is { } descriptor
+        ? ModelLabel(descriptor) : "Model";
+
+    private static string? ActorKey(AssetDescriptor entry) =>
+        entry.Metadata.GetValueOrDefault("character.key") ?? entry.Metadata.GetValueOrDefault("character.candidate-key");
+
+    private static string ModelLabel(AssetDescriptor entry)
+    {
+        if (entry.Names.Any(name => name.Origin == NameOrigin.UserAlias)) return entry.Label;
+        var actor = entry.Metadata.GetValueOrDefault("character.name") ??
+            entry.Metadata.GetValueOrDefault("character.candidate-name");
+        var variant = entry.Metadata.GetValueOrDefault("model.variant") ??
+            entry.Metadata.GetValueOrDefault("character.candidate-variant");
+        if (!string.IsNullOrWhiteSpace(actor))
+            return string.IsNullOrWhiteSpace(variant) ? actor : $"{actor} · {variant}";
+        return entry.Label == "Model" ? "Model " + entry.Identity.Ordinal.ToString(CultureInfo.InvariantCulture) +
+            (entry.Metadata.GetValueOrDefault("NativeId") is { Length: > 0 } id ? ":" + id : "") :
+            string.IsNullOrWhiteSpace(entry.Label) ? entry.Family : entry.Label;
+    }
     internal IReadOnlyList<AssetDescriptor> FocusDescriptors => FocusedEntryDescriptor is not { } focused ? [] :
         variantSelection is { } variant && !ReferenceEquals(variant, focused) ? [focused, variant] : [focused];
     public bool ShowsModels => BrowserMode.SelectedIndex == 1;
@@ -320,6 +340,11 @@ public partial class CharactersView : UserControl
         {
             var focused = FocusedEntryDescriptor;
             var priorSelectedRow = Entries.SelectedItem as CharacterEntryRow;
+            var grouped = preserveSearch && !ShowsModels;
+            // Verification can promote a different variant to represent the
+            // actor. Keep the exact bound model while following its group row.
+            var actor = grouped && focused is not null && variantSelection is not null
+                ? ActorKey(focused) : null;
             var uniqueFocus = focused is not null && entries.Count(entry => entry.Identity == focused.Identity) == 1;
             clearing = true;
             try
@@ -332,11 +357,11 @@ public partial class CharactersView : UserControl
                 {
                     var matchesFocus = focused is not null && entry.Identity == focused.Identity &&
                         (uniqueFocus || ReferenceEquals(entry, focused));
-                    var grouped = preserveSearch && !ShowsModels;
-                    var row = matchesFocus && priorSelectedRow is not null && priorSelectedRow.CharacterGroup == grouped
-                        ? priorSelectedRow : new CharacterEntryRow(matchesFocus ? focused! : entry, grouped);
+                    var reuseFocus = matchesFocus && actor is null;
+                    var row = reuseFocus && priorSelectedRow is not null && priorSelectedRow.CharacterGroup == grouped
+                        ? priorSelectedRow : new CharacterEntryRow(reuseFocus ? focused! : entry, grouped);
                     nextRows.Add(row);
-                    if (matchesFocus && selectedRow is null) selectedRow = row;
+                    if (selectedRow is null && (actor is null ? matchesFocus : ActorKey(entry) == actor)) selectedRow = row;
                 }
                 for (var index = 0; index < nextRows.Count; index++)
                 {
@@ -362,6 +387,7 @@ public partial class CharactersView : UserControl
                 }
                 Entries.ItemsSource = entriesView;
                 Entries.SelectedItem = selectedRow;
+                if (selectedRow is not null) focusedEntrySelection = selectedRow.Descriptor;
                 RefreshStatus();
             }
             finally { clearing = false; }
@@ -465,6 +491,9 @@ public partial class CharactersView : UserControl
     private async void EntrySelectionChanged(object sender, SelectionChangedEventArgs e)
     {
         if (clearing) return;
+        CancelPreview();
+        ClearModelBinding();
+        PreviewButton.IsEnabled = false;
         variantCancellation?.Cancel();
         using var own = new CancellationTokenSource();
         variantCancellation = own;
@@ -486,7 +515,15 @@ public partial class CharactersView : UserControl
         clearing = true;
         try
         {
-            CharacterVariants.ItemsSource = variants?.Select(descriptor => new CharacterEntryRow(descriptor)).ToArray();
+            if (variants is not null)
+            {
+                var options = variants.Select(descriptor => new CharacterEntryRow(descriptor)).ToArray();
+                var repeated = options.GroupBy(row => row.Label, StringComparer.OrdinalIgnoreCase)
+                    .Where(group => group.Count() > 1).Select(group => group.Key).ToHashSet(StringComparer.OrdinalIgnoreCase);
+                CharacterVariants.ItemsSource = options.Select(row => repeated.Contains(row.Label)
+                    ? row with { IncludeSource = true } : row).ToArray();
+            }
+            else CharacterVariants.ItemsSource = null;
             var variantIndex = variants is null ? -1 : variants.ToList().FindIndex(item => item.Identity == selected?.Identity);
             if (variantIndex < 0 && variants?.Count > 0) variantIndex = 0;
             CharacterVariants.SelectedIndex = variantIndex;
@@ -513,7 +550,7 @@ public partial class CharactersView : UserControl
             return;
         }
 
-        SelectedName.Text = string.IsNullOrWhiteSpace(descriptor.Label) ? descriptor.Family : descriptor.Label;
+        SelectedName.Text = SelectedDisplayName;
         ShowNameEvidence(descriptor);
         Summary.Text = $"Model · {descriptor.Availability}" +
             (string.IsNullOrWhiteSpace(descriptor.Reason) ? "" : $"\n{descriptor.Reason}");
@@ -650,12 +687,11 @@ public partial class CharactersView : UserControl
         }
     }
 
-    private sealed record CharacterEntryRow(AssetDescriptor Descriptor, bool CharacterGroup = false)
+    private sealed record CharacterEntryRow(AssetDescriptor Descriptor, bool CharacterGroup = false, bool IncludeSource = false)
     {
-        public string Label => CharacterGroup ? Descriptor.Metadata.GetValueOrDefault("character.name") ?? Descriptor.Label :
-            Descriptor.Label == "Model" ? "Model " + Descriptor.Identity.Ordinal.ToString(CultureInfo.InvariantCulture) +
-                (Descriptor.Metadata.GetValueOrDefault("NativeId") is { Length: > 0 } nativeId ? ":" + nativeId : "") :
-            string.IsNullOrWhiteSpace(Descriptor.Label) ? Descriptor.Family : Descriptor.Label;
+        public string Label => IncludeSource ? $"{DisplayLabel} · {Descriptor.Identity.Ordinal}:{Descriptor.Metadata.GetValueOrDefault("NativeId")}" : DisplayLabel;
+        private string DisplayLabel => CharacterGroup ? Descriptor.Metadata.GetValueOrDefault("character.name") ?? Descriptor.Label :
+            ModelLabel(Descriptor);
         public string Availability => Descriptor.Metadata.ContainsKey("character.candidate-key") &&
             Descriptor.Metadata.GetValueOrDefault("model.kind") != "character" ? "Check details" : Descriptor.Availability.ToString();
         public string AnimationCount => Descriptor.Metadata.GetValueOrDefault("model.animation-state") switch

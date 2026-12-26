@@ -491,6 +491,34 @@ public sealed class SegsContainerReader(ISourceRevisionProvider? revisionProvide
         }
     }
 
+    /// <summary>
+    /// Reads only the first chunk from a bounded prefix for scheduling hints.
+    /// Does not validate subsequent chunks or authorize publication of an asset.
+    /// </summary>
+    public static ReadOnlyMemory<byte> FirstChunkHint(ReadOnlyMemory<byte> prefix, long storedLength)
+    {
+        var bytes = prefix.Span;
+        if (bytes.Length < HeaderLength + TableEntryLength || bytes.Length > storedLength ||
+            !bytes[..4].SequenceEqual(Magic) || BinaryPrimitives.ReadUInt16LittleEndian(bytes[4..]) != 1) return default;
+        int count = BinaryPrimitives.ReadUInt16LittleEndian(bytes[6..]);
+        if (count is < 1 or > 2048) return default;
+        int start = (HeaderLength + TableEntryLength * count + 15) & ~15;
+        uint span = BinaryPrimitives.ReadUInt32LittleEndian(bytes[12..]);
+        if (span > storedLength - start) return default;
+        int length = BinaryPrimitives.ReadUInt16LittleEndian(bytes[16..]);
+        int decoded = BinaryPrimitives.ReadUInt16LittleEndian(bytes[18..]);
+        if (decoded == 0) decoded = DefaultDecodedSegmentBytes;
+        if (decoded > BinaryPrimitives.ReadUInt32LittleEndian(bytes[8..])) return default;
+        uint tag = BinaryPrimitives.ReadUInt32LittleEndian(bytes[20..]);
+        bool compressed = (tag & 1) != 0;
+        if (!compressed && length == 0) length = DefaultDecodedSegmentBytes;
+        long offset = tag & ~1u;
+        if (length == 0 || offset + length > span || start + offset + length > bytes.Length ||
+            !compressed && length != decoded) return default;
+        var chunk = prefix.Slice(start + (int)offset, length);
+        return compressed ? DecompressOne(chunk.Span, decoded) : chunk;
+    }
+
     private static byte[] DecompressOne(ReadOnlySpan<byte> compressed, int expectedLength)
     {
         if (compressed.Length < 6)

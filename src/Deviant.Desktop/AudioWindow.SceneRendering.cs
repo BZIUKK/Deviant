@@ -65,7 +65,7 @@ public partial class AudioWindow
         {
             try
             {
-                if (currentView == "characters") { charactersView.CancelPreview(); await modelView.UnloadAsync(); }
+                if (currentView == "characters") DismissCharacterPreview();
                 else await BackToSceneAsync();
             }
             catch (OperationCanceledException) { }
@@ -157,7 +157,7 @@ public partial class AudioWindow
         await EnsureViewportServiceAsync(linked.Token);
         linked.Token.ThrowIfCancellationRequested();
         ShowBrowse("model");
-        if (ReferenceEquals(charactersView.PreviewContent.Content, modelView)) charactersView.PreviewContent.Content = null;
+        if (ReferenceEquals(charactersView.PreviewContent.Content, modelView)) charactersView.ResetPreviewHost();
         ScenesHost.Content = modelView;
         await modelView.LoadAsync(source, occurrence, linked.Token);
         modelView.SetBackLabel("Back to scene");

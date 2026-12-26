@@ -49,7 +49,8 @@
      </ControlTemplate>
     </ToggleButton.Template>
    </ToggleButton>
-   <TextBlock Text="Speed" Foreground="#DFE6EF" VerticalAlignment="Center" Margin="8,0,4,0" />
+   <TextBlock Text="Speed" Foreground="#DFE6EF" VerticalAlignment="Center" Margin="8,0,4,0"
+              Visibility="{Binding Visibility, ElementName=FlySpeed}"/>
    <Slider x:Name="FlySpeed" Minimum="0.1" Maximum="5" Value="1" Width="80" VerticalAlignment="Center"
            IsEnabled="{Binding IsChecked, ElementName=FlyToggle}" ToolTip="Flight speed" />
    <Button x:Name="HideObjectsButton" Content="Hide objects" ToolTip="Hide the selected objects" Padding="10,4" Margin="8,0,0,0" Click="HideSelectedClicked" IsEnabled="False" />

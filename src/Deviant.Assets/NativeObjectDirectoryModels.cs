@@ -13,6 +13,7 @@ public sealed record NativeObjectDirectoryDocument(ResourceIdentity Identity, So
     ReadOnlyMemory<byte> RawBody, IReadOnlyList<NativeObjectFrame> Objects,
     DecodedExtent? RemainderExtent, ReadOnlyMemory<byte> RemainderBytes)
 {
+    public uint DataVersion { get; init; } = 23;
     public bool IsMetadataOnly { get; init; }
     public DecodedExtent? DeclaredRemainderExtent { get; init; }
     public IReadOnlyList<NativeObjectFrame> FindNative(uint nativeType, uint nativeId) =>

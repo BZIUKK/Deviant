@@ -15,6 +15,7 @@ public partial class AudioWindow
     private long characterResultsRefreshGeneration;
     private int nextCharacterCatalogIndex;
     private readonly HashSet<int> inventoriedCharacterCatalogs = [];
+    private IReadOnlyList<int>? characterPriority;
     private const int CharacterResultsPageSize = 200;
     private long characterResultsOffset;
     private long? characterPageBoundary;
@@ -146,45 +147,79 @@ public partial class AudioWindow
                 return;
             }
             var attemptedCatalogs = new HashSet<int>(inventoriedCharacterCatalogs);
-            nextCharacterCatalogIndex = FirstUncoveredCharacterCatalog(references, attemptedCatalogs);
+            int total = references.CatalogIdentities.Count;
+            if (requestedIdentity is null && !charactersView.ShowsModels && characterPriority is null &&
+                attemptedCatalogs.Count < total)
+            {
+                charactersView.SetIndexingState(true, true);
+                charactersView.SetStatus("Locating rigged models…");
+                characterCatalogActivity = new(true, "Locating rigged models");
+                RefreshActivity();
+                IReadOnlyList<int> priority;
+                try { priority = await Task.Run(() => catalog.GetCharacterPriorityAsync(token), token); }
+                catch (Deviant.Core.ArchiveException error) when (error.Code == "AssetMemoryLimit")
+                {
+                    // Optional read-ahead must not prevent the sequential inventory.
+                    priority = [];
+                }
+                token.ThrowIfCancellationRequested();
+                if (!IsCurrent()) return;
+                characterPriority = priority;
+            }
+            var queue = new Queue<int>(charactersView.ShowsModels ? [] : characterPriority ?? []);
+            int NextCatalog()
+            {
+                while (queue.TryPeek(out int index))
+                {
+                    if (!attemptedCatalogs.Contains(index)) return index;
+                    queue.Dequeue();
+                }
+                return FirstUncoveredCharacterCatalog(references, attemptedCatalogs);
+            }
+            nextCharacterCatalogIndex = NextCatalog();
             int failedCatalogs = 0;
             var lastPublication = System.Diagnostics.Stopwatch.StartNew();
             charactersView.SetIndexingState(true, requestedIdentity is null && nextCharacterCatalogIndex < references.CatalogIdentities.Count);
             while (requestedIdentity is null && nextCharacterCatalogIndex < references.CatalogIdentities.Count)
             {
                 token.ThrowIfCancellationRequested();
-                using var progress = new CoalescedProgress<CharacterCatalogProgress>(value => Dispatcher.BeginInvoke(new Action(() =>
-                {
-                    if (IsCurrent() && characterCatalogCancellation is { IsCancellationRequested: false })
-                    {
-                        charactersView.SetStatus($"Indexing names · group {value.NextCatalogIndex:N0} of {value.TotalCatalogs:N0}");
-                        characterCatalogActivity = new(true, "Indexing names", value.NextCatalogIndex, value.TotalCatalogs);
-                        RefreshActivity();
-                    }
-                })));
                 var catalogIndex = nextCharacterCatalogIndex;
+                bool priorityPass = queue.Count > 0;
+                var batchSize = 1;
+                while (!priorityPass && batchSize < 16 && catalogIndex + batchSize < total &&
+                    !attemptedCatalogs.Contains(catalogIndex + batchSize)) batchSize++;
+                string phase = priorityPass ? "Checking rigged models" : "Indexing names";
+                int checkedGroups = attemptedCatalogs.Count;
+                charactersView.SetStatus($"{phase} · {checkedGroups:N0} of {total:N0} groups checked");
+                characterCatalogActivity = new(true, phase, checkedGroups, total);
+                RefreshActivity();
                 try
                 {
-                using var batch = await Task.Run(() => catalog.InventoryNextBatchAsync(catalogIndex, 32, progress, token), token);
-                token.ThrowIfCancellationRequested();
-                if (!IsCurrent()) return;
-                if (batch.NextCatalogIndex <= nextCharacterCatalogIndex) break;
-                var checkpointedCatalogs = batch.CheckpointedCatalogs.ToHashSet();
-                for (var index = catalogIndex; index < batch.NextCatalogIndex; index++)
-                {
-                    attemptedCatalogs.Add(index);
-                    if (checkpointedCatalogs.Contains(references.CatalogIdentities[index]))
-                        inventoriedCharacterCatalogs.Add(index);
-                    else
-                        failedCatalogs++;
-                }
-                nextCharacterCatalogIndex = FirstUncoveredCharacterCatalog(references, attemptedCatalogs);
-                if ((!published || lastPublication.ElapsedMilliseconds >= 1000) && characterResultsOffset == 0)
-                {
-                    characterPageBoundary = null;
-                    await PublishPageAsync();
-                    lastPublication.Restart();
-                }
+                    using var batch = await Task.Run(() => catalog.InventoryNextBatchAsync(catalogIndex, batchSize, token: token), token);
+                    token.ThrowIfCancellationRequested();
+                    if (!IsCurrent()) return;
+                    if (batch.NextCatalogIndex <= catalogIndex)
+                        throw new System.IO.InvalidDataException("The model catalog did not advance.");
+                    var checkpointedCatalogs = batch.CheckpointedCatalogs.ToHashSet();
+                    for (var index = catalogIndex; index < batch.NextCatalogIndex; index++)
+                    {
+                        attemptedCatalogs.Add(index);
+                        if (checkpointedCatalogs.Contains(references.CatalogIdentities[index]))
+                            inventoriedCharacterCatalogs.Add(index);
+                        else
+                            failedCatalogs++;
+                    }
+                    nextCharacterCatalogIndex = NextCatalog();
+                    bool foundName = batch.Models.Any(model => model.Descriptor.Metadata.ContainsKey("character.key") ||
+                        model.Descriptor.Metadata.ContainsKey("character.candidate-key"));
+                    if ((!published || lastPublication.ElapsedMilliseconds >= 1000 ||
+                        foundName && !charactersView.ShowsModels && (characterAssetPage?.Assets.Count == 0 ||
+                            lastPublication.ElapsedMilliseconds >= 150)) && characterResultsOffset == 0)
+                    {
+                        characterPageBoundary = null;
+                        await PublishPageAsync();
+                        lastPublication.Restart();
+                    }
                 }
                 catch (OperationCanceledException) when (!token.IsCancellationRequested && IsCurrent())
                 {
@@ -194,9 +229,9 @@ public partial class AudioWindow
                     error is System.IO.InvalidDataException or System.Text.Json.JsonException)
                 {
                     System.Diagnostics.Trace.TraceError(error.ToString());
+                    if (!attemptedCatalogs.Add(catalogIndex)) throw;
                     failedCatalogs++;
-                    attemptedCatalogs.Add(catalogIndex);
-                    nextCharacterCatalogIndex = FirstUncoveredCharacterCatalog(references, attemptedCatalogs);
+                    nextCharacterCatalogIndex = NextCatalog();
                 }
             }
             token.ThrowIfCancellationRequested();
@@ -355,6 +390,7 @@ public partial class AudioWindow
         characterIndexingCancelledByUser = false;
         modelSearchPrepared = false;
         inventoriedCharacterCatalogs.Clear();
+        characterPriority = null;
         characterCoverageRestoreCursor = 0;
         coveredCharacterCatalogs.Clear();
         characterCoverageRetention?.Dispose(); characterCoverageRetention = null;

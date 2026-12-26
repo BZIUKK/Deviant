@@ -195,7 +195,7 @@ public sealed partial class TextureDiscoverySession : ITextureDiscoveryCatalog
                     all.LongCount(entry => aliases.Get(entry.Identity) is not null),
                     all.LongCount(entry => entry.ConflictLines.Count > 0), containersInspected, containerRows.LongLength,
                     !enrichmentComplete || progress.DiscoveryIncomplete || remaining.Length > 0,
-                    ["COM_CONT v6 typed catalog references", "DC_INFO v3 / DC_DATA v23 object directory",
+                    ["COM_CONT v6 typed catalog references", "DC_INFO v3 / DC_DATA v22 and v23 object directories",
                         "FILETEXT v24 dimensions and resource pairs", "IBLLIGHT v13 stored context and native texture pairs",
                         "SHADCUST v91 ordered native texture slots"], remaining)
                 {
@@ -1344,7 +1344,7 @@ public sealed partial class TextureDiscoverySession : ITextureDiscoveryCatalog
         if (infoLength != 8L + count * 8L || infoLength > prefix.Length - 16) return false;
         var offset = checked(16L + infoLength);
         var nested = new RawNestedRecordReader().Inspect(segs, offset, token).Value;
-        if (nested is null || nested.TagText != "DC_DATA " || nested.Version != 23 || nested.DeclaredBodyLength > MaximumBytes || nested.BodySlices.Count == 0) return false;
+        if (nested is null || nested.TagText != "DC_DATA " || nested.Version is not (22 or 23) || nested.DeclaredBodyLength > MaximumBytes || nested.BodySlices.Count == 0) return false;
         body = new byte[checked((int)nested.DeclaredBodyLength)]; long cursor = 0;
         foreach (var slice in nested.BodySlices)
         {

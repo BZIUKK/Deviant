@@ -190,7 +190,8 @@ public sealed partial class CharacterCatalogSession
             if (entry is null || contexts.Any(context => !entry.CatalogLinks.Any(link => link.CatalogIdentity == context.Identity &&
                     link.ReferenceTableSha256 == context.Result.ReferenceTableSha256 &&
                     link.Relationship.Resolution.Candidates.Contains(ownerIdentity))) ||
-                (inventoryOnly && entry.Descriptor.Metadata.GetValueOrDefault("model.inventory-profile") != InventoryProfile) ||
+                (inventoryOnly && entry.Descriptor.Metadata.GetValueOrDefault("model.inventory-profile") !=
+                    (entry.SourceSummary.OwnerNativeType == 2013 ? RigInventoryProfile : InventoryProfile)) ||
                 (inventoryOnly ? entry.Bindings.Count != 0 : entry.Bindings.Count == 0)) return false;
             entries.Add(compactSeed ? entry with { Coverage = null } : entry);
         }

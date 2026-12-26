@@ -219,6 +219,13 @@ public sealed class NativeSkeletonReader
             case 5: Helper("A"); Helper("C"); Helper("B"); Helper("D"); Helper("E"); tailAt = r.Position; r.Skip(60); break;
             case 6: Helper("A"); Helper("C"); Helper("E"); tailAt = r.Position; r.Skip(60); break;
             case 7: Helper("A"); Helper("B"); Helper("E"); tailAt = r.Position; r.SizedSection("TerminalString", false); break;
+            case 9:
+                // Observed three-channel aim records. Preserve the terminal
+                // fields as opaque bytes. Their playback semantics are unknown.
+                if (extra != 3) throw new InvalidDataException("NativeSkeletonKindUnsupported");
+                Helper("A");
+                if (a != 3) throw new InvalidDataException("NativeSkeletonKindUnsupported");
+                Helper("C"); Helper("E"); tailAt = r.Position; r.Skip(78); break;
             default: throw new InvalidDataException("NativeSkeletonKindUnsupported");
         }
         r.Check();

@@ -127,7 +127,7 @@ public partial class AudioWindow
     private string? PickCharacterFbxPath()
     {
         if (CharacterFbxPathPicker is { } picker) return picker();
-        var label = charactersView.SelectedDescriptor?.Label ?? "Model";
+        var label = charactersView.SelectedDisplayName;
         var invalid = Path.GetInvalidFileNameChars();
         var fileName = string.Concat(label.Select(character => invalid.Contains(character) ? '_' : character)).Trim().TrimEnd('.');
         if (string.IsNullOrWhiteSpace(fileName)) fileName = "Model";

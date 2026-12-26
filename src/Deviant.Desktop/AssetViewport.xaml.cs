@@ -111,6 +111,18 @@ public partial class AssetViewport : UserControl, IAsyncDisposable
     public event EventHandler? VisibilityChangedByUser;
     public IReadOnlyList<RenderMeshSelection> SelectedMeshes => meshSelections.ToArray();
     internal bool UseSelectionTint { get; set; } = true;
+    internal void InitializeModelControls()
+    {
+        void ShowSpeed() => FlySpeed.Visibility = FlyToggle.IsChecked == true ? Visibility.Visible : Visibility.Collapsed;
+        FlyToggle.Checked += (_, _) => ShowSpeed();
+        FlyToggle.Unchecked += (_, _) => ShowSpeed();
+        ShowSpeed();
+    }
+    internal void SetModelObjectControls(bool multiple)
+    {
+        HideObjectsButton.Visibility = IsolateObjectsButton.Visibility = RestoreObjectsButton.Visibility =
+            multiple ? Visibility.Visible : Visibility.Collapsed;
+    }
     public event EventHandler<RenderLoadProgress>? LoadProgressChanged;
     public event EventHandler<Exception>? RenderFailed;
     public Exception? LastRenderException => renderException;
@@ -434,7 +446,7 @@ public partial class AssetViewport : UserControl, IAsyncDisposable
 
     private void Progress(string stage, int completed, int total)
     {
-        StatusText.Text = stage == "Ready" ? $"{VisibleOccurrenceCount:N0} objects" : $"{completed:N0} / {total:N0}";
+        StatusText.Text = stage == "Ready" ? VisibleCountText : $"{completed:N0} / {total:N0}";
         LoadProgressChanged?.Invoke(this, new(stage, completed, total, snapshot?.MemoryBudget.UsedBytes ?? 0));
     }
 
@@ -495,8 +507,9 @@ public partial class AssetViewport : UserControl, IAsyncDisposable
         SetObjectVisibility(key => !hidden.Contains(key));
     }
 
+    private string VisibleCountText => VisibleOccurrenceCount == 1 ? "1 object" : $"{VisibleOccurrenceCount:N0} objects";
     private void UpdateVisibleStatus()
-    { if (snapshot is not null) StatusText.Text = $"{VisibleOccurrenceCount:N0} objects"; }
+    { if (snapshot is not null) StatusText.Text = VisibleCountText; }
 
     private bool IsSelected(string key, string? primitiveKey) => meshSelections.Count != 0 &&
         (meshSelections.Contains(new(key)) || primitiveKey is not null && meshSelections.Contains(new(key, primitiveKey)));

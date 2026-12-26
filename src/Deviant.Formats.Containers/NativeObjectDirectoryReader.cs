@@ -5,7 +5,7 @@ using Deviant.Assets;
 
 namespace Deviant.Formats.Containers;
 
-/// <summary>Maps a DC_INFO v3 directory to the length-delimited DC_DATA v23 native-object payloads.</summary>
+/// <summary>Maps a DC_INFO v3 directory to length-delimited DC_DATA v22 or v23 native-object payloads.</summary>
 public sealed class NativeObjectDirectoryReader
 {
     public const string Version = "texture-container-directory-v1";
@@ -40,7 +40,7 @@ public sealed class NativeObjectDirectoryReader
         var physical = originalPhysicalExtents.ToArray();
         DecodeResult<NativeObjectDirectoryDocument> Fail(string diagnostic) =>
             new(null, container, revision, physical,
-                [new(nameof(NativeObjectDirectoryReader), Version, "little-endian; dc-info-v3; dc-data-v23")],
+                [new(nameof(NativeObjectDirectoryReader), Version, "little-endian; dc-info-v3")],
                 [diagnostic], [], new Dictionary<string, string>());
         if (container.MemberPath is not null || revision.IndexContentId != container.IndexContentId ||
             logicalBodyExtent.Container != container || logicalBodyExtent.Offset < 0 ||
@@ -62,13 +62,14 @@ public sealed class NativeObjectDirectoryReader
         var directoryLength = checked(16 + (int)directoryBodyLength);
         if (decodedDirectoryPrefix.Length < directoryLength + 16 ||
             !decodedDirectoryPrefix.Slice(directoryLength, 8).SequenceEqual("DC_DATA "u8) ||
-            BinaryPrimitives.ReadUInt32LittleEndian(decodedDirectoryPrefix[(directoryLength + 8)..]) != 23 ||
+            BinaryPrimitives.ReadUInt32LittleEndian(decodedDirectoryPrefix[(directoryLength + 8)..]) is not (22 or 23) ||
             BinaryPrimitives.ReadUInt32LittleEndian(decodedDirectoryPrefix[(directoryLength + 12)..]) != logicalBodyExtent.Length)
             return Fail("DirectoryDataHeaderMismatch");
         // The supplied body is the declared DC_DATA body, immediately after its 16-byte header.
         if (logicalBodyExtent.Offset != directoryLength + 16L)
             return Fail("DirectoryBodyOriginMismatch");
 
+        uint dataVersion = BinaryPrimitives.ReadUInt32LittleEndian(decodedDirectoryPrefix[(directoryLength + 8)..]);
         var objects = new List<NativeObjectFrame>(checked((int)count));
         var cursor = 0;
         try
@@ -89,7 +90,7 @@ public sealed class NativeObjectDirectoryReader
                 var wrapperCount = BinaryPrimitives.ReadUInt32LittleEndian(body[(cursor + 5)..]);
                 var wrapperKey = BinaryPrimitives.ReadUInt32LittleEndian(body[(cursor + 9)..]);
                 if (wrapperFlag == 1 && wrapperCount > MaximumWrapperEntries) return Fail("DirectoryWrapperEntryLimit");
-                var headerLength = GetFrameHeaderLength(body[cursor..]);
+                var headerLength = GetFrameHeaderLength(body[cursor..], dataVersion);
                 Require(body, cursor, headerLength);
                 cursor += headerLength;
                 if (payloadLength > int.MaxValue) return Fail("DirectoryPayloadLengthLimit");
@@ -114,12 +115,12 @@ public sealed class NativeObjectDirectoryReader
                 new(container, 0, directoryLength), logicalBodyExtent, rawDirectory, logicalDcDataBody,
                 objects.AsReadOnly(), remainder.IsEmpty ? null : new(container, logicalBodyExtent.Offset + cursor, remainder.Length), remainder)
             {
-                IsMetadataOnly = metadataOnly,
+                DataVersion = dataVersion, IsMetadataOnly = metadataOnly,
                 DeclaredRemainderExtent = metadataOnly && logicalBodyExtent.Length > cursor
                     ? new(container, logicalBodyExtent.Offset + cursor, logicalBodyExtent.Length - cursor) : null
             };
             return new(value, container, revision, physical,
-                [new(nameof(NativeObjectDirectoryReader), Version, "little-endian; dc-info-v3; dc-data-v23",
+                [new(nameof(NativeObjectDirectoryReader), Version, $"little-endian; dc-info-v3; dc-data-v{dataVersion}",
                     Convert.ToHexString(SHA256.HashData(logicalDcDataBody.Span)).ToLowerInvariant())], [], [],
                 new Dictionary<string, string>());
         }
@@ -129,11 +130,23 @@ public sealed class NativeObjectDirectoryReader
 
     /// <summary>Returns the wrapper-header length; a 13-byte wrapper prefix requests at least 18 bytes.</summary>
     public static int GetFrameHeaderLength(ReadOnlySpan<byte> prefix)
+        => GetFrameHeaderLength(prefix, 23);
+
+    public static int GetFrameHeaderLength(ReadOnlySpan<byte> prefix, uint dataVersion)
     {
+        if (dataVersion is not (22 or 23)) throw new InvalidDataException("DirectoryDataHeaderMismatch");
         Require(prefix, 0, 13);
+        if (dataVersion == 22 && prefix[4] > 1) throw new InvalidDataException("DirectoryWrapperFlagUnsupported");
         if (prefix[4] != 1) return 13;
         var count = BinaryPrimitives.ReadUInt32LittleEndian(prefix[5..]);
         if (count > MaximumWrapperEntries) throw new InvalidDataException("DirectoryWrapperEntryLimit");
+        // Wrapped v22 records have no v23 layout selector at byte 17.
+        // Single and repeated entries use different fixed descriptor widths.
+        if (dataVersion == 22)
+        {
+            if (count == 0) throw new InvalidDataException("DirectoryWrapperCountInvalid");
+            return count == 1 ? 51 : checked(17 + 24 * (int)count);
+        }
         if (prefix.Length < 18) return 18;
         var extra = prefix[17] == 1 ? checked(4 + 12 * (int)Math.Max(1u, count))
             : count > 1 ? checked(24 * (int)count) : 34;

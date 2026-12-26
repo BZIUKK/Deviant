@@ -20,9 +20,24 @@
    <local:AssetViewport x:Name="ModelViewport"/>
    <GridSplitter x:Name="ModelInspectorSplitter" Grid.Column="1" Width="8" HorizontalAlignment="Stretch" ResizeDirection="Columns" ResizeBehavior="PreviousAndNext" VerticalAlignment="Stretch" DragCompleted="ModelInspectorSplitter_DragCompleted"/>
    <DockPanel x:Name="ModelInspector" Grid.Column="2" Margin="8,0,0,0" ClipToBounds="True">
-    <ToggleButton x:Name="ModelDetailsToggle" DockPanel.Dock="Top" Content="Details" IsChecked="True"
+    <ToggleButton x:Name="ModelDetailsToggle" DockPanel.Dock="Top" IsChecked="False"
+                  Background="{DynamicResource ControlBackground}" BorderBrush="{DynamicResource ControlBorder}"
+                  Foreground="{DynamicResource WindowForeground}" Padding="9,4"
                   HorizontalAlignment="Left" Margin="0,0,0,4" Visibility="Collapsed"
-                  Checked="ModelDetailsToggle_Changed" Unchecked="ModelDetailsToggle_Changed"/>
+                  Checked="ModelDetailsToggle_Changed" Unchecked="ModelDetailsToggle_Changed">
+     <ToggleButton.Template>
+      <ControlTemplate TargetType="ToggleButton">
+       <Border x:Name="ToggleBorder" BorderThickness="1" BorderBrush="{TemplateBinding BorderBrush}"
+               Background="{TemplateBinding Background}" CornerRadius="4" Padding="{TemplateBinding Padding}">
+        <TextBlock x:Name="ToggleLabel" Text="Show textures and details" Foreground="{TemplateBinding Foreground}"/>
+       </Border>
+       <ControlTemplate.Triggers>
+        <Trigger Property="IsChecked" Value="True"><Setter TargetName="ToggleLabel" Property="Text" Value="Hide textures and details"/></Trigger>
+        <Trigger Property="IsMouseOver" Value="True"><Setter TargetName="ToggleBorder" Property="BorderBrush" Value="{DynamicResource FocusBorder}"/></Trigger>
+       </ControlTemplate.Triggers>
+      </ControlTemplate>
+     </ToggleButton.Template>
+    </ToggleButton>
     <DockPanel x:Name="ModelInspectorBody">
     <TextBlock x:Name="ModelSummary" DockPanel.Dock="Top" TextWrapping="Wrap" Margin="0,0,0,8"/>
     <TabControl>

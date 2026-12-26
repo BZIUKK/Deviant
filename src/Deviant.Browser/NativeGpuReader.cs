@@ -27,6 +27,26 @@ public sealed class NativeGpuPackage : IDisposable
 /// <summary>Resolves a framed native GPU package through the existing SEGS decoder.</summary>
 public static class NativeGpuReader
 {
+    private static (uint Stored, uint Decoded, uint Offset) ReadDescriptor(
+        NativeObjectDirectoryDocument directory, NativeObjectFrame frame)
+    {
+        var header = frame.RawHeader.AsSpan();
+        bool supported = directory.DataVersion switch
+        {
+            22 => header.Length == 51,
+            23 => header.Length == 52 && header[17] == 0,
+            _ => false
+        };
+        if (!supported || frame.NativeType is not (2130 or 2133) || frame.WrapperFlag != 1 ||
+            frame.WrapperCount != 1 || BinaryPrimitives.ReadUInt32LittleEndian(header) != frame.RawPayload.Length)
+            throw Error("NativeGpuProfile", "The native GPU wrapper is unavailable.");
+
+        var descriptor = header[^16..];
+        return (BinaryPrimitives.ReadUInt32LittleEndian(descriptor),
+            BinaryPrimitives.ReadUInt32LittleEndian(descriptor[4..]),
+            BinaryPrimitives.ReadUInt32LittleEndian(descriptor[8..]));
+    }
+
     /// <summary>Reads a selected GPU package from a full lease or directly from a metadata lease's source range.</summary>
     public static async Task<NativeGpuPackage> ReadAsync(NativeContainerLease container, ResourceIdentity nativeIdentity,
         CancellationToken token = default)
@@ -37,15 +57,7 @@ public static class NativeGpuReader
         var frames = container.Directory.Objects.Where(frame => frame.Identity == nativeIdentity).Take(2).ToArray();
         if (frames.Length != 1) throw Error("NativeGpuIdentity", "The native resource is missing or ambiguous.");
         var frame = frames[0];
-        var header = frame.RawHeader.AsSpan();
-        if (frame.NativeType is not (2130 or 2133) || header.Length != 52 || frame.WrapperFlag != 1 ||
-            frame.WrapperCount != 1 || header[17] != 0 ||
-            BinaryPrimitives.ReadUInt32LittleEndian(header) != frame.RawPayload.Length)
-            throw Error("NativeGpuProfile", "The native GPU wrapper is unavailable.");
-
-        uint storedLength = BinaryPrimitives.ReadUInt32LittleEndian(header[36..]);
-        uint decodedLength = BinaryPrimitives.ReadUInt32LittleEndian(header[40..]);
-        uint offset = BinaryPrimitives.ReadUInt32LittleEndian(header[44..]);
+        var (storedLength, decodedLength, offset) = ReadDescriptor(container.Directory, frame);
         if (container.Directory.DeclaredRemainderExtent is not { } remainder)
             throw Error("NativeGpuExtent", "The native GPU package has no declared remainder extent.");
         var row = container.Snapshot.FindRecord(container.Identity.Ordinal);
@@ -150,14 +162,7 @@ public static class NativeGpuReader
         var frames = container.Directory.Objects.Where(frame => frame.Identity == nativeIdentity).ToArray();
         if (frames.Length != 1) throw Error("NativeGpuIdentity", "The native resource is missing or ambiguous.");
         var frame = frames[0];
-        var header = frame.RawHeader.AsSpan();
-        if (frame.NativeType is not (2130 or 2133) || header.Length != 52 || frame.WrapperFlag != 1 ||
-            frame.WrapperCount != 1 || header[17] != 0 ||
-            BinaryPrimitives.ReadUInt32LittleEndian(header) != frame.RawPayload.Length)
-            throw Error("NativeGpuProfile", "The native GPU wrapper is unavailable.");
-        var storedLength = BinaryPrimitives.ReadUInt32LittleEndian(header[36..]);
-        var decodedLength = BinaryPrimitives.ReadUInt32LittleEndian(header[40..]);
-        var offset = BinaryPrimitives.ReadUInt32LittleEndian(header[44..]);
+        var (storedLength, decodedLength, offset) = ReadDescriptor(container.Directory, frame);
         var directory = container.Directory;
         var outer = container.SegmentLayout;
         if (decodedLength == 0 || decodedLength > NativeContainerLease.MaximumDecodedBytes || storedLength < 16 ||

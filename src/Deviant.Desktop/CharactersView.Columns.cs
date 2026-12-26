@@ -28,7 +28,7 @@ public partial class CharactersView
     private sealed class AvailabilityColumnWidthConverter : IValueConverter
     {
         public object Convert(object value, Type targetType, object parameter, CultureInfo culture) =>
-            value is double width && width >= 400 ? 105d : 0d;
+            value is double width && width >= 340 ? 105d : 0d;
         public object ConvertBack(object value, Type targetType, object parameter, CultureInfo culture) => Binding.DoNothing;
     }
 

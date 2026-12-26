@@ -273,7 +273,7 @@ public sealed partial class NativeTextureSession : IAsyncDisposable
         if (infoLength != 8L + count * 8L || infoLength > prefix.Length - 16) return false;
         var dataOffset = checked(16L + infoLength);
         var nested = new RawNestedRecordReader().Inspect(container, dataOffset, token).Value;
-        if (nested is null || nested.TagText != "DC_DATA " || nested.Version != 23 ||
+        if (nested is null || nested.TagText != "DC_DATA " || nested.Version is not (22 or 23) ||
             nested.DeclaredBodyLength > MaximumResourceBytes || nested.BodySlices.Count == 0) return false;
         bytes = new byte[checked((int)nested.DeclaredBodyLength)];
         long cursor = 0;

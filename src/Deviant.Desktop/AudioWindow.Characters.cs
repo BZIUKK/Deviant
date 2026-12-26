@@ -163,7 +163,7 @@ public partial class AudioWindow
         await modelView.LoadAsync(model, token);
         VerifySelection();
         modelView.SetBackLabel("Close preview");
-        modelView.SetDisplayName(descriptor.Label);
+        modelView.SetDisplayName(charactersView.SelectedDisplayName);
 
         void VerifySelection()
         {
@@ -180,12 +180,17 @@ public partial class AudioWindow
     private void InitializeCharacters()
     {
         CharactersHost.Content = charactersView;
-        charactersView.SelectedModelDetailChanged += (_, _) => ClearCharacterPose();
+        charactersView.SelectedModelDetailChanged += (_, _) => { ClearCharacterPose(); DismissCharacterPreview(); };
         charactersView.RigCleared += (_, _) =>
         {
             if (characterPoseOwner is null) TrackLibraryTask(ClearCharacterContainerAsync());
         };
-        charactersView.SelectedResourceChanged += (_, _) => { SelectionForLibraryChanged(); RefreshCharacterBinding(); };
+        charactersView.SelectedResourceChanged += (_, _) =>
+        {
+            DismissCharacterPreview();
+            SelectionForLibraryChanged();
+            RefreshCharacterBinding();
+        };
         charactersView.BindingCancelRequested += (_, _) =>
         { characterBindingCancellation?.Cancel(); charactersView.SetModelBindingError("Cancelled"); };
         charactersView.IndexMoreRequested += async (_, _) =>
@@ -197,6 +202,15 @@ public partial class AudioWindow
         charactersView.IndexCancelRequested += (_, _) => CancelCharacterIndexing();
         InitializeProductionCharacterSearch();
         charactersInitialized = true;
+    }
+
+    private void DismissCharacterPreview()
+    {
+        if (!ReferenceEquals(charactersView.PreviewContent.Content, modelView)) return;
+        charactersView.CancelPreview();
+        charactersView.ResetPreviewHost();
+        sceneNavigationDrain = Task.WhenAll(sceneNavigationDrain, modelView.UnloadAsync());
+        TrackLibraryTask(sceneNavigationDrain);
     }
 
     private void SelectLibraryTab()

@@ -202,13 +202,19 @@ public static class ModelCatalogClassification
     private static ModelCatalogNameCandidate? SuggestCommonDotPrefixCandidate(string sourcePrefix)
     {
         if (sourcePrefix.Length is < 3 or > 4096) return null;
+        // The same explicit assembly occurs in both the common prefix and
+        // its child labels. Parse both alike so HEAD_BS isn't a second variant.
+        if (HasExplicitChaMarker(sourcePrefix))
+            return SuggestCharacterNameCandidate(sourcePrefix);
         var value = RemoveSourcePrefix(sourcePrefix);
         var parts = value.Split(['.', '_', '-', ' '], StringSplitOptions.RemoveEmptyEntries);
         if (parts.Length == 0 || !char.IsLetter(parts[0][0]) || PrefixTerms.Contains(parts[0]) ||
             FacialTerms.Contains(parts[0]) || LimbTerms.Contains(parts[0]) || IsNonCharacterActor(parts[0]))
             return null;
         if (parts[0].Any(character => !char.IsLetterOrDigit(character))) return null;
-        var variant = parts.Length > 1 ? Friendly(string.Join(' ', parts.Skip(1))) : null;
+        var assembly = AssemblyName.Match(value);
+        var variant = assembly.Success ? Friendly(assembly.Groups["variant"].Value.Trim('_', '.', '-', ' ')) :
+            parts.Length > 1 ? Friendly(string.Join(' ', parts.Skip(1))) : null;
         return CreateCandidate(parts[0], variant, sourcePrefix);
     }
 

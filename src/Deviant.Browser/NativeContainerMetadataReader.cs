@@ -74,8 +74,8 @@ internal static class NativeContainerMetadataReader
         int bodyOffset = checked((int)(32L + directoryBodyLength));
         await AppendLogical(logical.Length, bodyOffset - logical.Length).ConfigureAwait(false);
         int dataHeader = bodyOffset - 16;
-        if (!logical.Memory.Span.Slice(dataHeader, 8).SequenceEqual("DC_DATA "u8) ||
-            BinaryPrimitives.ReadUInt32LittleEndian(logical.Memory.Span[(dataHeader + 8)..]) != 23)
+        uint dataVersion = BinaryPrimitives.ReadUInt32LittleEndian(logical.Memory.Span[(dataHeader + 8)..]);
+        if (!logical.Memory.Span.Slice(dataHeader, 8).SequenceEqual("DC_DATA "u8) || dataVersion is not (22 or 23))
             throw new ArchiveException("NativeDirectoryUnavailable", "The native data header is unavailable.");
         uint declaredBodyLength = BinaryPrimitives.ReadUInt32LittleEndian(logical.Memory.Span[(dataHeader + 12)..]);
         if (declaredBodyLength > originalLogicalLength - bodyOffset || direct && declaredBodyLength != originalLogicalLength - bodyOffset)
@@ -86,9 +86,9 @@ internal static class NativeContainerMetadataReader
             token.ThrowIfCancellationRequested(); int frameStart = logical.Length;
             await FrameAppend(frameStart, 13).ConfigureAwait(false);
             uint payloadLength = BinaryPrimitives.ReadUInt32LittleEndian(logical.Memory.Span[frameStart..]);
-            int headerLength = NativeObjectDirectoryReader.GetFrameHeaderLength(logical.Memory.Span[frameStart..]);
+            int headerLength = NativeObjectDirectoryReader.GetFrameHeaderLength(logical.Memory.Span[frameStart..], dataVersion);
             await FrameAppend(logical.Length, frameStart + headerLength - logical.Length).ConfigureAwait(false);
-            headerLength = NativeObjectDirectoryReader.GetFrameHeaderLength(logical.Memory.Span[frameStart..]);
+            headerLength = NativeObjectDirectoryReader.GetFrameHeaderLength(logical.Memory.Span[frameStart..], dataVersion);
             await FrameAppend(logical.Length, frameStart + headerLength - logical.Length).ConfigureAwait(false);
             if (payloadLength > MaximumMetadataBytes || payloadLength > bodyEnd - logical.Length)
                 throw new ArchiveException("NativeMetadataLimit", "The native object payload exceeds the metadata or declared-body bounds.");

@@ -19,6 +19,7 @@ public sealed partial class CharacterCatalogSession : IAsyncDisposable
 {
     public const string ModelEntryCollection = "character-model-catalog-entries";
     public const string InventoryProfile = "native-model-inventory-v3-meshdata-shape-and-skeleton-names";
+    private const string RigInventoryProfile = InventoryProfile + "/assembly-variants-v3-kind9";
     public const string ModelEntryVersion = "character-model-entry-v8-meshdata41-clupskme2-blshapes3-binding2-lodstats1-classification3-rignames1-skinpalette1-skinstream1-retention2-direct-animation1-membership3";
     public const int MaximumMeshLabelParseBytes = 1024 * 1024;
     public const long MaximumPersistedEntryBytes = 4L * 1024 * 1024;
@@ -1357,7 +1358,7 @@ public sealed partial class CharacterCatalogSession : IAsyncDisposable
         if (inventoryOnly)
         {
             metadata["model.inventory-only"] = "true";
-            metadata["model.inventory-profile"] = InventoryProfile;
+            metadata["model.inventory-profile"] = summary.OwnerNativeType == 2013 ? RigInventoryProfile : InventoryProfile;
         }
         if (classification.CharacterKey is null)
         {
@@ -1528,7 +1529,10 @@ public sealed partial class CharacterCatalogSession : IAsyncDisposable
             return "CharacterCatalogCompanionReferenceInvalid";
         if (!uint.TryParse(relationship.Reference.Id, NumberStyles.None, CultureInfo.InvariantCulture, out var id))
             return "CharacterCatalogCompanionIdInvalid";
-        var expected = snapshot.Records.Where(row => row.Type == 29 && row.Id == id)
+        using var shared = ArchiveSourceSession.TryAcquire(snapshot);
+        var matches = shared is null ? snapshot.Records.Where(row => row.Type == 29 && row.Id == id)
+            : shared.Session.FindCandidates(id, 29);
+        var expected = matches
             .Select(row => new ResourceIdentity(snapshot.IndexContentId, row.Ordinal)).ToArray();
         if (relationship.Resolution.Status != StatusFor(expected.Length) ||
             !relationship.Resolution.Candidates.SequenceEqual(expected))

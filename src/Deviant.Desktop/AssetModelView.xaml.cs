@@ -23,6 +23,7 @@ public partial class AssetModelView : UserControl, IAsyncDisposable
     {
         InitializeComponent();
         ModelViewport.UseSelectionTint = false;
+        ModelViewport.InitializeModelControls();
         ModelViewport.RenderFailed += (_, error) =>
         {
             ModelStatus.Text = "Unable to render model"; ModelDetails.Text = error.ToString();
@@ -49,8 +50,11 @@ public partial class AssetModelView : UserControl, IAsyncDisposable
     public void SetDisplayName(string name) => ModelName.Text = name;
     public void SetViewportService(AssetViewportService service) => ModelViewport.SetService(service);
 
-    private Task LoadViewportSnapshotAsync(RenderAssetSnapshot model, CancellationToken token) =>
-        SnapshotLoadAsyncOverride is { } load ? load(model, token) : ModelViewport.LoadSnapshotAsync(model, token);
+    private Task LoadViewportSnapshotAsync(RenderAssetSnapshot model, CancellationToken token)
+    {
+        ModelViewport.SetModelObjectControls(model.Occurrences.Count > 1);
+        return SnapshotLoadAsyncOverride is { } load ? load(model, token) : ModelViewport.LoadSnapshotAsync(model, token);
+    }
 
     private void ModelLayout_SizeChanged(object sender, SizeChangedEventArgs e)
         => ApplyModelLayout();

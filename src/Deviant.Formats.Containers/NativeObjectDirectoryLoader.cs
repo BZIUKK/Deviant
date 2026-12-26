@@ -29,7 +29,7 @@ public sealed class NativeObjectDirectoryLoader
         if (directoryLength < 24 || directoryLength > bytes.Length - 16)
             return Fail("NativeMetadataDirectoryBounds");
         var dataOffset = checked((int)directoryLength);
-        if (!bytes.Slice(dataOffset, 8).SequenceEqual("DC_DATA "u8) || BinaryPrimitives.ReadUInt32LittleEndian(bytes[(dataOffset + 8)..]) != 23)
+        if (!bytes.Slice(dataOffset, 8).SequenceEqual("DC_DATA "u8) || BinaryPrimitives.ReadUInt32LittleEndian(bytes[(dataOffset + 8)..]) is not (22 or 23))
             return Fail("NativeDataHeaderUnsupported");
         var bodyOffset = checked(dataOffset + 16);
         var bodyLength = BinaryPrimitives.ReadUInt32LittleEndian(bytes[(dataOffset + 12)..]);
@@ -83,7 +83,8 @@ public sealed class NativeObjectDirectoryLoader
         if (directoryBodyLength < 8 || dataHeader > bytes.Length - 16)
             return Fail("NativeDirectDirectoryBounds");
         var at = checked((int)dataHeader);
-        if (!bytes.Slice(at, 8).SequenceEqual("DC_DATA "u8) || BinaryPrimitives.ReadUInt32LittleEndian(bytes[(at + 8)..]) != 23)
+        var dataVersion = BinaryPrimitives.ReadUInt32LittleEndian(bytes[(at + 8)..]);
+        if (!bytes.Slice(at, 8).SequenceEqual("DC_DATA "u8) || dataVersion is not (22 or 23))
             return Fail("NativeDataHeaderUnsupported");
         var bodyLength = BinaryPrimitives.ReadUInt32LittleEndian(bytes[(at + 12)..]);
         var bodyOffset = checked(at + 16);
@@ -96,7 +97,7 @@ public sealed class NativeObjectDirectoryLoader
             logical.Slice(bodyOffset, checked((int)bodyLength)), identity, revision,
             new(identity, bodyOffset, bodyLength), [extent], token);
         var step = new DecodeStep(nameof(NativeObjectDirectoryLoader), DirectVersion,
-            $"QZIP;skip5;DC_INFO-v3;DC_DATA-v23;body={bodyOffset}:{bodyLength}", sourceHash);
+            $"QZIP;skip5;DC_INFO-v3;DC_DATA-v{dataVersion};body={bodyOffset}:{bodyLength}", sourceHash);
         token.ThrowIfCancellationRequested();
         return parsed with { Steps = [step, .. parsed.Steps] };
     }
@@ -117,7 +118,7 @@ public sealed class NativeObjectDirectoryLoader
             return Fail(info.Diagnostics.FirstOrDefault() ?? "NativeDirectoryHeaderUnsupported", info.Steps);
         var dataOffset = checked(16L + directoryHeader.DeclaredBodyLength);
         var data = records.Inspect(container, dataOffset, token);
-        if (data.Value is not { TagText: "DC_DATA ", Version: 23 } dataHeader)
+        if (data.Value is not { TagText: "DC_DATA ", Version: 22 or 23 } dataHeader)
             return Fail(data.Diagnostics.FirstOrDefault() ?? "NativeDataHeaderUnsupported", data.Steps);
         if (dataHeader.DeclaredBodyLength > NativeObjectDirectoryReader.MaximumBodyBytes)
             return Fail("DirectoryBodyLimit", data.Steps);
