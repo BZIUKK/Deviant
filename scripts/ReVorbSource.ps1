@@ -55,7 +55,11 @@ function New-VendoredReVorbArchive([string]$VendorDirectory, [string]$ArchivePat
             } finally { $zip.Dispose() }
         } finally { $stream.Dispose() }
         Assert-VendoredReVorbArchive $temporary
-        [IO.File]::Move($temporary, $destination, $true)
+        if ($PSVersionTable.PSVersion.Major -ge 6) {
+            [IO.File]::Move($temporary, $destination, $true)
+        } else {
+            Move-Item -LiteralPath $temporary -Destination $destination -Force
+        }
     } finally {
         if (Test-Path -LiteralPath $temporary -PathType Leaf) { Remove-Item -LiteralPath $temporary }
     }

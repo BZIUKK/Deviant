@@ -13,14 +13,14 @@ if ($buildRoot -match '\s') { throw 'Audio tool build directories cannot contain
 New-Item -ItemType Directory -Path $destinationRoot,$buildRoot -Force | Out-Null
 
 function Get-VerifiedDownload([string] $Uri, [string] $Path, [string] $Sha256) {
-    Invoke-WebRequest -Uri $Uri -OutFile $Path
+    Invoke-WebRequest -Uri $Uri -OutFile $Path -UseBasicParsing
     $actual = (Get-FileHash -LiteralPath $Path -Algorithm SHA256).Hash.ToLowerInvariant()
     if ($actual -ne $Sha256.ToLowerInvariant()) { throw "Download hash mismatch: $([IO.Path]::GetFileName($Path))" }
 }
 
 function Get-SourceArchive([string] $Uri, [string] $Path) {
     try {
-        Invoke-WebRequest -Uri $Uri -OutFile $Path
+        Invoke-WebRequest -Uri $Uri -OutFile $Path -UseBasicParsing
     } catch {
         throw "Source archive download failed: $Uri ($($_.Exception.Message))"
     }
