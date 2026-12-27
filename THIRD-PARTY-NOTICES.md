@@ -27,7 +27,7 @@ tools. Codec distribution material is included with the verified desktop bundle.
 
 The desktop bundle includes audio readers and processing services from Detroit Audio Extractor under the MIT license, included in `notices/DetroitAudio-MIT.txt`. Playback uses NAudio under the MIT license.
 
-Separate codec tools include FFmpeg (LGPL-2.1-or-later), vgmstream (ISC-style with bundled component notices), ww2ogg (BSD-3-Clause), ReVorb (ISC-style), libogg and libvorbis (BSD-3-Clause). Exact component versions, hashes, sources and build material are included under `tools`. FFmpeg uses shared libraries and disables GPL and nonfree components. The sources used for all codec components are distributed with the tools.
+Separate codec tools include FFmpeg (LGPL-2.1-or-later), vgmstream (ISC-style with bundled component notices), ww2ogg (BSD-3-Clause), ReVorb (ISC-style), libogg and libvorbis (BSD-3-Clause). Exact component versions, hashes, sources and build material are included under `tools`. FFmpeg uses shared libraries and disables GPL and nonfree components. The sources used for all codec components are distributed with the tools. ReVorb is built from the byte-pinned local sources and upstream attribution in `tools/vendor/ReVorb` (historical commit `3b69589891a2200feb16beb9f082d31afed18044`); the locally staged source archive includes the original ISC notice and Xiph COPYING files.
 
 ## Asset format components
 

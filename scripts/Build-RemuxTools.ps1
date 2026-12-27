@@ -14,7 +14,10 @@ $env:PATH = (Join-Path $toolchain 'bin') + ';' + $env:PATH
 Add-Type -AssemblyName System.IO.Compression.FileSystem
 $trees = @{}
 foreach ($name in @('ww2ogg','revorb','vgmstream')) {
-    $tree = Join-Path $buildRoot ($name + '-source')
+    # ReVorb's reviewed local archive must be the actual compile input even
+    # when an earlier build left an extracted tree. Other cache behavior stays.
+    $tree = if ($name -eq 'revorb') { Join-Path $buildRoot ('revorb-source-' + [Guid]::NewGuid().ToString('N')) }
+            else { Join-Path $buildRoot ($name + '-source') }
     if (!(Test-Path -LiteralPath $tree)) { [IO.Compression.ZipFile]::ExtractToDirectory((Join-Path $sourceRoot ($name + '.zip')),$tree) }
     $trees[$name] = (Get-ChildItem -LiteralPath $tree -Directory | Select-Object -First 1).FullName
     New-Item -ItemType Directory -Path (Join-Path $destinationRoot $name) -Force | Out-Null

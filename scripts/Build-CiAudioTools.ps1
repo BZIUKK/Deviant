@@ -29,6 +29,11 @@ function Get-SourceArchive([string] $Uri, [string] $Path) {
     }
 }
 
+# Stage the exact vendored source before downloading any other dependencies.
+. (Join-Path $PSScriptRoot 'ReVorbSource.ps1')
+$sources = Join-Path $buildRoot 'sources'
+New-Item -ItemType Directory -Path $sources -Force | Out-Null
+New-VendoredReVorbArchive (Join-Path $repositoryRoot 'tools/vendor/ReVorb') (Join-Path $sources 'revorb.zip')
 $sevenZip = Join-Path $buildRoot '7zr.exe'
 # Pin the release URL as well as the hash; the unversioned download changes on release.
 Get-VerifiedDownload 'https://github.com/ip7z/7zip/releases/download/26.03/7zr.exe' $sevenZip 'ad4c82fadcbdf93c03b4fc440f300509c7d60c5c2f4d183e35d9d70d6957037d'
@@ -43,13 +48,10 @@ foreach ($tool in @('gcc.exe','g++.exe','cmake.exe','make.exe','sh.exe')) {
     if (!(Test-Path -LiteralPath (Join-Path $toolchain "bin/$tool") -PathType Leaf)) { throw "Build toolchain is missing $tool." }
 }
 
-$sources = Join-Path $buildRoot 'sources'
-New-Item -ItemType Directory -Path $sources -Force | Out-Null
 $archives = @(
     @{ file='ffmpeg.zip'; url='https://github.com/FFmpeg/FFmpeg/archive/330caae0c1acccd2222edc52a05940c574561ce5.zip' },
     @{ file='vgmstream.zip'; url='https://github.com/vgmstream/vgmstream/archive/7dc938fa2f210943b37c7b6511852b516ef432ab.zip' },
     @{ file='ww2ogg.zip'; url='https://github.com/hcs64/ww2ogg/archive/4b4ca8ec4079a42488aae6344c3c52165e210eec.zip' },
-    @{ file='revorb.zip'; url='https://github.com/NDRAEY/ReVorb-Termux/archive/3b69589891a2200feb16beb9f082d31afed18044.zip' },
     @{ file='ogg.zip'; url='https://github.com/xiph/ogg/archive/refs/tags/v1.3.6.zip' },
     @{ file='vorbis.zip'; url='https://github.com/xiph/vorbis/archive/refs/tags/v1.3.7.zip' }
 )
@@ -61,7 +63,7 @@ $bundleSources = Join-Path $destinationRoot 'sources'
 $bundleBuild = Join-Path $destinationRoot 'build'
 New-Item -ItemType Directory -Path $bundleSources,$bundleBuild,(Join-Path $destinationRoot 'ffmpeg') -Force | Out-Null
 Copy-Item -Path (Join-Path $sources '*') -Destination $bundleSources -Force
-foreach ($name in @('Build-AudioTools.ps1','Build-RemuxTools.ps1','Patch-Ww2Ogg.ps1','Build-Vgmstream.ps1','Seal-AudioTools.ps1')) {
+foreach ($name in @('Build-AudioTools.ps1','Build-RemuxTools.ps1','Patch-Ww2Ogg.ps1','Build-Vgmstream.ps1','Seal-AudioTools.ps1','ReVorbSource.ps1')) {
     Copy-Item -LiteralPath (Join-Path $PSScriptRoot $name) -Destination $bundleBuild
 }
 
