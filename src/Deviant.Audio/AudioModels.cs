@@ -32,6 +32,15 @@ public sealed record AudioToolPaths(
         if (!string.IsNullOrWhiteSpace(configuredDirectory)) roots.Add(Path.GetFullPath(configuredDirectory));
         roots.Add(Path.Combine(appDirectory, "tools"));
         roots.Add(appDirectory);
+        if (!string.IsNullOrWhiteSpace(Environment.ProcessPath))
+        {
+            var executableDirectory = Path.GetDirectoryName(Path.GetFullPath(Environment.ProcessPath));
+            if (!string.IsNullOrWhiteSpace(executableDirectory))
+            {
+                roots.Add(Path.Combine(executableDirectory, "tools"));
+                roots.Add(executableDirectory);
+            }
+        }
 
         string? Find(params string[] candidates)
         {
