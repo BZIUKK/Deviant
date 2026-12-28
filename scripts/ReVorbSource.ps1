@@ -37,6 +37,7 @@ function New-VendoredReVorbArchive([string]$VendorDirectory, [string]$ArchivePat
         $verified[$name] = $bytes
     }
     if ((Test-Path -LiteralPath $destination) -and ((Get-Item -LiteralPath $destination -Force).Attributes -band [IO.FileAttributes]::ReparsePoint)) { throw 'Unsafe ReVorb archive destination' }
+    Add-Type -AssemblyName System.IO.Compression
     Add-Type -AssemblyName System.IO.Compression.FileSystem
     $prefix = 'ReVorb-3b69589891a2200feb16beb9f082d31afed18044/'
     $temporary = $destination + '.' + [Guid]::NewGuid().ToString('N') + '.tmp'
@@ -55,7 +56,11 @@ function New-VendoredReVorbArchive([string]$VendorDirectory, [string]$ArchivePat
             } finally { $zip.Dispose() }
         } finally { $stream.Dispose() }
         Assert-VendoredReVorbArchive $temporary
-        [IO.File]::Move($temporary, $destination, $true)
+        if ($PSVersionTable.PSVersion.Major -ge 6) {
+            [IO.File]::Move($temporary, $destination, $true)
+        } else {
+            Move-Item -LiteralPath $temporary -Destination $destination -Force
+        }
     } finally {
         if (Test-Path -LiteralPath $temporary -PathType Leaf) { Remove-Item -LiteralPath $temporary }
     }
