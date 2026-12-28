@@ -1,0 +1,26 @@
+<UserControl x:Class="Deviant.Desktop.MovieActorRoleView" xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation" xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml">
+ <DockPanel Margin="10">
+  <StackPanel DockPanel.Dock="Top" Margin="0,0,0,10">
+   <TextBlock Text="Script role evidence" FontWeight="SemiBold" FontSize="18"/>
+   <TextBlock Text="Exact movie action Entity aliases, not verified character models or runtime playback. RelativeTo aliases stay separate. Unknown does not mean unused." TextWrapping="Wrap" Margin="0,4,0,8"/>
+   <WrapPanel><Button x:Name="FindSelected" Content="Find roles for selected archive clip" IsEnabled="False" Click="FindSelected_Click"/><Button Content="Cancel" Click="Cancel_Click" Margin="8,0"/><CheckBox x:Name="OtherUses" Content="Show other clips in found scripts" Margin="6,0" VerticalAlignment="Center" IsEnabled="False" Checked="OtherUses_Changed" Unchecked="OtherUses_Changed"/></WrapPanel>
+   <TextBlock Text="Or enter a bounded list of script archive ordinals (comma-separated)" Margin="0,10,0,4"/><WrapPanel><TextBox x:Name="ScriptOrdinals" Width="360" AutomationProperties.Name="Explicit script ordinals"/><Button x:Name="ReadScripts" Content="Read script roles" Click="ReadScripts_Click" Margin="8,0" IsEnabled="False"/></WrapPanel>
+   <TextBlock Text="Filter by role name, clip native ID or archive ordinal" Margin="0,10,0,3"/><TextBox x:Name="RoleFilter" TextChanged="FilterChanged" AutomationProperties.Name="Filter script role evidence"/>
+  </StackPanel>
+  <StackPanel DockPanel.Dock="Bottom" Margin="0,8,0,0">
+   <TextBlock x:Name="RoleStatus" TextWrapping="Wrap"/><WrapPanel Margin="0,6,0,0"><Button x:Name="OpenClip" Content="Open exact clip record" IsEnabled="False" Click="OpenClip_Click"/></WrapPanel>
+   <Expander x:Name="RoleProvenanceExpander" Header="Selected action provenance" Margin="0,6,0,0"><TextBox x:Name="RoleProvenance" IsReadOnly="True" TextWrapping="Wrap" VerticalScrollBarVisibility="Auto" MaxHeight="180"/></Expander>
+  </StackPanel>
+  <DataGrid x:Name="RoleRows" AutoGenerateColumns="False" IsReadOnly="True" CanUserAddRows="False" CanUserSortColumns="True" SelectionMode="Single" SelectionChanged="RowChanged" EnableRowVirtualization="True">
+   <DataGrid.Columns>
+    <DataGridTextColumn Header="Primary script role (Entity)" Binding="{Binding RoleName}" Width="2*" MinWidth="180"/>
+    <DataGridTextColumn Header="Clip ID" Binding="{Binding ClipId}" Width="90"/>
+    <DataGridTextColumn Header="Clip ordinal" Binding="{Binding ClipOrdinal}" Width="100"/>
+    <DataGridTextColumn Header="Script ordinal" Binding="{Binding ScriptOrdinal}" Width="100"/>
+    <DataGridTextColumn Header="Action byte" Binding="{Binding ActionOffset}" Width="100"/>
+    <DataGridTextColumn Header="RelativeTo role" Binding="{Binding RelativeTo}" Width="180"/>
+    <DataGridTextColumn Header="Character model" Binding="{Binding Character}" Width="130"/>
+   </DataGrid.Columns>
+  </DataGrid>
+ </DockPanel>
+</UserControl>

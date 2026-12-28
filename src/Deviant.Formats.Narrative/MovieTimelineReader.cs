@@ -18,6 +18,9 @@ public sealed record MovieTimelineAction(int Index,int StartOffset,int EndOffset
     public string? StoredScriptName { get; init; }
     // The role of the second alias varies; preserve both values without assuming scene or attachment semantics.
     public MovieAnimationAliasKeys? StoredAliasKeys { get; init; }
+    // ANIM v15 runtime+0x118, named MotionGraphSource by the native property writer.
+    public MovieTypedReference? MotionGraphSource { get; init; }
+    public int? MotionGraphSourceOffset { get; init; }
 }
 
 public sealed record MovieTimelineDocument(int MovieOffset,int ListOffset,int ListEnd,
@@ -50,36 +53,49 @@ public sealed class MovieTimelineReader
         var list=new List<MovieTimelineAction>(count);
         for(var index=0;index<count;index++)
         {
-            token.ThrowIfCancellationRequested();
-            var start=c.Position;var cls=c.Word();var sections=c.Word();
-            var label=cls switch{
-                0xfba when sections==6=>"MOVIE_PLAY_ANIM_ACTION",
-                0x10bf when sections==5=>"MOVIE_GO_TO_MOVIE_CONDITION",
-                _=>throw new InvalidDataException($"Unsupported movie action class 0x{cls:X} / {sections} sections at byte {start}.")
-            };
-            c.Tag("COM_CONT"u8,6);c.Zero(4,"nested COM_CONT references");
-            c.Tag("LOADCONT"u8,2);
-            c.Tag("SCRIPT  "u8,5);var scriptName=System.Text.Encoding.UTF8.GetString(c.String());c.Zero(4,"SCRIPT data");c.Zero(1,"SCRIPT properties");
-            c.Tag("SC_FRM_W"u8,0);c.Zero(4,"SC_FRM_W nested objects");c.Take(8);
-            c.Tag("MOVIEABC"u8,6);
-            var from=c.Finite();var middle=c.Finite();var to=c.Finite();
-            c.Take(44);
-            var optional=c.Count("MOVIEABC optional");
-            for(var i=0;i<optional;i++){token.ThrowIfCancellationRequested();c.Take(28);c.String();}
-            (MovieTypedReference Reference,MovieAnimationAliasKeys Keys)? animation=cls==0xfba?ReadAnimation(c):null;
-            var dur=to-from;
-            float? duration=from>=0&&to>=from&&float.IsFinite(dur)?dur:null;
-            list.Add(new(index,start,c.Position,cls,label,sections,from,middle,to,duration,animation?.Reference,
-                data.AsMemory(start,c.Position-start))
-                {StoredScriptName=scriptName,StoredAliasKeys=animation?.Keys});
-
+            list.Add(ReadAction(data,c,index,token));
         }
         token.ThrowIfCancellationRequested();
         var encoded=data.AsMemory(movieOffset,c.Position-movieOffset);
         return new(movieOffset,listOffset,c.Position,list.AsReadOnly(),encoded,
             Convert.ToHexString(SHA256.HashData(encoded.Span)).ToLowerInvariant());
     }
-    private static (MovieTypedReference Reference,MovieAnimationAliasKeys Keys) ReadAnimation(Cursor c)
+    /// <summary>Read exactly one explicitly located movie action, without assuming an enclosing movie list layout.</summary>
+    public MovieTimelineAction DecodeAction(uint type,ReadOnlySpan<byte> input,int actionOffset,CancellationToken token=default)
+    {
+        token.ThrowIfCancellationRequested();
+        if(type!=ScriptResourceType)throw new ArgumentException("Expected script type 4288.",nameof(type));
+        if(input.Length>MaximumInputBytes||actionOffset<0||actionOffset>=input.Length)
+            throw new InvalidDataException("Invalid bounded movie action extent.");
+        var data=input.ToArray();return ReadAction(data,new Cursor(data,actionOffset),0,token);
+    }
+    private static MovieTimelineAction ReadAction(byte[] data,Cursor c,int index,CancellationToken token)
+    {
+        token.ThrowIfCancellationRequested();
+        var start=c.Position;var cls=c.Word();var sections=c.Word();
+        var label=cls switch{
+                0xfba when sections==6=>"MOVIE_PLAY_ANIM_ACTION",
+                0x10bf when sections==5=>"MOVIE_GO_TO_MOVIE_CONDITION",
+                _=>throw new InvalidDataException($"Unsupported movie action class 0x{cls:X} / {sections} sections at byte {start}.")
+        };
+        c.Tag("COM_CONT"u8,6);c.Zero(4,"nested COM_CONT references");
+        c.Tag("LOADCONT"u8,2);
+        c.Tag("SCRIPT  "u8,5);var scriptName=System.Text.Encoding.UTF8.GetString(c.String());c.Zero(4,"SCRIPT data");c.Zero(1,"SCRIPT properties");
+        c.Tag("SC_FRM_W"u8,0);c.Zero(4,"SC_FRM_W nested objects");c.Take(8);
+        c.Tag("MOVIEABC"u8,6);
+        var from=c.Finite();var middle=c.Finite();var to=c.Finite();
+        c.Take(44);
+        var optional=c.Count("MOVIEABC optional");
+        for(var i=0;i<optional;i++){token.ThrowIfCancellationRequested();c.Take(28);c.String();}
+        (MovieTypedReference Reference,MovieAnimationAliasKeys Keys,MovieTypedReference? Graph,int? GraphOffset)? animation=cls==0xfba?ReadAnimation(c):null;
+        var dur=to-from;
+        float? duration=from>=0&&to>=from&&float.IsFinite(dur)?dur:null;
+        return new(index,start,c.Position,cls,label,sections,from,middle,to,duration,animation?.Reference,
+                data.AsMemory(start,c.Position-start))
+                {StoredScriptName=scriptName,StoredAliasKeys=animation?.Keys,MotionGraphSource=animation?.Graph,MotionGraphSourceOffset=animation?.GraphOffset};
+
+    }
+    private static (MovieTypedReference Reference,MovieAnimationAliasKeys Keys,MovieTypedReference? Graph,int? GraphOffset) ReadAnimation(Cursor c)
     {
         c.Tag("MPAA_CHK"u8,18);var raw=c.Take(30);
         var keys=new MovieAnimationAliasKeys(BinaryPrimitives.ReadUInt64LittleEndian(raw),BinaryPrimitives.ReadUInt64LittleEndian(raw[8..]));
@@ -88,10 +104,12 @@ public sealed class MovieTimelineReader
             throw new InvalidDataException("Unqualified cinematic nested animation class.");
         c.Tag("ANIM_CHK"u8,15);
         var result=new MovieTypedReference(c.Word(),c.Word());
-        c.Take(43);c.String();c.Take(14);c.String();c.Take(1);
+        c.Take(43);c.String();c.Take(6);
+        var graphOffset=c.Position;var graph=new MovieTypedReference(c.Word(),c.Word());
+        c.String();c.Take(1);
         c.Zero(4,"ANIM_CHK embedded object");c.Take(16);
         c.Zero(4,"MPAA_CHK optional array");
-        return (result,keys);
+        return graph.Type==0&&graph.Id==0?(result,keys,null,null):(result,keys,graph,graphOffset);
     }
     public static MovieReferenceResolution ResolveAnimation(MovieTypedReference reference,string indexContentId,
         IEnumerable<MovieArchiveTarget> candidates)

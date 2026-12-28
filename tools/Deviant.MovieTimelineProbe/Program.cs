@@ -8,7 +8,7 @@ var reader=new MovieTimelineReader();
 var passed=0;
 void Check(bool v,string name){if(!v)throw new InvalidOperationException(name);Console.WriteLine($"PASS {name}");passed++;}
 void Reject(Action a,string name){try{a();}catch(InvalidDataException){Check(true,name);return;}throw new InvalidOperationException(name);}
-byte[] Fixture(uint cls=0x10bf,float end=3,bool optional=false)
+byte[] Fixture(uint cls=0x10bf,float end=3,bool optional=false,uint graphType=0,uint graphId=0)
 {
  using var m=new MemoryStream();using var w=new BinaryWriter(m);
  void T(ReadOnlySpan<byte> t,uint v){w.Write(t);w.Write(v);}
@@ -23,7 +23,7 @@ byte[] Fixture(uint cls=0x10bf,float end=3,bool optional=false)
  {
   T("MPAA_CHK"u8,18);w.Write(123ul);w.Write(456ul);w.Write(new byte[14]);w.Write(0xfa2u);w.Write(0xfa2u);w.Write(1u);
   T("ANIM_CHK"u8,15);w.Write(2033u);w.Write(42u);w.Write(new byte[43]);w.Write(0u);
-  w.Write(new byte[14]);w.Write(0u);w.Write((byte)0);w.Write(0u);w.Write(new byte[16]);w.Write(0u);
+  w.Write(new byte[6]);w.Write(graphType);w.Write(graphId);w.Write(0u);w.Write((byte)0);w.Write(0u);w.Write(new byte[16]);w.Write(0u);
  }
  w.Flush();return m.ToArray();
 }
@@ -33,6 +33,14 @@ Check(reader.Decode(4288,Fixture(end:-1),0).Actions[0].StoredDuration is null,"n
 sample=Fixture(optional:true);Check(reader.Decode(4288,sample,0).EncodedMovieList.Span.SequenceEqual(sample),"optional unknown bytes preserved");
 sample=Fixture(cls:0xfba);var action=reader.Decode(4288,sample,0).Actions[0];
 Check(action.AnimationReference==new MovieTypedReference(2033,42)&&action.NativeClass=="MOVIE_PLAY_ANIM_ACTION","embedded typed animation reference");
+Check(action.MotionGraphSource is null,"zero MotionGraphSource is absent, not a fabricated graph");
+var withGraph=Fixture(cls:0xfba,graphType:15000,graphId:17);
+var namedAction=reader.Decode(4288,withGraph,0).Actions.Single();
+Check(namedAction.MotionGraphSource==new MovieTypedReference(15000,17)&&namedAction.MotionGraphSourceOffset is int graphOffset&&BinaryPrimitives.ReadUInt32LittleEndian(withGraph.AsSpan(graphOffset+4))==17,"stored MotionGraphSource typed pair and exact offset");
+var one=reader.DecodeAction(4288,withGraph,namedAction.StartOffset);
+Check(one.EndOffset==namedAction.EndOffset&&one.MotionGraphSource==namedAction.MotionGraphSource&&one.EncodedAction.Span.SequenceEqual(namedAction.EncodedAction.Span),"explicit single movie action shares exact native parser");
+Check(reader.Decode(4288,Fixture(cls:0xfba,graphType:2033,graphId:19),0).Actions.Single().MotionGraphSource==new MovieTypedReference(2033,19),"unknown typed graph source is preserved, not cast into graph namespace");
+Reject(()=>reader.DecodeAction(4288,withGraph[..^1],namedAction.StartOffset),"truncated explicit action rejected");
 var reference=action.AnimationReference!.Value;
 Check(MovieTimelineReader.ResolveAnimation(reference,"idx",[new("idx",1,2033,42),new("idx",2,2212,42),new("other",3,2033,42)]).Candidates.Single().Ordinal==1,"typed unique excludes wrong namespace/type");
 Check(MovieTimelineReader.ResolveAnimation(reference,"idx",[]).Status==MovieReferenceStatus.Missing,"missing typed candidate");

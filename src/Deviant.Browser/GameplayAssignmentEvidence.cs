@@ -1,0 +1,111 @@
+using System.Buffers.Binary;
+using System.Security.Cryptography;
+using Deviant.Assets;
+using Deviant.Core;
+
+namespace Deviant.Browser;
+
+public sealed record GameplayAssignedModel(ResourceIdentity Catalog, ResourceIdentity SourceRig,
+    uint CatalogId, uint SkeletonId, ResourceIdentity Database, uint DatabaseId,
+    ResourceIdentity Graph, uint GraphId,string GraphSha256)
+{
+    public string ModelLabel => $"Character {SkeletonId} (catalog {CatalogId})";
+}
+
+public sealed record GameplayAssignmentResult(IReadOnlyList<GameplayAssignedModel> Assignments,
+    IReadOnlyList<string> Warnings);
+
+/// <summary>Only the catalog-source models and graphs captured from same-owner native animation states.
+/// This is observed graph assignment, not exact dynamic rig equivalence or all clip playback.
+/// Revalidate every archived record before showing the pinned evidence.</summary>
+public static class GameplayAssignmentEvidence
+{
+    public const string IndexSha256="e1a97a33ae8c9e651266dc2370aa5e18b64db697bc83b77f16c84031b62c36a4";
+    private sealed record Model(uint CatalogId,long CatalogOrdinal,uint ContainerId,long ContainerOrdinal,
+        uint SkeletonId,int Child,string CatalogSha,string SkeletonSha);
+    private sealed record Database(uint Id,long Ordinal,uint GraphId,long GraphOrdinal,string Sha,string GraphSha);
+    private static readonly Model[] Models=[
+        new(141,5142,283,5143,28,83,"3E54A2B33FEBDC1A94490666F063DDF998CE0C4CDB49A003FCFFF0D77E80B72C","D6569E189C098ABC004293731F9356EA19EFD018D08662D0A46924C96C26427F"),
+        new(300,5728,623,5729,203,71,"4C99821F2B68522E58C7741663A80528A32481ED29D4DECEFF896B569C424EED","B5BF8B5583967FEC83D2FB9665ECC1D8026F227AAB088E6224AC81926E8EC318"),
+        new(892,29797,1880,29798,273,109,"07B0F6974E5AF4F8BDA46A87C7E4929D10D29714C59056CC93029A8C7350D9F8","8CAFAE75BE65348C80653D927434A43D915A576CD0DADDA5884EFDCCB3DA5E5A"),
+        new(2043,6954,4397,6955,563,74,"F3E90C2AABA2CAFD1301654C605FC203592EC3AC20AFA371EE7D06FCF8EFBD86","6CF7F2AC195AAFDB2E19757B68354329260FF46D539873093AB5ED1EBB3D1014")];
+    private static readonly Database[] Databases=[
+        new(2,9169,2,9171,"C6A71845CBABE4B4118110569E51D40FE98B29647EB2C546F1D01D3C559EF36B","9B9A5C6A82768975F1D47847E4B6A22F18BDDDB1C4A2274FCD78937BA6F6FB72"),
+        new(8,33366,7,29098,"B9D53AB9374D3E137A86F2EED297CE3CAA89225832062C3E88D17E3851163EF4","3F6EBC20883404E482CAF4AD22740C57E60FCF0749C6AC8D7A82CA89F3A239D5"),
+        new(3,9174,3,9176,"14920CAC954026E825A25FEEFD7E5BB2F4C06F1096F25C72F548DCAEB3C2BE80","128305A3F23B578EF862702FB30636D6CF5B173B1880B5FA666D06F9AF401535"),
+        new(5,9179,5,9181,"72FBC6F3170AAFFFE2CE5A740AEF85F071C3B04D3682C79103E4D38E0F034B2F","800D4DB5E6313B83CED6F9D81004BE0B6B20C14C6885032DFDBEE532EE5B83C6")];
+    // Independent read-only live receipts, Shades of Color no-save; multiple source model assignments are intentional.
+    private static readonly (uint CatalogId,uint DatabaseId)[] Observed=[(141,2),(141,8),(300,3),(892,2),(2043,5)];
+
+    public static async Task<GameplayAssignmentResult> ReadAsync(ArchiveSnapshot source,AssetMemoryBudget budget,CancellationToken token=default)
+    {
+        ArgumentNullException.ThrowIfNull(source);ArgumentNullException.ThrowIfNull(budget);
+        if(!string.Equals(source.IndexContentId,IndexSha256,StringComparison.OrdinalIgnoreCase))
+            return new([],["No verified character assignment evidence for this archive index revision."]);
+        var errors=new List<string>();var validatedModels=new Dictionary<uint,(ResourceIdentity Catalog,ResourceIdentity Rig)>();
+        var validatedDatabases=new Dictionary<uint,(ResourceIdentity Database,ResourceIdentity Graph)>();
+        var resolver=new ArchiveResourceResolver(source);
+        foreach(var model in Models)
+        {
+            token.ThrowIfCancellationRequested();
+            try
+            {
+                var c=Exact(model.CatalogOrdinal,3,model.CatalogId);var r=Exact(model.ContainerOrdinal,29,model.ContainerId);
+                using var reservation=budget.Reserve(checked(c.StoredSize+65536L),"verified model catalog evidence");
+                var bytes=await resolver.ReadAsync(new(source.IndexContentId,c.Ordinal),0,checked((int)c.StoredSize),token).ConfigureAwait(false);
+                Require(Hash(bytes)==model.CatalogSha,"model catalog source changed");
+                Require(bytes.Length>=36&&bytes.AsSpan(0,8).SequenceEqual("COM_CONT"u8)&&U32(bytes,8)==6,"unsupported model catalog");
+                var count=U32(bytes,16);Require(count<=1024&&U32(bytes,12)==4+count*9&&20+count*9+16==bytes.Length,"invalid catalog extent");
+                var companion=new List<uint>();for(int i=0;i<count;i++)if(U32(bytes,20+i*9)==29)companion.Add(U32(bytes,24+i*9));
+                Require(companion.Count==1&&companion[0]==model.ContainerId,"catalog companion is missing or ambiguous");
+                using var lease=await NativeContainerLease.OpenMetadataAsync(source,new(source.IndexContentId,r.Ordinal),budget,token).ConfigureAwait(false);
+                var rig=lease.Directory.Objects.Where(x=>x.NativeType==2013).Take(2).ToArray();
+                Require(rig.Length==1&&rig[0].NativeId==model.SkeletonId&&rig[0].ClassCount==5&&
+                    rig[0].Identity.MemberPath==$"dc-object/{model.Child}/2013/{model.SkeletonId}"&&Hash(rig[0].RawPayload.Span)==model.SkeletonSha,
+                    "catalog's sole source rig member changed");
+                lease.EnsureUnchanged();
+                validatedModels.Add(model.CatalogId,(new(source.IndexContentId,c.Ordinal),rig[0].Identity));
+            }
+            catch(OperationCanceledException){throw;}
+            catch(Exception ex) when(ex is InvalidDataException or ArchiveException or IOException or OverflowException)
+            {errors.Add($"Catalog {model.CatalogId}: {ex.Message}");}
+        }
+        foreach(var db in Databases)
+        {
+            token.ThrowIfCancellationRequested();
+            try
+            {
+                var r=Exact(db.Ordinal,4234,db.Id);var g=Exact(db.GraphOrdinal,15000,db.GraphId);
+                using var reservation=budget.Reserve(checked(r.StoredSize+65536L),"verified animation database evidence");
+                var b=await resolver.ReadAsync(new(source.IndexContentId,r.Ordinal),0,checked((int)r.StoredSize),token).ConfigureAwait(false);
+                Require(b.Length==86&&Hash(b)==db.Sha&&b.AsSpan(54,8).SequenceEqual("GMK_ANIM"u8)&&U32(b,62)==31&&U32(b,66)==16&&
+                    U32(b,70)==15000&&U32(b,74)==db.GraphId&&U32(b,78)==4241&&U32(b,82)==db.Id,"database source or typed graph reference changed");
+                Require(g.StoredSize>0&&g.StoredSize<=16*1024*1024,"graph size outside verified bound");
+                using var graphReservation=budget.Reserve(checked(g.StoredSize+65536L),"verified graph source hash");
+                var graphBytes=await resolver.ReadAsync(new(source.IndexContentId,g.Ordinal),0,checked((int)g.StoredSize),token).ConfigureAwait(false);
+                Require(Hash(graphBytes)==db.GraphSha,"graph source changed");
+                validatedDatabases.Add(db.Id,(new(source.IndexContentId,r.Ordinal),new(source.IndexContentId,g.Ordinal)));
+            }
+            catch(OperationCanceledException){throw;}
+            catch(Exception ex) when(ex is InvalidDataException or ArchiveException or IOException or OverflowException)
+            {errors.Add($"Database {db.Id}: {ex.Message}");}
+        }
+        var result=new List<GameplayAssignedModel>();
+        foreach(var link in Observed)
+        {
+            if(!validatedModels.TryGetValue(link.CatalogId,out var m)||!validatedDatabases.TryGetValue(link.DatabaseId,out var d))continue;
+            var md=Models.Single(x=>x.CatalogId==link.CatalogId);var db=Databases.Single(x=>x.Id==link.DatabaseId);
+            result.Add(new(m.Catalog,m.Rig,md.CatalogId,md.SkeletonId,d.Database,db.Id,d.Graph,db.GraphId,db.GraphSha));
+        }
+        return new(result.AsReadOnly(),errors.AsReadOnly());
+        ResourceRecord Exact(long ordinal,uint type,uint id)
+        {
+            var matches=source.Records.Where(r=>r.Type==type&&r.Id==id).Take(2).ToArray();
+            Require(matches.Length==1&&matches[0].Ordinal==ordinal&&matches[0].Validity==ResourceValidity.Valid,"missing or ambiguous archive identity");
+            return matches[0];
+        }
+    }
+    private static uint U32(byte[] bytes,int offset)=>BinaryPrimitives.ReadUInt32LittleEndian(bytes.AsSpan(offset));
+    private static string Hash(ReadOnlySpan<byte> bytes)=>Convert.ToHexString(SHA256.HashData(bytes));
+    private static void Require(bool ok,string diagnostic){if(!ok)throw new InvalidDataException(diagnostic);}
+}

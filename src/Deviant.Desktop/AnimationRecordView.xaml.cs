@@ -39,8 +39,9 @@ public partial class AnimationRecordView : UserControl, IAsyncDisposable
     private int tablePageOffset;
     private string advancedBase = "";
 
-    public AnimationRecordView() => InitializeComponent();
+    public AnimationRecordView() { InitializeComponent(); ScriptRoleView.OpenClipProvider=async identity=>{InspectorTabs.SelectedItem=RawRecordsTab;await SelectResourceAsync(identity);}; }
     public GameplayAnimationGraphView GameplayGraph => GameplayGraphView;
+    public MovieActorRoleView ScriptRoles => ScriptRoleView;
     public event EventHandler? SelectedResourceChanged;
     public ResourceIdentity? SelectedIdentity => (Rows.SelectedItem as AnimationResourceChoice)?.Identity;
     public string? SelectedLabel => (Rows.SelectedItem as AnimationResourceChoice)?.Label;
@@ -58,7 +59,7 @@ public partial class AnimationRecordView : UserControl, IAsyncDisposable
         workspaceCancellation.Cancel(); workspaceCancellation.Dispose(); workspaceCancellation = new();
         loadCancellation?.Cancel(); selectionCancellation?.Cancel(); queryCancellation?.Cancel(); jobCancellation?.Cancel();
         ++selectionGeneration; ++queryGeneration;
-        snapshot = null; CameraActionInspector.Bind(null); MovieTimelineInspector.Bind(null); GameplayGraphView.Bind(null); resources = matches = []; pageOffset = 0;
+        snapshot = null; CameraActionInspector.Bind(null); MovieTimelineInspector.Bind(null); GameplayGraphView.Bind(null); ScriptRoleView.Bind(null); resources = matches = []; pageOffset = 0;
         updating = true;
         try { Rows.ItemsSource = null; Search.Text = ""; ClearDetails(); }
         finally { updating = false; }
@@ -81,7 +82,7 @@ public partial class AnimationRecordView : UserControl, IAsyncDisposable
             }, own.Token);
             own.Token.ThrowIfCancellationRequested();
             if (generation != loadGeneration) return;
-            snapshot = source; CameraActionInspector.Bind(source); MovieTimelineInspector.Bind(source); resources = matches = choices; RenderPage(); GameplayGraphView.Bind(source,budget); InspectorTabs.SelectedItem=NamedGameplayTab;
+            snapshot = source; CameraActionInspector.Bind(source); MovieTimelineInspector.Bind(source); resources = matches = choices; RenderPage(); GameplayGraphView.Bind(source,budget); ScriptRoleView.Bind(source,budget); InspectorTabs.SelectedItem=NamedGameplayTab;
             Status.Text = $"{resources.Length:N0} animations";
         }
         catch (OperationCanceledException) { if (generation == loadGeneration) Status.Text = "Cancelled"; }
@@ -145,7 +146,7 @@ public partial class AnimationRecordView : UserControl, IAsyncDisposable
         selectionCancellation = CancellationTokenSource.CreateLinkedTokenSource(token, lifetime.Token);
         var own = selectionCancellation; var generation = ++selectionGeneration;
         var source = snapshot; var choice = Rows.SelectedItem as AnimationResourceChoice;
-        ClearDetails(); SelectedName.Text = choice?.Label ?? "Select an animation";
+        ClearDetails(); ScriptRoleView.SetSelectedClip(choice?.Identity); SelectedName.Text = choice?.Label ?? "Select an animation";
         SelectedResourceChanged?.Invoke(this, EventArgs.Empty);
         if (source is null || choice is null) { selectionCancellation = null; own.Dispose(); return; }
         if (ReferenceEquals(InspectorTabs.SelectedItem, NamedGameplayTab)) InspectorTabs.SelectedItem = RawRecordsTab;
@@ -273,7 +274,7 @@ public partial class AnimationRecordView : UserControl, IAsyncDisposable
         var previous = updating; updating = true;
         try
         {
-            EventInspector.Bind(null,null); decoded = null; profile = AnimationReadProfile.FramedRecords; advancedBase = ""; tablePageOffset = 0;
+            EventInspector.Bind(null,null); ScriptRoleView.SetSelectedClip(null); decoded = null; profile = AnimationReadProfile.FramedRecords; advancedBase = ""; tablePageOffset = 0;
             Sections.ItemsSource = Words.ItemsSource = TableRows.ItemsSource = TableSelect.ItemsSource = null;
             TablesToggle.IsEnabled = false; TablesToggle.IsChecked = false; TableTab.Visibility = Visibility.Collapsed;
             if (ReferenceEquals(InspectorTabs.SelectedItem, TableTab)) InspectorTabs.SelectedIndex = 0;
@@ -329,20 +330,20 @@ public partial class AnimationRecordView : UserControl, IAsyncDisposable
     }
 
     private void Cancel_Click(object sender, RoutedEventArgs e)
-    { EventInspector.Cancel(); CameraActionInspector.Cancel(); MovieTimelineInspector.Cancel(); GameplayGraphView.Cancel(); loadCancellation?.Cancel(); selectionCancellation?.Cancel(); queryCancellation?.Cancel(); jobCancellation?.Cancel(); }
+    { EventInspector.Cancel(); CameraActionInspector.Cancel(); MovieTimelineInspector.Cancel(); GameplayGraphView.Cancel(); ScriptRoleView.Cancel(); loadCancellation?.Cancel(); selectionCancellation?.Cancel(); queryCancellation?.Cancel(); jobCancellation?.Cancel(); }
     public async Task ClearAsync()
     {
         ++loadGeneration; ++selectionGeneration; ++queryGeneration;
         workspaceCancellation.Cancel();
         loadCancellation?.Cancel(); selectionCancellation?.Cancel(); queryCancellation?.Cancel(); jobCancellation?.Cancel();
-        snapshot = null; CameraActionInspector.Bind(null); MovieTimelineInspector.Bind(null); GameplayGraphView.Bind(null); resources = matches = []; pageOffset = 0;
+        snapshot = null; CameraActionInspector.Bind(null); MovieTimelineInspector.Bind(null); GameplayGraphView.Bind(null); ScriptRoleView.Bind(null); resources = matches = []; pageOffset = 0;
         updating = true;
         try { Rows.ItemsSource = null; Search.Text = ""; ClearDetails(); Page.Text = ""; Status.Text = ""; Previous.IsEnabled = Next.IsEnabled = false; }
         finally { updating = false; }
         SelectedResourceChanged?.Invoke(this, EventArgs.Empty);
         var job = activeJob;
         if (job is not null) try { await job; } catch (Exception) { }
-        await GameplayGraphView.WaitForIdleAsync();
+        await GameplayGraphView.WaitForIdleAsync(); await ScriptRoleView.WaitForIdleAsync();
         await decodeGate.WaitAsync(); decodeGate.Release();
     }
     public async ValueTask DisposeAsync() { lifetime.Cancel(); await ClearAsync(); }

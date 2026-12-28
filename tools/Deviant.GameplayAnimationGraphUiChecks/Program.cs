@@ -40,20 +40,59 @@ class Program
     await graph.LoadGraphAsync(9171);
     if(graph.VisibleRows.Count!=421||graph.VisibleRows.First(x=>x.RowIndex==0).Name!="STD_COFFEECYC")throw new Exception("Graph replacement or name projection failed.");
     await graph.LoadGraphAsync(29095);
+    var sortGrid=(DataGrid)graph.FindName("GraphRows");
+    var sortView=CollectionViewSource.GetDefaultView(sortGrid.ItemsSource);
+    sortView.SortDescriptions.Add(new SortDescription(nameof(GameplayAnimationGraphView.Row.Name),ListSortDirection.Descending));
+    var chosen=graph.VisibleRows.Single(r=>r.Name=="TOWALK135R"&&r.ClipId==3718);
+    sortGrid.SelectedItem=chosen;
+    graph.Filter="TOWALK135R";
+    var filteredView=CollectionViewSource.GetDefaultView(sortGrid.ItemsSource);
+    if(filteredView.SortDescriptions.Count!=1||filteredView.SortDescriptions[0].Direction!=ListSortDirection.Descending||!ReferenceEquals(sortGrid.SelectedItem,chosen))throw new Exception("Sort or exact selected use was lost during filter.");
+    var provenance=(TextBox)graph.FindName("Provenance");
+    if(!provenance.Text.Contains("dc-object/75/2033/3718")||!provenance.Text.Contains("row 180"))throw new Exception("Selected use provenance no longer identifies the exact named member and graph row.");
+    graph.Filter="";
+    if(CollectionViewSource.GetDefaultView(sortGrid.ItemsSource).SortDescriptions.Count!=1||!ReferenceEquals(sortGrid.SelectedItem,chosen))throw new Exception("Sort or exact selected usage was lost while clearing filter.");
+    graph.Filter="no-such-clip-qa";
+    if(sortGrid.SelectedItem is not null||provenance.Text!="")throw new Exception("Excluded exact selection retained stale provenance.");
     graph.Filter="TOWALK135R";
     var known=graph.VisibleRows.Where(r=>r.ClipId==3718).ToArray();
     if(known.Length!=2||known.Any(r=>r.Evidence.Selector is not {ContainerOrdinal:29096,NativeId:3718,ExactMemberPath:"dc-object/75/2033/3718"}))throw new Exception("Named clip locator was not exact.");
     var grid=(DataGrid)graph.FindName("GraphRows");
-    var sorted=CollectionViewSource.GetDefaultView(grid.ItemsSource);sorted.SortDescriptions.Add(new SortDescription(nameof(GameplayAnimationGraphView.Row.Name),ListSortDirection.Ascending));
+    var sorted=CollectionViewSource.GetDefaultView(grid.ItemsSource);sorted.SortDescriptions.Clear();sorted.SortDescriptions.Add(new SortDescription(nameof(GameplayAnimationGraphView.Row.Name),ListSortDirection.Ascending));
     var first=sorted.Cast<GameplayAnimationGraphView.Row>().First();
     if(first.Name!=graph.VisibleRows.Select(r=>r.Name).OrderBy(n=>n,StringComparer.CurrentCulture).First())throw new Exception("Name sort failed.");
+    var foreign=await GameplayAssignmentEvidence.ReadAsync(snapshot with{IndexContentId="foreign"},budget);
+    if(foreign.Assignments.Count!=0||foreign.Warnings.Count!=1)throw new Exception("Foreign archive inherited live assignments.");
+    var duplicateRows=snapshot.Records.ToArray();duplicateRows[0]=duplicateRows[0] with {Type=3,Id=141};
+    var duplicate=await GameplayAssignmentEvidence.ReadAsync(snapshot with {Records=duplicateRows},budget);
+    if(duplicate.Assignments.Count!=3||duplicate.Assignments.Any(a=>a.CatalogId==141)||duplicate.Warnings.Count!=1)throw new Exception("Ambiguous catalog was accepted or independently valid assignments lost.");
+    var modifiedGraph=snapshot.Records.ToArray();modifiedGraph[9171]=modifiedGraph[9171] with {StoredSize=modifiedGraph[9171].StoredSize-1};
+    var changed=await GameplayAssignmentEvidence.ReadAsync(snapshot with{Records=modifiedGraph},budget);
+    if(changed.Assignments.Count!=3||changed.Assignments.Any(a=>a.GraphId==2)||changed.Warnings.Count!=1)throw new Exception("Modified graph source inherited evidence or independently valid assignments lost.");
+    await graph.LoadVerifiedAssignmentsAsync();
+    if(graph.VerifiedAssignments.Count!=5||graph.AssignedModels.Count!=4)throw new Exception("Actual assignment source validation failed: "+((TextBlock)graph.FindName("AssignmentStatus")).Text);
+    var rig28=graph.VerifiedAssignments.First(a=>a.CatalogId==141).SourceRig;
+    var rig203=graph.VerifiedAssignments.First(a=>a.CatalogId==300).SourceRig;
+    graph.SelectAssignedModels([rig28]);if(!graph.GraphChoices.Select(c=>c.Ordinal).Order().SequenceEqual(new[]{9171L,29098L}))throw new Exception("One source model must retain both distinct observed graphs.");
+    graph.SelectAssignedModels([rig28,rig203]);if(!graph.GraphChoices.Select(c=>c.Ordinal).Order().SequenceEqual(new[]{9171L,9176L,29098L}))throw new Exception("Multiple source models did not union graph choices.");
+    await graph.LoadGraphAsync(9171);
+    if(graph.VisibleRows.Count!=421||graph.VisibleRows.Any(r=>!r.Character.Contains("Character 28 (catalog 141)")||!r.Character.Contains("Character 273 (catalog 892)")))throw new Exception("Shared graph source models did not retain both independent observed assignments.");
+    var assignedClip=graph.VisibleRows.First(r=>r.Evidence.Selector is not null);sortGrid.SelectedItem=assignedClip;
+    if(!provenance.Text.Contains("dc-object/83/2013/28")||!provenance.Text.Contains("Dynamic rig identity not verified")||!provenance.Text.Contains(assignedClip.Evidence.ClipIdentity!.MemberPath!))throw new Exception("Assigned model and exact selected clip provenance not independent.");
+    graph.Filter="Character 28";if(graph.VisibleRows.Count!=421)throw new Exception("Source model filter failed.");
+    graph.SelectAssignedModels([]);await graph.LoadGraphAsync(29095);if(graph.VisibleRows.Any(r=>r.Character!="Unknown"))throw new Exception("Unobserved graph acquired assignment.");
     if(args.Length>1){
       Directory.CreateDirectory(args[1]);
       foreach(bool light in new[]{true,false}){
         ApplyTheme(light);
         // New detached control after theme application, not a stale cached visual.
         var capture=new AnimationRecordView();await capture.LoadAsync(snapshot,default,budget);
-        await capture.GameplayGraph.LoadGraphAsync(29095);capture.GameplayGraph.Filter="TOWALK135R";
+        ((TabControl)capture.FindName("InspectorTabs")).SelectedItem=capture.FindName("NamedGameplayTab");
+        await capture.GameplayGraph.LoadVerifiedAssignmentsAsync();
+        ((Expander)capture.GameplayGraph.FindName("AssignmentExpander")).IsExpanded=true;
+        var model=capture.GameplayGraph.VerifiedAssignments.First(a=>a.CatalogId==141).SourceRig;
+        capture.GameplayGraph.SelectAssignedModels([model]);
+        await capture.GameplayGraph.LoadGraphAsync(9171);capture.GameplayGraph.Filter="STD_COFFEE";
         var captureGrid=(DataGrid)capture.GameplayGraph.FindName("GraphRows");
         CollectionViewSource.GetDefaultView(captureGrid.ItemsSource).SortDescriptions.Add(new SortDescription(nameof(GameplayAnimationGraphView.Row.Name),ListSortDirection.Ascending));
         capture.SetResourceReference(Control.BackgroundProperty,"WindowBackground");
@@ -61,13 +100,13 @@ class Program
         await dispatcher.InvokeAsync(()=>{},DispatcherPriority.Render);
         var bmp=new RenderTargetBitmap(1600,900,96,96,PixelFormats.Pbgra32);bmp.Render(capture);
         var enc=new PngBitmapEncoder();enc.Frames.Add(BitmapFrame.Create(bmp));
-        using(var file=File.Create(Path.Combine(args[1],light?"NamedGameplayClips-Light.png":"NamedGameplayClips-Dark.png")))enc.Save(file);
+        using(var file=File.Create(Path.Combine(args[1],light?"VerifiedAssignments-Light.png":"VerifiedAssignments-Dark.png")))enc.Save(file);
         await capture.DisposeAsync();
       }
     }
-    await view.ClearAsync();if(graph.VisibleRows.Count!=0||graph.GraphChoices.Count!=0)throw new Exception("Workspace clear retained graph data.");
+    await view.ClearAsync();if(graph.VisibleRows.Count!=0||graph.GraphChoices.Count!=0||graph.AssignedModels.Count!=0||graph.VerifiedAssignments.Count!=0)throw new Exception("Workspace clear retained graph data.");
     await view.DisposeAsync();if(budget.UsedBytes!=0)throw new Exception("Graph budget did not release.");
-    Console.WriteLine("12 actual WPF Animations view checks passed (hidden; no window shown).");exit=0;
+    Console.WriteLine("26 actual WPF Animations view checks passed (hidden; no window shown).");exit=0;
    }catch(Exception error){Console.Error.WriteLine(error);}finally{theme.GetMethod("Dispose",BindingFlags.Public|BindingFlags.Static)!.Invoke(null,null);app.Shutdown(exit);}
   });app.Run();Environment.ExitCode=exit;
  }

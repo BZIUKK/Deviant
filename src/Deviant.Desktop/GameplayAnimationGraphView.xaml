@@ -2,9 +2,16 @@
  <DockPanel Margin="10">
   <StackPanel DockPanel.Dock="Top" Margin="0,0,0,10">
    <TextBlock Text="Named gameplay clips" FontWeight="SemiBold" FontSize="18"/>
-   <TextBlock Text="Names are stored gameplay graph-node labels, not recovered original filenames. Character assignment is not verified." TextWrapping="Wrap" Margin="0,4,0,8"/>
+   <TextBlock Text="Names are stored gameplay graph-node labels, not original filenames. Verified assignments describe catalog-source models observed with an assigned graph, not every clip played." TextWrapping="Wrap" Margin="0,4,0,8"/>
+   <Expander x:Name="AssignmentExpander" Header="Verified character assignments (optional)" Margin="0,0,0,6">
+    <StackPanel>
+     <WrapPanel><Button x:Name="LoadAssignments" Content="Load verified assignments" Click="LoadAssignments_Click" Margin="0,0,8,0"/><Button Content="Clear selection" Click="ClearAssignments_Click"/></WrapPanel>
+     <TextBlock x:Name="AssignmentStatus" Text="Select one or more source models to filter available graphs. Unverified associations remain unknown." TextWrapping="Wrap" Margin="0,4,0,3"/>
+     <ListBox x:Name="AssignmentModels" SelectionMode="Multiple" DisplayMemberPath="Label" SelectionChanged="AssignmentSelectionChanged" MaxHeight="102" AutomationProperties.Name="Verified character source model filter"/>
+    </StackPanel>
+   </Expander>
    <WrapPanel><ComboBox x:Name="GraphSelect" Width="230" Margin="0,0,8,0" DisplayMemberPath="Label" SelectionChanged="GraphChanged" AutomationProperties.Name="Gameplay animation graph"/><Button x:Name="LoadGraph" Content="Load clip names" IsEnabled="False" Click="Load_Click" Margin="0,0,8,0"/><Button Content="Cancel" Click="Cancel_Click"/></WrapPanel>
-   <TextBlock Text="Filter by label or clip ID" Margin="0,10,0,3"/><TextBox x:Name="FilterBox" TextChanged="FilterChanged" AutomationProperties.Name="Filter named gameplay clips"/>
+   <TextBlock Text="Filter by graph label, clip ID or source model" Margin="0,10,0,3"/><TextBox x:Name="FilterBox" TextChanged="FilterChanged" AutomationProperties.Name="Filter named gameplay clips"/>
   </StackPanel>
   <StackPanel DockPanel.Dock="Bottom" Margin="0,8,0,0">
    <TextBlock x:Name="GraphStatus" TextWrapping="Wrap"/>
@@ -18,7 +25,7 @@
     <DataGridTextColumn Header="Frames" Binding="{Binding Frames}" Width="68"/>
     <DataGridTextColumn Header="Primary track rows" Binding="{Binding TrackRows}" Width="125"/>
     <DataGridTextColumn Header="Uses in graph" Binding="{Binding Uses}" Width="100"/>
-    <DataGridTextColumn Header="Character" Binding="{Binding Character}" Width="110"/>
+    <DataGridTextColumn Header="Assigned source models" Binding="{Binding Character}" Width="230"><DataGridTextColumn.ElementStyle><Style TargetType="TextBlock"><Setter Property="TextWrapping" Value="Wrap"/><Setter Property="VerticalAlignment" Value="Center"/></Style></DataGridTextColumn.ElementStyle></DataGridTextColumn>
     <DataGridTextColumn Header="Evidence" Binding="{Binding Status}" Width="180"/>
    </DataGrid.Columns>
   </DataGrid>
