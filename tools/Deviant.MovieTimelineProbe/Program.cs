@@ -47,6 +47,14 @@ catch(OperationCanceledException){Check(true,"honor cancellation");}
 Check(typeof(MovieTimelineAction).GetProperty("StoredAliasKeys") is not null,"movie actions expose stored alias keys");
 Check(action.StoredAliasKeys==new MovieAnimationAliasKeys(123,456),"both 64-bit animation action aliases preserved");
 byte[] Number(uint hash,ulong value){using var m=new MemoryStream();using var w=new BinaryWriter(m);w.Write((byte)0xB1);w.Write(hash);w.Write(value);return m.ToArray();}
+byte[] ShortInteger(uint hash,long value,int width)
+{
+    using var m=new MemoryStream();using var w=new BinaryWriter(m);
+    w.Write(width switch {1=>(byte)0x81,2=>(byte)0x91,4=>(byte)0xA1,_=>throw new ArgumentOutOfRangeException(nameof(width))});
+    w.Write(hash);
+    if(width==1)w.Write(unchecked((sbyte)value));else if(width==2)w.Write(unchecked((short)value));else w.Write(unchecked((int)value));
+    return m.ToArray();
+}
 byte[] String(uint hash,string text){using var m=new MemoryStream();using var w=new BinaryWriter(m);var b=System.Text.Encoding.UTF8.GetBytes(text);w.Write((byte)0x83);w.Write(hash);w.Write((uint)b.Length);w.Write(b);return m.ToArray();}
 byte[] Obj(params byte[][] values)=>Container(0x88,0,values);
 byte[] Array(uint hash,params byte[][] values)=>Container(0x89,hash,values);
@@ -91,7 +99,7 @@ byte[] Nested(byte[][] keys,uint outerMarker=0x093609D3,uint innerMarker=0x08E0A
     var inner=new List<byte[]>{Number(0x0069ED58,0x050DC364),Number(0x04F8E898,innerMarker),Number(0x0004EBF4,999)};
     inner.AddRange(keys);
     if(unknown)inner.Add(String(0xFEEDD00D,"harmless new property"));
-    var innerObjects=new List<byte[]>{Obj(inner.ToArray()),Obj(Number(0x0069ED58,0x050DC364),Number(0x04F8E898,0x0DDDAA74),Number(0x090BADA4,9999))};
+    var innerObjects=new List<byte[]>{Obj(inner.ToArray()),Obj(Number(0x0069ED58,0x050DC364),Number(0x04F8E898,0x0DDDAA74),Number(0x090BADA4,9999),String(0x0A65ACB4,"UnrelatedFallbackContext"))};
     if(duplicateBranch)innerObjects.Add(Obj(inner.ToArray()));
     return Array(0x076023F3,Obj(Number(0x04F8E898,outerMarker),Array(0x08FD4173,innerObjects.ToArray())));
 }
@@ -115,6 +123,27 @@ Check(Raw(Trailer()).Status==MovieAliasNestedKeyStatus.Unavailable,"missing opti
 Check(Evidence(Trailer(nested:Nested([String(0x090BADA4,"invalid")]))).Resolve(123).Status==MovieAliasResolutionStatus.Unique,
     "malformed optional nested evidence preserves valid alias");
 
+
+MovieAliasTargetContextEvidence Context(MovieAliasNestedKeyEvidence evidence)=>evidence.Context;
+var emptyContext=Context(Raw(Trailer(nested:Nested([nestedValue,String(0x0A65ACB4,"")]))));
+Check(emptyContext.Status==MovieAliasTargetContextStatus.Text&&emptyContext.Identifier==0&&emptyContext.StoredText=="","explicit empty native Context hashes to zero without guessing");
+var namedTrailer=Trailer(nested:Nested([nestedValue,String(0x0A65ACB4,"Scene_Test")],unknown:true));
+var namedContext=Context(Raw(namedTrailer));
+Check(namedContext.Status==MovieAliasTargetContextStatus.Text&&namedContext.Identifier==78722404&&namedContext.StoredText=="Scene_Test"&&namedContext.ValueOffset is long nameOffset&&
+    System.Text.Encoding.UTF8.GetString(namedTrailer.AsSpan(checked((int)(nameOffset-100)),10))=="Scene_Test","native named Context hash and value offset");
+var numericContext=Context(Raw(Trailer(nested:Nested([nestedValue,ShortInteger(0x0A65ACB4,-5,1)]))));
+Check(numericContext.Status==MovieAliasTargetContextStatus.Numeric&&numericContext.Identifier==0xFFFFFFFFFFFFFFFB&&numericContext.StoredText is null,"native numeric Context sign extends stored signed width");
+var fullContext=Context(Raw(Trailer(nested:Nested([nestedValue,Number(0x0A65ACB4,0xAABBCCDD11223344)]))));
+Check(fullContext.Status==MovieAliasTargetContextStatus.Numeric&&fullContext.Identifier==0xAABBCCDD11223344,"native full-width numeric Context preserves exact bits");
+var utf8Context=Context(Raw(Trailer(nested:Nested([nestedValue,String(0x0A65ACB4,"D\u00e9tr\u00f3it")]))));
+Check(utf8Context.Status==MovieAliasTargetContextStatus.Text&&utf8Context.Identifier==11392996,"native Context hash uses signed serialized UTF8 bytes");
+Check(Context(Raw(Trailer(nested:Nested([nestedValue])))).Status==MovieAliasTargetContextStatus.Unavailable,"missing Context never inherits sibling fallback or fabricates zero");
+var duplicateContext=Raw(Trailer(nested:Nested([nestedValue,String(0x0A65ACB4,""),Number(0x0A65ACB4,0)])));
+Check(duplicateContext.Key==raw.Key&&Context(duplicateContext).Status==MovieAliasTargetContextStatus.Ambiguous&&Context(duplicateContext).Identifier is null,"duplicate Context rejects pair even when values coincide; ObjectId retained");
+var malformedContext=Raw(Trailer(nested:Nested([nestedValue,Container(0x88,0x0A65ACB4)])));
+Check(malformedContext.Key==raw.Key&&Context(malformedContext).Status==MovieAliasTargetContextStatus.Unavailable,"malformed optional Context preserves ObjectId");
+Check(Raw(Trailer(nested:Nested([ShortInteger(0x090BADA4,123456,4)]))).Key==123456,"native valid 32-bit ObjectId accepted");
+Check(Raw(Trailer(nested:Nested([ShortInteger(0x090BADA4,-1234,2)]))).Key==0xFFFFFFFFFFFFFB2E,"native signed 16-bit ObjectId sign extended");
 Console.WriteLine($"Synthetic gates {passed}");
 if(args.Length==0)return;
 using var census=JsonDocument.Parse(File.ReadAllText(Path.Combine(args[0],"archive.json")));

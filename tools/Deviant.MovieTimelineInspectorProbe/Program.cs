@@ -8,7 +8,10 @@ var snapshot=await new ArchiveReader().OpenAsync(args[0]);
 void Assert(bool ok,string label){if(!ok)throw new InvalidOperationException(label);Console.WriteLine($"PASS {label}");}
 Assert(snapshot.IndexContentId=="e1a97a33ae8c9e651266dc2370aa5e18b64db697bc83b77f16c84031b62c36a4","exact index identity");
 var inspector=new MovieTimelineInspector();
-var observedKeys=new Dictionary<ulong,string>();
+var observedKeys=new Dictionary<(ulong ObjectId,ulong Context),string>();
+bool IsExplicitEmptyContext(MovieAliasEntry entry,long rangeEnd)=>
+    entry.NestedKey.Context is {Status:MovieAliasTargetContextStatus.Text,Identifier:0,StoredText:""} context&&
+    context.ValueOffset>=rangeEnd;
 foreach(var ordinal in new[]{9187,9190})
 {
  var result=await inspector.ReadAsync(snapshot,new(snapshot.IndexContentId,ordinal),282,1268);
@@ -28,23 +31,30 @@ foreach(var ordinal in new[]{9187,9190})
     entries.Select(e=>e.NestedKey.Key).SequenceEqual(expected.Select(x=>(ulong?)x)),$"actual exact scoped nested references {ordinal}");
  foreach(var entry in entries)
  {
-    observedKeys.Add(entry.NestedKey.Key!.Value,entry.StoredName);
+    Assert(IsExplicitEmptyContext(entry,result.RangeEnd),$"actual explicit empty AliasTarget.Context {ordinal}");
+    observedKeys.Add((entry.NestedKey.Key!.Value,entry.NestedKey.Context.Identifier!.Value),entry.StoredName);
     Assert(entry.NestedKey.ValueOffset>=result.RangeEnd,$"nested reference lies in optional QD trailer {ordinal}");
  }
  Console.WriteLine(JsonSerializer.Serialize(new {ordinal,result.RangeStart,result.RangeEnd,result.Document.ListSha256,actions=result.Actions.Count,finite=result.Actions.Count(a=>a.Action.StoredDuration.HasValue),
  aliases=result.Actions.Take(2).Select(a=>new{a.Action.StoredScriptName,a.PrimaryAlias,a.SecondaryAlias})}));
 }
-var comparison=await inspector.ReadAsync(snapshot,new(snapshot.IndexContentId,9300),281,1294);
-Assert(comparison.AliasEvidence?.Qualified==true&&comparison.AliasEvidence.Entries.Count==90,"actual 90-alias comparison script 9300");
-var renamed=0;
-foreach(var item in observedKeys)
+foreach(var (ordinal,aliasCount) in new[]{(9300,90),(22138,89),(22152,90)})
 {
- var matches=comparison.AliasEvidence!.Entries.Where(e=>e.NestedKey.Status==MovieAliasNestedKeyStatus.Unique&&e.NestedKey.Key==item.Key).ToArray();
- Assert(matches.Length==1,$"exact independent script reference {item.Key:X16}");
- if(matches[0].StoredName!=item.Value)renamed++;
- Console.WriteLine(JsonSerializer.Serialize(new{key=$"{item.Key:X16}",origin=item.Value,comparison=matches[0].StoredName,comparisonOffset=matches[0].NestedKey.ValueOffset}));
+ var comparison=await inspector.ReadAsync(snapshot,new(snapshot.IndexContentId,ordinal),281,1294);
+ Assert(comparison.AliasEvidence?.Qualified==true&&comparison.AliasEvidence.Entries.Count==aliasCount,$"actual {aliasCount}-alias comparison script {ordinal}");
+ var renamed=0;
+ foreach(var item in observedKeys)
+ {
+  var matches=comparison.AliasEvidence!.Entries.Where(e=>e.NestedKey.Status==MovieAliasNestedKeyStatus.Unique&&
+   e.NestedKey.Key==item.Key.ObjectId&&e.NestedKey.Context.Identifier==item.Key.Context&&IsExplicitEmptyContext(e,comparison.RangeEnd)).ToArray();
+  Assert(matches.Length==1,$"exact independent AliasTarget ObjectId/Context pair {ordinal}/{item.Key.ObjectId:X16}");
+  if(matches[0].StoredName!=item.Value)renamed++;
+  Console.WriteLine(JsonSerializer.Serialize(new{ordinal,key=$"{item.Key.ObjectId:X16}",context=item.Key.Context,
+      origin=item.Value,comparison=matches[0].StoredName,comparisonOffset=matches[0].NestedKey.ValueOffset,
+      contextOffset=matches[0].NestedKey.Context.ValueOffset}));
+ }
+ Assert(renamed==2,$"exact ObjectId/Context pairs survive two renamed script-local aliases in {ordinal}");
 }
-Assert(renamed==2,"exact nested values survive two renamed script-local aliases");
 var id=new ResourceIdentity(snapshot.IndexContentId,9187);
 async Task Reject(long start,long end,string label)
 {

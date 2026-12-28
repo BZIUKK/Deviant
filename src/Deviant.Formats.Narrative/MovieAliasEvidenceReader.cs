@@ -4,10 +4,17 @@ namespace Deviant.Formats.Narrative;
 
 public enum MovieAliasResolutionStatus { NotApplicable, Unavailable, Missing, Unique, Ambiguous }
 public enum MovieAliasNestedKeyStatus { Unavailable, Unique, Ambiguous }
-public sealed record MovieAliasNestedKeyEvidence(MovieAliasNestedKeyStatus Status,ulong? Key=null,long? ValueOffset=null);
+public enum MovieAliasTargetContextStatus { Unavailable, Text, Numeric, Ambiguous }
+public sealed record MovieAliasTargetContextEvidence(MovieAliasTargetContextStatus Status,
+    ulong? Identifier=null,string? StoredText=null,long? ValueOffset=null);
+public sealed record MovieAliasNestedKeyEvidence(MovieAliasNestedKeyStatus Status,ulong? Key=null,long? ValueOffset=null)
+{
+    // Key is GCA_GAME_OBJECT AliasTarget.ObjectId, not a resolved registry entry.
+    public MovieAliasTargetContextEvidence Context { get; init; }=new(MovieAliasTargetContextStatus.Unavailable);
+}
 public sealed record MovieAliasEntry(ulong Key,string StoredName,long ValueOffset)
 {
-    // This is a stored reference-like value, not a proven scene entity or rig identifier.
+    // Serialized GC_ALIAS.AliasTarget object reference; registry target and scene/rig binding remain unresolved.
     public MovieAliasNestedKeyEvidence NestedKey { get; init; }=new(MovieAliasNestedKeyStatus.Unavailable);
 }
 public sealed record MovieAliasResolution(ulong Key,MovieAliasResolutionStatus Status,IReadOnlyList<MovieAliasEntry> Candidates);
@@ -29,10 +36,10 @@ public sealed record MovieAliasEvidence(bool Qualified,string Diagnostic,IReadOn
 /// </summary>
 public static class MovieAliasEvidenceReader
 {
-    private const uint ParentField=0x0C5D8374,KeyField=0x0004EBF4,NameField=0x005278BC;
-    private const uint OuterArray=0x076023F3,InnerArray=0x08FD4173,MarkerField=0x04F8E898,
-        InnerTypeField=0x0069ED58,NestedKeyField=0x090BADA4;
-    private const ulong OuterMarker=0x093609D3,InnerType=0x050DC364,InnerMarker=0x08E0A244;
+    private const uint ParentGuidField=0x0C5D8374,GuidField=0x0004EBF4,LabelField=0x005278BC;
+    private const uint ComponentsField=0x076023F3,AttributesField=0x08FD4173,IdHashField=0x04F8E898,
+        TypeHashField=0x0069ED58,ObjectIdField=0x090BADA4,ContextField=0x0A65ACB4;
+    private const ulong AliasComponentHash=0x093609D3,GameObjectAttributeHash=0x050DC364,AliasTargetHash=0x08E0A244;
     public static MovieAliasEvidence ReadTrailer(ReadOnlyMemory<byte> trailer,ResourceIdentity identity,SourceRevision revision,
         long offset,IReadOnlyList<SourceExtent> sources,CancellationToken token=default)
     {
@@ -57,7 +64,7 @@ public static class MovieAliasEvidenceReader
         {
             token.ThrowIfCancellationRequested();
             var fields=children[obj.NodeId].ToLookup(n=>n.PropertyNameHash);
-            var parent=fields[ParentField].ToArray();var key=fields[KeyField].ToArray();var name=fields[NameField].ToArray();
+            var parent=fields[ParentGuidField].ToArray();var key=fields[GuidField].ToArray();var name=fields[LabelField].ToArray();
             if(parent.Length!=1||key.Length!=1||name.Length!=1||parent[0].Kind!=QdPropertyValueKind.SignedInteger||
                 key[0].Kind!=QdPropertyValueKind.SignedInteger||key[0].RawValueBytes.Length!=8||
                 parent[0].NumericBits is not {} pk||key[0].NumericBits is not {} k||k==0||
@@ -74,31 +81,32 @@ public static class MovieAliasEvidenceReader
         return new(true,$"{entries.Length} script-local aliases; scene entity binding not resolved.",Array.AsReadOnly(entries));
     }
 
-    // Qualified path observed in scripts 9187, 9190 and 9300. The numeric QD hashes
-    // and raw marker values are evidence, not decoded property names or runtime semantics.
+    // GC_ALIAS.AliasTarget is a GCA_GAME_OBJECT attribute (native registration
+    // 0x1404A3510 and parser 0x1404510D0; documented with pinned binary evidence).
+    // This establishes a serialized reference, not scene/rig identity.
     private static MovieAliasNestedKeyEvidence ReadNestedKey(QdPropertyValueNode alias,
         ILookup<string,QdPropertyValueNode> children,CancellationToken token)
     {
         var unavailable=new MovieAliasNestedKeyEvidence(MovieAliasNestedKeyStatus.Unavailable);
         var ambiguous=new MovieAliasNestedKeyEvidence(MovieAliasNestedKeyStatus.Ambiguous);
-        var outerArrays=Fields(alias,OuterArray);
+        var outerArrays=Fields(alias,ComponentsField);
         if(outerArrays.Length>1)return ambiguous;
         if(outerArrays.Length!=1||outerArrays[0].Kind!=QdPropertyValueKind.Array)return unavailable;
-        var outerObjects=MatchingObjects(outerArrays[0],[(MarkerField,OuterMarker)],out var outerAmbiguous);
+        var outerObjects=MatchingObjects(outerArrays[0],[(IdHashField,AliasComponentHash)],out var outerAmbiguous);
         if(outerAmbiguous||outerObjects.Length>1)return ambiguous;
         if(outerObjects.Length!=1)return unavailable;
-        var innerArrays=Fields(outerObjects[0],InnerArray);
+        var innerArrays=Fields(outerObjects[0],AttributesField);
         if(innerArrays.Length>1)return ambiguous;
         if(innerArrays.Length!=1||innerArrays[0].Kind!=QdPropertyValueKind.Array)return unavailable;
-        var innerObjects=MatchingObjects(innerArrays[0],[(InnerTypeField,InnerType),(MarkerField,InnerMarker)],out var innerAmbiguous);
+        var innerObjects=MatchingObjects(innerArrays[0],[(TypeHashField,GameObjectAttributeHash),(IdHashField,AliasTargetHash)],out var innerAmbiguous);
         if(innerAmbiguous||innerObjects.Length>1)return ambiguous;
         if(innerObjects.Length!=1)return unavailable;
-        var keys=Fields(innerObjects[0],NestedKeyField);
+        var keys=Fields(innerObjects[0],ObjectIdField);
         if(keys.Length>1)return ambiguous;
-        if(keys.Length!=1||keys[0].Kind!=QdPropertyValueKind.SignedInteger||
-            keys[0].RawValueBytes.Length!=8||keys[0].NumericBits is not {} key||key==0||
+        if(keys.Length!=1||!TryStoredSignedId(keys[0],out var key)||key==0||
             keys[0].ValueExtent is not {} valueExtent)return unavailable;
-        return new(MovieAliasNestedKeyStatus.Unique,key,valueExtent.Offset);
+        var context=ReadContext(Fields(innerObjects[0],ContextField),token);
+        return new(MovieAliasNestedKeyStatus.Unique,key,valueExtent.Offset){Context=context};
 
         QdPropertyValueNode[] Fields(QdPropertyValueNode owner,uint hash)=>
             children[owner.NodeId].Where(n=>n.PropertyNameHash==hash).ToArray();
@@ -123,5 +131,36 @@ public static class MovieAliasEvidenceReader
             }
             return matches.ToArray();
         }
+    }
+
+    private static bool TryStoredSignedId(QdPropertyValueNode node,out ulong value)
+    {
+        value=0;
+        if(node.Kind!=QdPropertyValueKind.SignedInteger||
+            node.RawValueBytes.Length is not (1 or 2 or 4 or 8)||node.SignedIntegerValue is not {} signed)return false;
+        // The native compact integer reader sign extends 8/16/32-bit encodings.
+        value=unchecked((ulong)signed);return true;
+    }
+
+    private static MovieAliasTargetContextEvidence ReadContext(QdPropertyValueNode[] fields,CancellationToken token)
+    {
+        if(fields.Length>1)return new(MovieAliasTargetContextStatus.Ambiguous);
+        if(fields.Length!=1||fields[0].ValueExtent is not {} extent)return new(MovieAliasTargetContextStatus.Unavailable);
+        var node=fields[0];
+        if(TryStoredSignedId(node,out var numeric))return new(MovieAliasTargetContextStatus.Numeric,numeric,ValueOffset:extent.Offset);
+        if(node.Kind!=QdPropertyValueKind.String||node.StringIsValidUtf8!=true||node.StringDisplay is not {} text)
+            return new(MovieAliasTargetContextStatus.Unavailable);
+        // 0x14046AFA0 hashes the stored bytes with signed-byte ELF hashing;
+        // empty is explicitly 0. Keep the source text and do not synthesize absent context.
+        uint hash=0;
+        var bytes=node.RawValueBytes.Span;
+        for(var i=0;i<bytes.Length;i++)
+        {
+            if((i&255)==0)token.ThrowIfCancellationRequested();
+            hash=unchecked((hash<<4)+(uint)(int)(sbyte)bytes[i]);
+            uint high=hash&0xF0000000;
+            if(high!=0)hash=(hash^(high>>24))&~high;
+        }
+        return new(MovieAliasTargetContextStatus.Text,hash,text,extent.Offset);
     }
 }

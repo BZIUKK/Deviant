@@ -70,16 +70,22 @@ public partial class MovieTimelineInspectionView : UserControl
         return resolution is {Status:MovieAliasResolutionStatus.Unique,Candidates.Count:1}
             ? resolution.Candidates[0].StoredName : $"0x{key:X16} ({resolution?.Status.ToString()??"unavailable"})";
     }
-    private static string RawNestedKey(MovieAliasResolution? resolution)
+    private static string AliasTarget(MovieAliasResolution? resolution)
     {
         if(resolution is not {Status:MovieAliasResolutionStatus.Unique,Candidates.Count:1})return "-";
         var nested=resolution.Candidates[0].NestedKey;
-        return nested.Status switch
+        if(nested.Status==MovieAliasNestedKeyStatus.Ambiguous)return "Ambiguous";
+        if(nested.Status!=MovieAliasNestedKeyStatus.Unique)return "-";
+        var context=nested.Context;
+        var contextLabel=context.Status switch
         {
-            MovieAliasNestedKeyStatus.Unique=>$"0x{nested.Key:X16}",
-            MovieAliasNestedKeyStatus.Ambiguous=>"Ambiguous",
-            _=>"-"
+            MovieAliasTargetContextStatus.Text when context.StoredText==""=>"empty (0)",
+            MovieAliasTargetContextStatus.Text=>$"{context.StoredText} (0x{context.Identifier:X16})",
+            MovieAliasTargetContextStatus.Numeric=>$"0x{context.Identifier:X16}",
+            MovieAliasTargetContextStatus.Ambiguous=>"ambiguous",
+            _=>"unavailable"
         };
+        return $"0x{nested.Key:X16} / Context: {contextLabel}";
     }
     private void Render(MovieTimelineInspection result)
     {
@@ -88,7 +94,7 @@ public partial class MovieTimelineInspectionView : UserControl
             F(item.Action.StoredStart),F(item.Action.StoredEnd),
             item.Action.StoredDuration is {} duration?F(duration):"— (sentinel/invalid interval)",Link(item),item.Action.StoredScriptName??"",
             Alias(item.PrimaryAlias,item.Action.StoredAliasKeys?.Primary),Alias(item.SecondaryAlias,item.Action.StoredAliasKeys?.Secondary),
-            RawNestedKey(item.PrimaryAlias),RawNestedKey(item.SecondaryAlias))).ToArray();
+            AliasTarget(item.PrimaryAlias),AliasTarget(item.SecondaryAlias))).ToArray();
         if(result.AliasEvidence is {} aliases)MovieStatus.Text+=" "+aliases.Diagnostic;
         var finite=result.Actions.Where(a=>a.Action.StoredDuration.HasValue).ToArray();
         if(finite.Length==0){TimelineStatus.Text="No qualified finite intervals to plot.";return;}
