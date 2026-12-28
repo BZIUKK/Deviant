@@ -136,6 +136,24 @@ internal static class Program
                 Assert(model.HasAnimation&&((Button)window.CharactersBrowser.FindName("ExportFbxButton")).IsEnabled,"export restores paused exact preview and export button");
                 Assert(((TextBlock)model.FindName("ModelAnimationName")).Text.Contains("TOWALK135R"),"restored preview retains exact selected name");
                 Assert(getActivity.Invoke(window,null) is WorkspaceActivityProgress {IsActive:false},"workspace processing settled after export");
+                await window.OpenHomeViewAsync("animation",token);
+                var connor=graph.VerifiedAssignments.Single(a=>a.CatalogId==1551);
+                graph.SelectAssignedModels([connor.SourceRig]);await graph.LoadGraphAsync(139404,token);
+                grid.SelectedItem=graph.VisibleRows.First(r=>r.Name=="TOWALKR_2"&&r.ClipId==4479);
+                Assert(graph.CurrentAssignedClipRequest is {Model.CatalogId:1551,StoredGraphLabel:"TOWALKR_2",Selector.ExactMemberPath:"dc-object/39/2033/4479"},"exact named Connor source action");
+                var connorRequest=graph.CurrentAssignedClipRequest!;
+                preview.RaiseEvent(new RoutedEventArgs(Button.ClickEvent));await graph.WaitForIdleAsync();
+                Console.WriteLine("Connor preview: "+graph.AssignedClipStatus+" | "+window.CharactersBrowser.ActivityStatus);
+                Assert(model.HasAnimation&&window.CharactersBrowser.SelectedIdentity==connorRequest.Model.SourceRig&&window.CharactersBrowser.ModelBinding?.CatalogIdentity==connorRequest.Model.Catalog,"Connor actual preview uses exact distinct source rig and catalog");
+                Assert(((TextBlock)model.FindName("ModelAnimationName")).Text.Contains("Connor INT02")&&((TextBlock)model.FindName("ModelAnimationName")).Text.Contains("TOWALKR_2"),"Connor preview exact model and graph name");
+                await model.RestoreAnimationPlayheadAsync(.85);Assert(model.PauseAnimationForExport()>.8,"Connor viewport consumes a real animation playhead");
+                await window.OpenHomeViewAsync("animation",token);
+                await graph.LoadGraphAsync(139404,token);grid.SelectedItem=graph.VisibleRows.First(r=>r.Name=="TOWALKR_2"&&r.ClipId==4479);
+                var connorPath=Path.Combine(output,"Connor-TOWALKR_2.fbx");pathPicker.SetValue(window,(Func<string?>)(()=>connorPath));
+                export.RaiseEvent(new RoutedEventArgs(Button.ClickEvent));await graph.WaitForIdleAsync();
+                Console.WriteLine("Connor export: "+graph.AssignedClipStatus);
+                Assert(File.Exists(connorPath)&&new FileInfo(connorPath).Length>1_000_000&&graph.AssignedClipStatus.Contains("complete"),"actual named Connor animated FBX produced file");
+                Assert(model.HasAnimation&&((TextBlock)model.FindName("ModelAnimationName")).Text.Contains("Connor INT02")&&getActivity.Invoke(window,null) is WorkspaceActivityProgress {IsActive:false},"Connor preview restored and processing settled");
                 Console.WriteLine($"{checks} actual WPF named action checks passed.");exit=0;
             }
             catch(Exception error){Console.Error.WriteLine(error);}
