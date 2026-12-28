@@ -71,7 +71,7 @@ public partial class AudioWindow : Window, IAssetNavigator
     private bool updatingAlias,updatingDevices;
     private readonly StringsView stringsView=new();
     private readonly DdsImageView ddsView=new();
-    private readonly AnimationRecordView animationView=new();
+    private readonly MoviesView moviesView=new(); private readonly AnimationRecordView animationView=new();
     private readonly StoredShaderView shaderView=new();
     private readonly SceneReferencesView referencesView=new();
     private readonly AssetFamilyView familyView=new();
@@ -100,7 +100,7 @@ public partial class AudioWindow : Window, IAssetNavigator
         StringsHost.Content=stringsView;
         stringsView.RelatedNavigator=NavigateStringRelatedAsync;stringsView.RelatedLabelResolver=StringRelatedLabel;
         DdsHost.Content=ddsView;
-        AnimationHost.Content=animationView;ShaderHost.Content=shaderView; animationView.GameplayGraph.AssignedClipProvider=OpenAssignedGameplayClipAsync;
+        MoviesHost.Content=moviesView;AnimationHost.Content=animationView;ShaderHost.Content=shaderView; animationView.GameplayGraph.AssignedClipProvider=OpenAssignedGameplayClipAsync;
         InitializePhysics();
         InitializeAudioDialogue();
         InitializeCharacters();
@@ -261,7 +261,7 @@ public partial class AudioWindow : Window, IAssetNavigator
             await ClearCharactersAsync();
             await stringsView.DisposeAsync();
             await ClearSceneSessionAsync();
-            await animationView.ClearAsync();await shaderView.ClearAsync();
+            await moviesView.ClearAsync();await animationView.ClearAsync();await shaderView.ClearAsync();
             await referencesView.ClearAsync();
             await ClearTextureCatalogsAsync();
             await ClearSharedCatalogReferencesAsync();
@@ -951,7 +951,7 @@ public partial class AudioWindow : Window, IAssetNavigator
         try{await Task.WhenAll(pendingOpens.ToArray());}catch{}
         await stringsView.DisposeAsync();
         await ClearSceneSessionAsync();
-        await animationView.ClearAsync();await shaderView.ClearAsync();
+        await moviesView.ClearAsync();await animationView.ClearAsync();await shaderView.ClearAsync();
         await referencesView.ClearAsync();
         await ClearTextureCatalogsAsync();
         await ClearSharedCatalogReferencesAsync();

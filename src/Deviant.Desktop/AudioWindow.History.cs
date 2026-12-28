@@ -34,7 +34,7 @@ public partial class AudioWindow
             // Modal pickers and transient record inspectors cannot be reopened
             // by name alone. Back still returns to their originating page.
             if (page.View is "home" or "audio" or "strings" or "characters" or "textures" or "dds" or
-                "scenes" or "records" or "animation" or "bookmarks" or "recent" or "filters" or
+                "scenes" or "records" or "movies" or "animation" or "bookmarks" or "recent" or "filters" or
                 "collections" or "collection" && (pageIndex < 0 || pageHistory[pageIndex] != page))
             {
                 pageHistory.RemoveRange(pageIndex + 1, pageHistory.Count - pageIndex - 1);

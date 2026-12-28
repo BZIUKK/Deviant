@@ -57,7 +57,7 @@ public partial class AudioWindow
         HomeCharactersButton.Visibility = types.Contains(29) ? Visibility.Visible : Visibility.Collapsed;
         HomeTexturesButton.Visibility = types.Contains(2229) || types.Contains(2230) ? Visibility.Visible : Visibility.Collapsed;
         HomeScenesButton.Visibility = types.Contains(29) ? Visibility.Visible : Visibility.Collapsed;
-        HomeAnimationButton.Visibility = types.Contains(Deviant.Formats.Animation.AnimationDataReader.ResourceType) ? Visibility.Visible : Visibility.Collapsed;
+        HomeMoviesButton.Visibility = types.Contains(29) ? Visibility.Visible : Visibility.Collapsed; HomeAnimationButton.Visibility = types.Contains(Deviant.Formats.Animation.AnimationDataReader.ResourceType) ? Visibility.Visible : Visibility.Collapsed;
         HomeShadersButton.Visibility = types.Contains(29) ? Visibility.Visible : Visibility.Collapsed;
     }
 
@@ -86,7 +86,7 @@ public partial class AudioWindow
                 case "textures": await ShowTexturesAsync(linked.Token); break;
                 case "scenes": await ShowScenesAsync(linked.Token); break;
                 case "records": ShowRecords(); break;
-                case "animation": await ShowAnimationAsync(linked.Token); break;
+                case "movies": await ShowMoviesAsync(linked.Token); break; case "animation": await ShowAnimationAsync(linked.Token); break;
                 case "shader-picker":
                     var choice = ContainerChoiceDialog.Read(this, session.Snapshot);
                     if (choice is not null) await InspectShaderResourceAsync(choice, linked.Token);
