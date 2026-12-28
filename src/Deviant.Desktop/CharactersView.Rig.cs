@@ -167,6 +167,7 @@ public partial class CharactersView
                     _ => "Rig details are unavailable."
                 };
                 RigAdvanced.Text = error.Message;
+                AssetBudgetFailure?.Invoke(error);
             }
         }
         finally

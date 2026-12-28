@@ -1,0 +1,21 @@
+<UserControl x:Class="Deviant.Desktop.AnimationEventInspectionView"
+ xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation" xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml">
+ <DockPanel>
+  <StackPanel DockPanel.Dock="Top">
+   <WrapPanel Margin="0,0,0,8">
+    <Button x:Name="LoadEvents" Content="Load related events" Click="LoadEvents_Click" IsEnabled="False"/>
+    <CheckBox x:Name="NativeOrder" Content="Native order" Margin="12,0" VerticalAlignment="Center" Checked="OrderChanged" Unchecked="OrderChanged" IsEnabled="False"/>
+   </WrapPanel>
+   <TextBlock x:Name="EventStatus" TextWrapping="Wrap" Margin="0,0,0,8"/>
+  </StackPanel>
+  <DataGrid x:Name="EventRows" IsReadOnly="True" AutoGenerateColumns="False" CanUserAddRows="False" CanUserSortColumns="False" EnableRowVirtualization="True">
+   <DataGrid.Columns>
+    <DataGridTextColumn Header="Stored row (0-based)" Binding="{Binding SourceIndex}" Width="*"/>
+    <DataGridTextColumn Header="Native order key" Binding="{Binding NativeOrderingKey}" Width="*"/>
+    <DataGridTextColumn Header="Opaque word" Binding="{Binding OpaqueWord}" Width="*"/>
+    <DataGridTextColumn Header="Opaque dword A" Binding="{Binding OpaqueDwordA, StringFormat={}{0:X8}}" Width="*"/>
+    <DataGridTextColumn Header="Opaque dword B" Binding="{Binding OpaqueDwordB, StringFormat={}{0:X8}}" Width="*"/>
+   </DataGrid.Columns>
+  </DataGrid>
+ </DockPanel>
+</UserControl>

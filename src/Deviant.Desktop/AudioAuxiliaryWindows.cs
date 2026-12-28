@@ -205,7 +205,7 @@ internal sealed class AudioCacheWindow : Window
             choice.SelectedIndex == presets.Length ? Visibility.Visible : Visibility.Collapsed;
         int selected = Array.IndexOf(presets, cache.GraphicsMaximumMiB);
         choice.SelectedIndex = selected < 0 ? presets.Length : selected;
-        var cpu = new ComboBox { Width = 110, ItemsSource = new[] { 512, 768, 1024, 1536, 2048, cache.AssetMemoryMiB }.Distinct().Order().ToArray(),
+        var cpu = new ComboBox { Width = 110, ItemsSource = new[] { 512, 768, 1024, 1280, 1536, 1792, 2048, cache.AssetMemoryMiB }.Distinct().Order().ToArray(),
             SelectedItem = cache.AssetMemoryMiB };
         var status = new TextBlock { Margin = new Thickness(0, 4, 0, 14), TextWrapping = TextWrapping.Wrap };
         var apply = new Button { Content = "Apply", Margin = new Thickness(8, 0, 0, 0) };
@@ -236,7 +236,7 @@ internal sealed class AudioCacheWindow : Window
             status.Text = renderer?.Invoke() is { } service
                 ? $"GPU buffers {service.GpuBytes / 1048576d:N0} / {service.GpuLimitBytes / 1048576d:N0} MiB · Assets {(assets?.UsedBytes ?? 0) / 1048576d:N0} MiB"
                 : "Auto adjusts to the graphics memory available on this device.";
-            status.Text += "\nAsset memory changes take effect on restart.";
+            status.Text += $"\nCurrent asset limit {(assets?.MaximumBytes ?? 0) / 1048576d:N0} MiB; saved limit {cache.AssetMemoryMiB:N0} MiB. Asset memory changes take effect on restart.";
         }
         void AddRow(string text, params UIElement[] controls)
         {

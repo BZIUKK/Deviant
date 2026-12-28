@@ -56,7 +56,7 @@ public partial class AnimationRecordView : UserControl, IAsyncDisposable
         workspaceCancellation.Cancel(); workspaceCancellation.Dispose(); workspaceCancellation = new();
         loadCancellation?.Cancel(); selectionCancellation?.Cancel(); queryCancellation?.Cancel(); jobCancellation?.Cancel();
         ++selectionGeneration; ++queryGeneration;
-        snapshot = null; resources = matches = []; pageOffset = 0;
+        snapshot = null; CameraActionInspector.Bind(null); resources = matches = []; pageOffset = 0;
         updating = true;
         try { Rows.ItemsSource = null; Search.Text = ""; ClearDetails(); }
         finally { updating = false; }
@@ -79,7 +79,7 @@ public partial class AnimationRecordView : UserControl, IAsyncDisposable
             }, own.Token);
             own.Token.ThrowIfCancellationRequested();
             if (generation != loadGeneration) return;
-            snapshot = source; resources = matches = choices; RenderPage();
+            snapshot = source; CameraActionInspector.Bind(source); resources = matches = choices; RenderPage();
             Status.Text = $"{resources.Length:N0} animations";
         }
         catch (OperationCanceledException) { if (generation == loadGeneration) Status.Text = "Cancelled"; }
@@ -206,6 +206,7 @@ public partial class AnimationRecordView : UserControl, IAsyncDisposable
     {
         decoded = result; profile = currentProfile;
         var choice = Rows.SelectedItem as AnimationResourceChoice; var document = result.Value;
+        EventInspector.Bind(snapshot, choice?.Identity);
         Sections.ItemsSource = document?.Sections;
         Words.ItemsSource = document?.HeaderWords.Select((word, index) => new { Word = index + 1, Hex = $"0x{word.Bits:X8}" }).ToArray();
         advancedBase = $"Resource {result.Identity.Ordinal}\nID 0x{choice?.Resource.Id:X8}\nIndex {result.Revision.IndexContentId}\nRevision {result.Revision.PhysicalSourceStamp}\nProfile {currentProfile}\n" +
@@ -269,7 +270,7 @@ public partial class AnimationRecordView : UserControl, IAsyncDisposable
         var previous = updating; updating = true;
         try
         {
-            decoded = null; profile = AnimationReadProfile.FramedRecords; advancedBase = ""; tablePageOffset = 0;
+            EventInspector.Bind(null,null); decoded = null; profile = AnimationReadProfile.FramedRecords; advancedBase = ""; tablePageOffset = 0;
             Sections.ItemsSource = Words.ItemsSource = TableRows.ItemsSource = TableSelect.ItemsSource = null;
             TablesToggle.IsEnabled = false; TablesToggle.IsChecked = false; TableTab.Visibility = Visibility.Collapsed;
             if (ReferenceEquals(InspectorTabs.SelectedItem, TableTab)) InspectorTabs.SelectedIndex = 0;
@@ -325,13 +326,13 @@ public partial class AnimationRecordView : UserControl, IAsyncDisposable
     }
 
     private void Cancel_Click(object sender, RoutedEventArgs e)
-    { loadCancellation?.Cancel(); selectionCancellation?.Cancel(); queryCancellation?.Cancel(); jobCancellation?.Cancel(); }
+    { EventInspector.Cancel(); CameraActionInspector.Cancel(); loadCancellation?.Cancel(); selectionCancellation?.Cancel(); queryCancellation?.Cancel(); jobCancellation?.Cancel(); }
     public async Task ClearAsync()
     {
         ++loadGeneration; ++selectionGeneration; ++queryGeneration;
         workspaceCancellation.Cancel();
         loadCancellation?.Cancel(); selectionCancellation?.Cancel(); queryCancellation?.Cancel(); jobCancellation?.Cancel();
-        snapshot = null; resources = matches = []; pageOffset = 0;
+        snapshot = null; CameraActionInspector.Bind(null); resources = matches = []; pageOffset = 0;
         updating = true;
         try { Rows.ItemsSource = null; Search.Text = ""; ClearDetails(); Page.Text = ""; Status.Text = ""; Previous.IsEnabled = Next.IsEnabled = false; }
         finally { updating = false; }

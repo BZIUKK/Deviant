@@ -218,7 +218,7 @@ public partial class SceneView
         scenePipelineTask = task;
         try { await task; }
         catch (OperationCanceledException) { if (generation == scenePipelineGeneration) SetActivityTerminal("Cancelled"); }
-        catch (Exception error) { if (generation == scenePipelineGeneration) { RenderStatus.Text = error.Message; SetActivityTerminal("Failed"); } }
+        catch (Exception error) { if (generation == scenePipelineGeneration) { RenderStatus.Text = error.Message; SetActivityTerminal("Failed"); AssetBudgetFailure?.Invoke(error); } }
         finally
         {
             if (ReferenceEquals(scenePipelineTask, task)) scenePipelineTask = Task.CompletedTask;

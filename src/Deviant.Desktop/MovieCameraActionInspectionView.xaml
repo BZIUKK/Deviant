@@ -1,0 +1,21 @@
+<UserControl x:Class="Deviant.Desktop.MovieCameraActionInspectionView"
+ xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation" xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml">
+ <DockPanel>
+  <StackPanel DockPanel.Dock="Top">
+   <TextBlock FontWeight="SemiBold" Text="Camera action settings (explicit record)"/>
+   <TextBlock TextWrapping="Wrap" Margin="0,4,0,8" Text="Enter a known script resource ordinal and byte offset. Only qualified MOVCAMSY v5 records are supported. This is not a timeline or a playable camera."/>
+   <WrapPanel Margin="0,0,0,8">
+    <TextBlock Text="Resource ordinal" VerticalAlignment="Center"/>
+    <TextBox x:Name="OrdinalBox" Width="100" Margin="6,0,12,0" AutomationProperties.Name="Camera script resource ordinal"/>
+    <TextBlock Text="Byte offset" VerticalAlignment="Center"/>
+    <TextBox x:Name="OffsetBox" Width="100" Margin="6,0,12,0" AutomationProperties.Name="Camera action byte offset"/>
+    <Button x:Name="InspectButton" Content="Inspect" Click="Inspect_Click" IsEnabled="False"/>
+    <Button Content="Cancel" Click="Cancel_Click"/>
+   </WrapPanel>
+   <TextBlock x:Name="CameraStatus" TextWrapping="Wrap" Margin="0,0,0,8"/>
+  </StackPanel>
+  <DataGrid x:Name="Fields" IsReadOnly="True" AutoGenerateColumns="False" CanUserAddRows="False" CanUserSortColumns="False">
+   <DataGrid.Columns><DataGridTextColumn Header="Verified property" Binding="{Binding Name}" Width="*"/><DataGridTextColumn Header="Stored value (units unknown)" Binding="{Binding Value}" Width="2*"/></DataGrid.Columns>
+  </DataGrid>
+ </DockPanel>
+</UserControl>
