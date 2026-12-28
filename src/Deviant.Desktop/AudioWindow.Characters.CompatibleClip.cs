@@ -65,6 +65,9 @@ public partial class AudioWindow
         finally { clip?.Dispose(); }
     }
 
+    private static Task<T> RunCompatibleClipSamplingAsync<T>(Func<CancellationToken,Task<T>> sample,CancellationToken token) =>
+        Task.Run(()=>sample(token),token);
+
     private async Task ExportCompatibleClipFbxAsync(AudioExplorerSession owner,long navigation,
         AssetDescriptor model,CharacterModelBindingResult binding,CharacterMeshLodBinding detail,CancellationToken token)
     {
@@ -100,7 +103,9 @@ public partial class AudioWindow
             using(var clip=await Task.Run(()=>CompatibleArchiveClipSession.OpenAsync(owner.Snapshot,binding,mesh,selectedClip.Selector,preview.MemoryBudget,token),token))
             {
                 Verify(token);
-                using var animation=await clip.CreateFbxInputsAsync(token);
+                // Sampling can complete its async validations synchronously; keep CPU work off the dispatcher.
+                using var animation=await RunCompatibleClipSamplingAsync(clip.CreateFbxInputsAsync,token);
+                Verify(token);
                 var selection=new NativeModelFbxExportSelection(mesh.Key,mesh.Identity,mesh.GroupIndex,detail.LodOrdinal,new(mesh.Identity,mesh.Key,detail.LodOrdinal,mesh.GroupIndex));
                 var report=await new NativeModelFbxExportCoordinator().ExportAsync(preview,model.Revision,selection,
                     (sourceMesh,sharedBudget,ct)=>models.CreateFbxMaterialInputsAsync(clip.ModelContainer,binding.CatalogIdentity,

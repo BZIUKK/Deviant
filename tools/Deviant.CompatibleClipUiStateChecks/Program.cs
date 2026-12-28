@@ -38,6 +38,49 @@ internal static class Program
         startExport.Invoke(view,null);Assert(exportCalls==0,"direct export request during preview is rejected"); ready.SetResult();Drain(task);
         Assert(export.IsEnabled&&queue.IsEnabled,"preview completion enables export and queue");
         Assert((string)export.Content=="Export animated FBX","animated button retains explicit label");startExport.Invoke(view,null);Assert(exportCalls==1,"direct export request after preview is accepted");
+        // A sampling delegate that completes synchronously otherwise monopolizes the dispatcher.
+        var sampling=typeof(AudioWindow).GetMethod("RunCompatibleClipSamplingAsync",BindingFlags.Static|BindingFlags.NonPublic)!.MakeGenericMethod(typeof(int));
+        var cancelButton=(Button)view.FindName("CancelExportButton");
+        var uiThread=Environment.CurrentManagedThreadId;
+        var dispatcher=Dispatcher.CurrentDispatcher;
+        int active=0; bool clickedWhileSampling=false,cancelObserved=false,sampledOffDispatcher=false;
+        var finished=new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        view.ExportProvider=async(_,_,_,ct)=>{
+            try
+            {
+                Func<CancellationToken,Task<int>> cpuWork=token=>{
+                    sampledOffDispatcher=Environment.CurrentManagedThreadId!=uiThread;
+                    Volatile.Write(ref active,1);
+                    dispatcher.BeginInvoke(DispatcherPriority.Input,(Action)(()=>{
+                        clickedWhileSampling=Volatile.Read(ref active)!=0;
+                        cancelButton.RaiseEvent(new RoutedEventArgs(Button.ClickEvent));
+                    }));
+                    var deadline=System.Diagnostics.Stopwatch.StartNew();
+                    try
+                    {
+                        while(!token.IsCancellationRequested&&deadline.Elapsed<TimeSpan.FromSeconds(5))
+                            Thread.Sleep(1);
+                        cancelObserved=token.IsCancellationRequested;
+                        token.ThrowIfCancellationRequested();
+                        return Task.FromResult(1);
+                    }
+                    finally {Volatile.Write(ref active,0);}
+                };
+                await (Task<int>)sampling.Invoke(null,[cpuWork,ct])!;
+            }
+            catch(OperationCanceledException) {throw;}
+            catch(TargetInvocationException ex) when(ex.InnerException is OperationCanceledException) {throw new OperationCanceledException(ct);}
+            finally {finished.TrySetResult();}
+        };
+        startExport.Invoke(view,null);
+        Drain(finished.Task);
+        // Drain pending dispatcher input even for the broken synchronous implementation.
+        Drain(dispatcher.InvokeAsync(()=>{},DispatcherPriority.ApplicationIdle).Task);
+        Assert(sampledOffDispatcher,"compatible FBX sampling starts off dispatcher");
+        Assert(clickedWhileSampling&&cancelObserved,"real Cancel button signals the same token during sampling");
+        Assert(export.IsEnabled&&queue.IsEnabled,"cancelled export drains and restores valid selection");
+        Assert(((TextBlock)view.FindName("ExportStatus")).Text=="Export cancelled.","cancelled export reports cancellation");
+
         var cancelled=new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
         task=Begin(async(_,ct)=>{view.RefreshExportAvailability();await cancelled.Task;ct.ThrowIfCancellationRequested();});
         view.CancelPreview();Assert(!export.IsEnabled&&!queue.IsEnabled,"cancelled preview remains gated until drained");
