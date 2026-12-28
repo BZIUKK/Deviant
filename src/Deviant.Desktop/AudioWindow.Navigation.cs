@@ -47,7 +47,7 @@ public partial class AudioWindow
     private CancellationTokenSource navigationCancellation=new();
     private (long Generation,CancellationToken Token) BeginNavigation()
     {CancelAudioQueries();pendingDialogueRefresh=null;workspacePreparation?.NotifyActivity();navigationCancellation.Cancel();navigationCancellation.Dispose();navigationCancellation=new();PauseCommonGroupsForNavigation();return(++navigationGeneration,navigationCancellation.Token);}
-    private void NavigationError(Exception error){Deviant.Assets.WorkflowDiagnostics.Failure("Workspace.Navigation",error);HomeStatus.Text=StatusText.Text=LibraryEmpty.Text=error.Message;}
+    private void NavigationError(Exception error){Deviant.Assets.WorkflowDiagnostics.Failure("Workspace.Navigation",error);HomeStatus.Text=StatusText.Text=LibraryEmpty.Text=error.Message;OfferAssetBudgetChange(error);}
 
     private void InitializeNavigation()
     {
@@ -477,7 +477,7 @@ public partial class AudioWindow
     {
         var name=LibraryNameDialog.Read(this,"New collection");if(name is null)return;
         try{var selected=LibraryList.SelectedItems.Cast<LibraryRow>().Where(row=>row.BookmarkId is not null).Select(row=>row.BookmarkId!.Value).ToArray();await library.SaveCollectionAsync(name,selected);await RefreshLibraryAsync();ShowLibrary("collections");}
-        catch(Exception error){LibraryEmpty.Text=error.Message;}
+        catch(Exception error){LibraryEmpty.Text=error.Message;OfferAssetBudgetChange(error);}
     }
     private void AddToCollection_Click(object sender,RoutedEventArgs e)
     {
@@ -491,7 +491,7 @@ public partial class AudioWindow
     private async void LibraryRemove_Click(object sender,RoutedEventArgs e)
     {
         try{foreach(var row in LibraryList.SelectedItems.Cast<LibraryRow>().ToArray()){if(row.BookmarkId is{}bookmark){if(libraryView=="collection"&&displayedCollection is{}collectionId)await library.RemoveCollectionMembersAsync(collectionId,[bookmark]);else await library.RemoveBookmarkAsync(bookmark);}else if(row.CollectionId is{}collection)await library.RemoveCollectionAsync(collection);else if(row.Filter is{}filter)await library.RemoveFilterAsync(filter.Id);else if(libraryView=="recent"&&row.Identity is{}identity)await library.RemoveRecentAsync(row.WorkspaceId,row.View,identity);}await RefreshLibraryAsync();}
-        catch(Exception error){LibraryEmpty.Text=error.Message;}
+        catch(Exception error){LibraryEmpty.Text=error.Message;OfferAssetBudgetChange(error);}
     }
     private sealed record LibraryRow(string Label,string View,string Workspace,string Status,Guid WorkspaceId=default,
         ResourceIdentity? Identity=null,SourceRevision? Revision=null,Guid? BookmarkId=null,SavedFilter? Filter=null,Guid? CollectionId=null);

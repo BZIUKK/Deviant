@@ -43,7 +43,7 @@ public partial class CharactersView
             SelectedModelLod is { Selection: not null, Diagnostic: null,
                 MeshDataIdentity: not null, MeshDataResolution.Status: ReferenceStatus.Unique };
         ExportFbxButton.Visibility = eligible ? Visibility.Visible : Visibility.Collapsed;
-        ExportFbxButton.IsEnabled = eligible && exportCancellation is null && Volatile.Read(ref exportDrainDepth) == 0;
+        ExportFbxButton.IsEnabled = eligible && previewCancellation is null && exportCancellation is null && Volatile.Read(ref exportDrainDepth) == 0; RefreshCompatibleClipAvailability();
         if (CancelExportButton is not null)
         {
             CancelExportButton.Visibility = exportCancellation is null ? Visibility.Collapsed : Visibility.Visible;
@@ -90,7 +90,7 @@ public partial class CharactersView
 
     private void StartExport()
     {
-        if (Volatile.Read(ref exportDrainDepth) != 0 || exportCancellation is not null) return;
+        if (Volatile.Read(ref exportDrainDepth) != 0 || exportCancellation is not null || previewCancellation is not null) return;
         if (!CanExportSelection(out var descriptor, out var binding, out var lod) || exportProvider is not { } provider)
         {
             RefreshExportAvailability();
@@ -140,6 +140,7 @@ public partial class CharactersView
                         ? "This export exceeds the memory limit."
                         : "Export failed.";
                 if (Advanced is not null) Advanced.AppendText("\nExport details: " + error.Message);
+                AssetBudgetFailure?.Invoke(error);
             }
         }
         finally

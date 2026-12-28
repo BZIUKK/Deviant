@@ -154,7 +154,7 @@ public partial class SceneView
                 try { result = await provider(source, exportRequest, path, progress, own.Token); }
                 catch (ArchiveException error) when (error.Code == "AssetMemoryLimit" && source.MemoryBudget.MaximumBytes < 2L * 1024 * 1024 * 1024)
                 {
-                    if (!await ConfirmLargeDataAsync("This export needs more than the normal 512 MiB asset budget. Continue with the 2 GiB allowance?", own.Token))
+                    if (!await ConfirmLargeDataAsync("This export needs more than the current asset budget. Continue with a temporary 2 GiB allowance?", own.Token))
                         throw new OperationCanceledException(own.Token);
                     using var allowance = source.MemoryBudget.AllowLargeSceneLoad();
                     result = await provider(source, exportRequest, path, progress, own.Token);
@@ -208,6 +208,6 @@ public partial class SceneView
                 ExportPlacement.SelectedIndex == 1 ? SceneExportPlacement.Centered : SceneExportPlacement.Scene, includeHidden);
         }
         catch (OperationCanceledException) { RenderStatus.Text = "Export cancelled"; }
-        catch (Exception error) { RenderStatus.Text = error.Message; Advanced.Text = error.ToString(); }
+        catch (Exception error) { RenderStatus.Text = error.Message; Advanced.Text = error.ToString(); AssetBudgetFailure?.Invoke(error); }
     }
 }

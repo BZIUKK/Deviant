@@ -600,7 +600,7 @@ public partial class SceneView : UserControl, IAsyncDisposable
             if (AssetNavigator is not null) await AssetNavigator.OpenAsync(target, current.Revision);
         }
         catch (OperationCanceledException) { }
-        catch (Exception error) { Status.Text = error.Message; }
+        catch (Exception error) { Status.Text = error.Message; AssetBudgetFailure?.Invoke(error); }
     }
 
     private void Session_Updated(object? sender, EventArgs e)
@@ -647,7 +647,7 @@ public partial class SceneView : UserControl, IAsyncDisposable
         if (dialog.ShowDialog(Window.GetWindow(this)) != true) return;
         try { await session.ExportMetadataAsync(section, dialog.FileName, lifetime.Token); Status.Text = "Metadata exported"; }
         catch (OperationCanceledException) { Status.Text = "Export cancelled"; }
-        catch (Exception error) { Status.Text = error.Message; }
+        catch (Exception error) { Status.Text = error.Message; AssetBudgetFailure?.Invoke(error); }
     }
     private void Cancel_Click(object sender, RoutedEventArgs e)
     {
@@ -693,7 +693,7 @@ public partial class SceneView : UserControl, IAsyncDisposable
         RegionPanel.Visibility = ExportPanel.Visibility = Visibility.Collapsed;
         try { await LoadSceneAsync(row.Identity, lifetime.Token); }
         catch (OperationCanceledException) { Status.Text = "Scene load cancelled"; }
-        catch (Exception error) { Status.Text = error.Message; }
+        catch (Exception error) { Status.Text = error.Message; AssetBudgetFailure?.Invoke(error); }
     }
     private void Rows_SelectionChanged(object sender, SelectionChangedEventArgs e)
     {
@@ -714,7 +714,7 @@ public partial class SceneView : UserControl, IAsyncDisposable
             {
                 try { await openPreview(preview, lifetime.Token); }
                 catch (OperationCanceledException) { }
-                catch (Exception error) { Status.Text = error.Message; }
+                catch (Exception error) { Status.Text = error.Message; AssetBudgetFailure?.Invoke(error); }
             }
             return;
         }
@@ -726,7 +726,7 @@ public partial class SceneView : UserControl, IAsyncDisposable
         if (target is null || AssetNavigator is null || session is null) return;
         try { await AssetNavigator.OpenAsync(target, session.Revision, lifetime.Token); }
         catch (OperationCanceledException) { }
-        catch (Exception error) { Status.Text = error.Message; }
+        catch (Exception error) { Status.Text = error.Message; AssetBudgetFailure?.Invoke(error); }
     }
 
     private async Task QueryTexturesAsync()

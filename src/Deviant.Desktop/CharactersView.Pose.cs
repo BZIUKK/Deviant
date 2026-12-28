@@ -39,7 +39,7 @@ public partial class CharactersView
         if (LoadPoseButton is null) return;
         var eligible = CanImportPoseSelection;
         LoadPoseButton.Visibility = eligible ? Visibility.Visible : Visibility.Collapsed;
-        LoadPoseButton.IsEnabled = eligible && previewCancellation is null;
+        LoadPoseButton.IsEnabled = eligible && previewCancellation is null; RefreshCompatibleClipAvailability();
     }
 
     private void LoadPoseClicked(object sender, RoutedEventArgs e)

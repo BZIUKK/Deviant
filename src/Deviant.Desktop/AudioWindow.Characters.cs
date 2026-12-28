@@ -134,9 +134,9 @@ public partial class AudioWindow
         }
     }
 
-    private Task LoadCharacterModelAsync(AssetDescriptor descriptor, CancellationToken token) =>
+    private Task LoadCharacterModelAsync(AssetDescriptor descriptor, CancellationToken token) { ClearCompatibleClipSelection(); return
         LoadCharacterModelWithProviderAsync(descriptor, token,
-            characterModelProvider ?? throw new InvalidOperationException("Model preview unavailable."));
+            characterModelProvider ?? throw new InvalidOperationException("Model preview unavailable.")); }
 
     private async Task LoadCharacterModelWithProviderAsync(AssetDescriptor descriptor, CancellationToken token,
         Func<AssetDescriptor, AssetMemoryBudget, CancellationToken, Task<RenderAssetSnapshot>> provider)
@@ -180,6 +180,7 @@ public partial class AudioWindow
     private void InitializeCharacters()
     {
         CharactersHost.Content = charactersView;
+        charactersView.AssetBudgetFailure = OfferAssetBudgetChange;
         charactersView.SelectedModelDetailChanged += (_, _) => { ClearCharacterPose(); DismissCharacterPreview(); };
         charactersView.RigCleared += (_, _) =>
         {
@@ -206,7 +207,7 @@ public partial class AudioWindow
 
     private void DismissCharacterPreview()
     {
-        if (!ReferenceEquals(charactersView.PreviewContent.Content, modelView)) return;
+        ClearCompatibleClipSelection(); if (!ReferenceEquals(charactersView.PreviewContent.Content, modelView)) return;
         charactersView.CancelPreview();
         charactersView.ResetPreviewHost();
         sceneNavigationDrain = Task.WhenAll(sceneNavigationDrain, modelView.UnloadAsync());

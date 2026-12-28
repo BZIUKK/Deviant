@@ -1,4 +1,4 @@
-﻿using System.Security.Cryptography;
+using System.Security.Cryptography;
 using System.Text;
 using System.Text.Json;
 namespace Deviant.Catalog;
@@ -7,7 +7,8 @@ public sealed record CacheSettings(string Location, long LimitBytes = CacheSetti
 {
     public const long DefaultLimitBytes = 100L * 1024 * 1024 * 1024;
     public int GraphicsMaximumMiB { get; init; }
-    public int AssetMemoryMiB { get; init; } = 512;
+    [System.Text.Json.Serialization.JsonExtensionData] public Dictionary<string, JsonElement>? AdditionalSettings { get; init; }
+    public int? AssetMemoryMiB { get; init; }
 }
 public sealed class CacheLease(string path, Func<ValueTask> release) : IAsyncDisposable, IDisposable
 {
@@ -26,21 +27,27 @@ public sealed partial class CacheManager : IDisposable
     private TaskCompletionSource drained = NewSignal();
     private CacheSettings settings;
     private CacheStorageBudget.ManagerLease storagePolicy;
-    public CacheManager(string? settingsRoot = null, CacheSettings? initial = null)
+    public CacheManager(string? settingsRoot = null, CacheSettings? initial = null, Func<SystemRamSnapshot>? ramProbe = null)
     {
         settingsRoot ??= Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData), "Deviant", "settings");
         Directory.CreateDirectory(settingsRoot);
         settingsPath = Path.Combine(Path.GetFullPath(settingsRoot), "cache.json");
         settings = initial ?? (File.Exists(settingsPath) ? JsonSerializer.Deserialize<CacheSettings>(File.ReadAllText(settingsPath)) : null)
             ?? new(Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData), "Deviant", "cache"));
-        settings = settings with { Location = Path.GetFullPath(settings.Location) };
+        var firstEstimate = settings.AssetMemoryMiB is null;
+        settings = settings with { Location = Path.GetFullPath(settings.Location), AssetMemoryMiB = AssetMemorySettings.Resolve(settings.AssetMemoryMiB, (ramProbe ?? SystemRamSnapshot.Capture)()) };
         ValidateLimit(settings.LimitBytes); ValidateWorkers(settings.Workers); ValidateLocation(Location); Directory.CreateDirectory(Location);
         storagePolicy = CacheStorageBudget.AttachManager(Location, LimitBytes);
+        if (firstEstimate && initial is null)
+        {
+            try { SaveSettingsAsync(settings, CancellationToken.None).GetAwaiter().GetResult(); }
+            catch (Exception error) when (error is IOException or UnauthorizedAccessException) { System.Diagnostics.Trace.TraceWarning(error.Message); }
+        }
     }
     public string Location => settings.Location;
     public long LimitBytes => settings.LimitBytes;
     public int GraphicsMaximumMiB => settings.GraphicsMaximumMiB is >= 512 and <= 131072 ? settings.GraphicsMaximumMiB : 0;
-    public int AssetMemoryMiB => settings.AssetMemoryMiB is >= 512 and <= 2048 ? settings.AssetMemoryMiB : 512;
+    public int AssetMemoryMiB => settings.AssetMemoryMiB ?? AssetMemorySettings.MinimumMiB;
     public int Workers => settings.Workers;
     public int EffectiveWorkers => Workers == 0 ? Math.Clamp(Environment.ProcessorCount / 4, 1, 2) : Workers;
     public IReadOnlyList<string> PreviousLocations => settings.PreviousLocations??[];
@@ -80,6 +87,14 @@ public sealed partial class CacheManager : IDisposable
         try { await SaveSettingsAsync(settings with { GraphicsMaximumMiB = graphicsMiB, AssetMemoryMiB = assetMiB }, token).ConfigureAwait(false); }
         finally { operation.Release(); }
     }
+    public async Task SetAssetMemoryAsync(int assetMiB, CancellationToken token = default)
+    {
+        if (assetMiB is < AssetMemorySettings.MinimumMiB or > AssetMemorySettings.MaximumMiB) throw new ArgumentOutOfRangeException(nameof(assetMiB));
+        await operation.WaitAsync(token).ConfigureAwait(false);
+        try { await SaveSettingsAsync(settings with { AssetMemoryMiB = assetMiB }, token).ConfigureAwait(false); }
+        finally { operation.Release(); }
+    }
+
     public async Task SetWorkersAsync(int workers, CancellationToken token = default)
     {
         ValidateWorkers(workers); await operation.WaitAsync(token).ConfigureAwait(false);

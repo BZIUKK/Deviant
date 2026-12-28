@@ -297,7 +297,7 @@ public partial class CharactersView : UserControl
     public void CancelPreview()
     {
         ++previewGeneration;
-        previewCancellation?.Cancel();
+        previewCancellation?.Cancel(); RefreshExportAvailability();
         PreviewStatus.Text = "";
         CancelPreviewButton.Visibility = Visibility.Collapsed;
         RefreshPoseImportAvailability();
@@ -431,7 +431,7 @@ public partial class CharactersView : UserControl
         try
         {
             ++previewGeneration;
-            previewCancellation?.Cancel();
+            previewCancellation?.Cancel(); RefreshExportAvailability();
             Entries.ItemsSource = null;
             Entries.SelectedItem = null;
             variantSelection = null;
@@ -640,11 +640,11 @@ public partial class CharactersView : UserControl
     private async Task PreviewSelectedCoreAsync(CancellationToken token,
         Func<AssetDescriptor, CancellationToken, Task>? providerOverride)
     {
-        if ((providerOverride is null ? !CanPreviewSelection : !CanImportPoseSelection) ||
+        if (exportCancellation is not null || Volatile.Read(ref exportDrainDepth) != 0 || (providerOverride is null ? !CanPreviewSelection : !CanImportPoseSelection) ||
             SelectedDescriptor is not { } descriptor || (providerOverride ?? PreviewProvider) is not { } provider) return;
-        previewCancellation?.Cancel();
+        previewCancellation?.Cancel(); RefreshExportAvailability();
         var own = CancellationTokenSource.CreateLinkedTokenSource(token);
-        previewCancellation = own;
+        previewCancellation = own; RefreshExportAvailability();
         var generation = ++previewGeneration;
         PreviewButton.IsEnabled = false;
         CancelPreviewButton.Visibility = Visibility.Visible;
@@ -672,13 +672,14 @@ public partial class CharactersView : UserControl
                     _ => error.Message
                 };
                 Advanced.AppendText("\nPreview error: " + error);
+                AssetBudgetFailure?.Invoke(error);
             }
         }
         finally
         {
             if (ReferenceEquals(previewCancellation, own))
             {
-                previewCancellation = null;
+                previewCancellation = null; RefreshExportAvailability();
                 CancelPreviewButton.Visibility = Visibility.Collapsed;
                 PreviewButton.IsEnabled = CanPreviewSelection;
                 RefreshPoseImportAvailability();

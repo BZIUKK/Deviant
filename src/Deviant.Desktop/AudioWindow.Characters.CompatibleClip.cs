@@ -1,0 +1,189 @@
+using Deviant.Core;
+using System.Windows;
+using System.Windows.Controls;
+using Deviant.Assets;
+using Deviant.Browser;
+using Deviant.Export.Models;
+
+namespace Deviant.Desktop;
+
+public partial class AudioWindow
+{
+    private sealed record CompatibleClipSelection(AssetDescriptor Model,CharacterModelBindingResult ModelBinding,
+        CharacterMeshLodBinding Detail,CompatibleArchiveClipSelector Selector);
+    private CompatibleClipSelection? compatibleClipSelection;
+    private void ClearCompatibleClipSelection()
+    {
+        compatibleClipSelection=null;charactersView.SetCompatibleClipExportState(false);
+    }
+
+    private bool HasCompatibleClipSelection(AssetDescriptor model,CharacterModelBindingResult binding,CharacterMeshLodBinding detail) =>
+        compatibleClipSelection is {} clip && modelView.HasAnimation && ReferenceEquals(clip.Model,model)&&
+        ReferenceEquals(clip.ModelBinding,binding)&&ReferenceEquals(clip.Detail,detail);
+
+    private async Task LoadCompatibleClipAsync(AssetDescriptor model,CharacterModelBindingResult binding,
+        CharacterMeshLodBinding detail,CancellationToken token)
+    {
+        var owner=session??throw new InvalidOperationException("Open a workspace first.");
+        var navigation=navigationGeneration;
+        VerifyCharacterPoseSelection(owner,navigation,model,binding,detail,token);
+        var budget=renderMemoryBudget??throw new InvalidOperationException("The asset session is unavailable.");
+        var selector=PickCompatibleClip(owner.Snapshot,budget,token);
+        if(selector is null)throw new OperationCanceledException(token);
+        VerifyCharacterPoseSelection(owner,navigation,model,binding,detail,token);
+        ClearCharacterPose(); await LoadCharacterModelAsync(model,token);
+        VerifyCharacterPoseSelection(owner,navigation,model,binding,detail,token);
+        var preview=modelView.CurrentSnapshot??throw new InvalidOperationException("Model preview unavailable.");
+        await AttachCompatibleClipAsync(owner,navigation,model,binding,detail,selector,preview,budget,token);
+    }
+
+    private async Task AttachCompatibleClipAsync(AudioExplorerSession owner,long navigation,AssetDescriptor model,
+        CharacterModelBindingResult binding,CharacterMeshLodBinding detail,CompatibleArchiveClipSelector selector,
+        RenderAssetSnapshot preview,AssetMemoryBudget budget,CancellationToken token)
+    {
+        using var snapshotLease=preview.AcquireLease();
+        var mesh=preview.Meshes.Values.Single(m=>m.Identity==detail.MeshDataIdentity&&m.GroupIndex==detail.GroupIndex);
+        CompatibleArchiveClipSession? clip=null;
+        try
+        {
+            clip=await Task.Run(()=>CompatibleArchiveClipSession.OpenAsync(owner.Snapshot,binding,mesh,selector,budget,token),token);
+            VerifyCharacterPoseSelection(owner,navigation,model,binding,detail,token);
+            if(!ReferenceEquals(preview,modelView.CurrentSnapshot))throw new OperationCanceledException(token);
+            var retained=clip;
+            var exact=retained.Selector;
+            // SetAnimationAsync takes ownership even on failure; no stale clip state until it returns.
+            clip=null;
+            await modelView.SetAnimationAsync(retained.Descriptor,retained.Binding.Timing.Duration,
+                (seconds,inPlace,cancellation)=>Task.Run(()=>retained.CreateFrame((float)seconds,inPlace,cancellation),cancellation),
+                ct=>{VerifyCharacterPoseSelection(owner,navigation,model,binding,detail,ct);retained.EnsureUnchanged();return Task.CompletedTask;},
+                retained,token);
+            VerifyCharacterPoseSelection(owner,navigation,model,binding,detail,token);
+            compatibleClipSelection=new(model,binding,detail,exact);
+            charactersView.SetCompatibleClipExportState(true);
+            charactersView.SetStatus("Compatible clip only; original actor not established. Use the Animation tab to play or scrub.");
+        }
+        finally { clip?.Dispose(); }
+    }
+
+    private async Task ExportCompatibleClipFbxAsync(AudioExplorerSession owner,long navigation,
+        AssetDescriptor model,CharacterModelBindingResult binding,CharacterMeshLodBinding detail,CancellationToken token)
+    {
+        VerifyCharacterPoseSelection(owner,navigation,model,binding,detail,token);
+        if(!HasCompatibleClipSelection(model,binding,detail)||compatibleClipSelection is not {} selectedClip)
+            throw new InvalidOperationException("The compatible clip preview changed.");
+        var preview=modelView.CurrentSnapshot??throw new InvalidOperationException("Preview the model first.");
+        using var retained=preview.AcquireLease();
+        var mesh=preview.Meshes.Values.Single(m=>m.Identity==detail.MeshDataIdentity&&m.GroupIndex==detail.GroupIndex);
+        var path=PickCharacterFbxPath();if(path is null)throw new OperationCanceledException(token);
+        void Verify(CancellationToken ct)
+        {
+            VerifyCharacterPoseSelection(owner,navigation,model,binding,detail,ct);
+            if(!ReferenceEquals(compatibleClipSelection,selectedClip))
+                throw new OperationCanceledException(ct);
+        }
+        Verify(token);
+        var models=nativeModels??throw new InvalidOperationException("The model loader is unavailable.");
+        var options=new FbxGeometryExportOptions(Overwrite:true,MediaPackaging:FbxMediaPackaging.Embedded);
+        // The active playback owns a full clip, per-vertex frame buffers and the viewport's
+        // converted geometry/textures. Export needs its own source-qualified clip and atlas scratch.
+        // Retain the immutable model snapshot, drain playback and release the viewport before opening
+        // the export clip, rather than bypassing the configured shared session limit.
+        double position=modelView.PauseAnimationForExport();
+        bool restore=false;
+        var restoreToken=navigationCancellation.Token;
+        try
+        {
+            charactersView.SetStatus("Preparing animated FBX: temporarily releasing preview memory. The selected clip will be restored paused.");
+            await modelView.UnloadAsync();
+            restore=true;
+            Verify(token);
+            using(var clip=await Task.Run(()=>CompatibleArchiveClipSession.OpenAsync(owner.Snapshot,binding,mesh,selectedClip.Selector,preview.MemoryBudget,token),token))
+            {
+                Verify(token);
+                using var animation=await clip.CreateFbxInputsAsync(token);
+                var selection=new NativeModelFbxExportSelection(mesh.Key,mesh.Identity,mesh.GroupIndex,detail.LodOrdinal,new(mesh.Identity,mesh.Key,detail.LodOrdinal,mesh.GroupIndex));
+                var report=await new NativeModelFbxExportCoordinator().ExportAsync(preview,model.Revision,selection,
+                    (sourceMesh,sharedBudget,ct)=>models.CreateFbxMaterialInputsAsync(clip.ModelContainer,binding.CatalogIdentity,
+                        sourceMesh,preview.Materials,ct,options,bakeCache:new MaterialBakeCache(cache),preparationCache:new NativeModelExportPreparationCache(cache)),
+                    ct=>{ct.ThrowIfCancellationRequested();if(!ReferenceEquals(compatibleClipSelection,selectedClip))throw new OperationCanceledException(ct);clip.EnsureUnchanged();return Task.CompletedTask;},
+                    owner.Snapshot.SourceRoot,path,options,token,
+                    (_,_,ct)=>{ct.ThrowIfCancellationRequested();return Task.FromResult(clip.Skin);},
+                    (_,_,ct)=>{ct.ThrowIfCancellationRequested();return Task.FromResult(animation);});
+                Verify(token);
+                charactersView.SetExportDetails("Compatible archive clip (original actor unverified)."+Environment.NewLine+
+                    string.Join(Environment.NewLine,report.Losses.Select(loss=>loss.Detail)));
+                charactersView.SetStatus($"Animated FBX exported with {report.Losses.Count:N0} notices. See Advanced.");
+            }
+        }
+        finally
+        {
+            // A cancelled export still restores the previous preview if the workspace, model and
+            // detail remain current. A navigation/selection change must never resurrect it.
+            if(restore&&ReferenceEquals(compatibleClipSelection,selectedClip)&&!restoreToken.IsCancellationRequested)
+            {
+                try
+                {
+                    Verify(restoreToken);
+                    await modelView.LoadAsync(preview,restoreToken);
+                    Verify(restoreToken);
+                    modelView.SetBackLabel("Close preview");
+                    modelView.SetDisplayName(charactersView.SelectedDisplayName);
+                    await AttachCompatibleClipAsync(owner,navigation,model,binding,detail,selectedClip.Selector,preview,preview.MemoryBudget,restoreToken);
+                    await modelView.RestoreAnimationPlayheadAsync(position);
+                    charactersView.SetStatus("Selected compatible clip restored paused. See export status.");
+                }
+                catch(OperationCanceledException) { }
+                catch(Exception error)
+                {
+                    if(ReferenceEquals(compatibleClipSelection,selectedClip))ClearCompatibleClipSelection();
+                    charactersView.SetExportDetails("Preview restore error: "+error.Message);
+                    charactersView.SetStatus("The export finished or stopped, but the preview could not be restored. Load the compatible clip again.");
+                }
+            }
+        }
+    }
+
+    private CompatibleArchiveClipSelector? PickCompatibleClip(ArchiveSnapshot archive,AssetMemoryBudget budget,CancellationToken token)
+    {
+        var dialog=new Window{Title="Compatible archive clip",Width=540,Height=390,ResizeMode=ResizeMode.CanResize,
+            Owner=this,WindowStartupLocation=WindowStartupLocation.CenterOwner};
+        var panel=new StackPanel{Margin=new Thickness(18)};
+        panel.Children.Add(new TextBlock{Text="Choose a clip from this archive. Matching joint keys permit a compatibility preview but do not prove the animation belongs to the selected character.",TextWrapping=TextWrapping.Wrap,Margin=new Thickness(0,0,0,12)});
+        panel.Children.Add(new TextBlock{Text="Archive container ordinal"});
+        var ordinal=new TextBox{Margin=new Thickness(0,3,0,7)};panel.Children.Add(ordinal);
+        var browse=new Button{Content="List clips in this one container",Margin=new Thickness(0,0,0,8)};panel.Children.Add(browse);
+        var clips=new ComboBox{DisplayMemberPath="Label",Margin=new Thickness(0,0,0,8)};panel.Children.Add(clips);
+        panel.Children.Add(new TextBlock{Text="Or enter the exact clip native ID (decimal)"});
+        var nativeId=new TextBox{Margin=new Thickness(0,3,0,8)};panel.Children.Add(nativeId);
+        var status=new TextBlock{Text="Only the specified container is inspected.",TextWrapping=TextWrapping.Wrap};panel.Children.Add(status);
+        var buttons=new StackPanel{Orientation=Orientation.Horizontal,HorizontalAlignment=HorizontalAlignment.Right,Margin=new Thickness(0,12,0,0)};
+        var load=new Button{Content="Load compatible clip",IsDefault=true,Margin=new Thickness(0,0,8,0)};
+        var cancel=new Button{Content="Cancel",IsCancel=true};buttons.Children.Add(load);buttons.Children.Add(cancel);panel.Children.Add(buttons);
+        dialog.Content=panel;
+        CompatibleArchiveClipSelector? result=null;
+        using var life=CancellationTokenSource.CreateLinkedTokenSource(token);
+        bool closed=false; bool busy=false;
+        dialog.Closed+=(_,_)=>{closed=true;life.Cancel();};
+        ordinal.TextChanged+=(_,_)=>clips.ItemsSource=null;
+        clips.SelectionChanged+=(_,_)=>{if(clips.SelectedItem is CompatibleArchiveClipChoice c)nativeId.Text=c.Selector.NativeId.ToString(System.Globalization.CultureInfo.InvariantCulture);};
+        bool Ordinal(out long value)=>long.TryParse(ordinal.Text.Trim(),out value)&&value>=0&&value<archive.Records.Count;
+        browse.Click+=async (_,_)=>{
+            if(busy||!Ordinal(out long value)){status.Text="Enter a valid archive ordinal.";return;}
+            busy=true;browse.IsEnabled=false;load.IsEnabled=false;status.Text="Reading native clip entries…";
+            try{
+                var found=await CompatibleArchiveClipSession.ListAsync(archive,value,budget,life.Token);
+                if(!closed&&!life.IsCancellationRequested&&Ordinal(out var current)&&current==value){
+                    clips.ItemsSource=found;status.Text=$"{found.Count:N0} clip entries. Compatibility is checked on load.";
+                }
+            }catch(OperationCanceledException){}catch(Exception error){if(!closed)status.Text=error.Message;}
+            finally{busy=false;if(!closed){browse.IsEnabled=true;load.IsEnabled=true;}}
+        };
+        load.Click+=(_,_)=>{
+            if(busy||!Ordinal(out var value)||!uint.TryParse(nativeId.Text.Trim(),out var id)){status.Text="Enter a valid container ordinal and native clip ID.";return;}
+            var item=clips.SelectedItem as CompatibleArchiveClipChoice;
+            result=item is not null&&item.Selector.ContainerOrdinal==value&&item.Selector.NativeId==id?item.Selector:new(value,id);
+            dialog.DialogResult=true;
+        };
+        return dialog.ShowDialog()==true?result:null;
+    }
+}

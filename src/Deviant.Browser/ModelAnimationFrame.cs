@@ -77,8 +77,11 @@ public sealed class ModelAnimationFrame : IDisposable
                         { var t = sourceTangents[vertex]; tangent += Vector3.TransformNormal(new(t.X, t.Y, t.Z), transform) * weight; }
                         total += influence.Weight;
                     }
-                    if (Math.Abs(total - 1) > 1e-6 || !Finite(position) || !Finite(normal) || normal.LengthSquared() < 1e-12f)
-                        throw new InvalidDataException("AnimationFrameNonfinite");
+                    if (!double.IsFinite(total) || total <= 0 || !Finite(position) || !Finite(normal) || normal.LengthSquared() < 1e-12f)
+                        throw new InvalidDataException($"AnimationFrameNonfinite: primitive={primitive.Key}; vertex={vertex}; weight={total}; position={position}; normal={normal}; sourceNormal={primitive.Normals![vertex]}");
+                    // As with FBX cluster export and the native weighted skin kernels, normalize positive finite stored weights; source quantization need not sum to exactly one.
+                    position /= (float)total;
+                    if (!Finite(position)) throw new InvalidDataException("AnimationFrameWeightNormalizationInvalid");
                     positions[vertex] = position; normals[vertex] = Vector3.Normalize(normal);
                     if (tangents is not null)
                     {

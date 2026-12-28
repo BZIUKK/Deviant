@@ -20,7 +20,7 @@ public partial class AudioWindow
         if (charactersView.ExportProvider == ExportProductionCharacterFbxAsync)
             charactersView.ExportProvider = productionCharacters is not null && CharacterModelProvider == ReadProductionCharacterModelAsync
                 ? ExportProductionCharacterFbxAsync : null;
-        characterPoseOwner?.Dispose(); characterPoseOwner = null;
+        ClearCompatibleClipSelection(); characterPoseOwner?.Dispose(); characterPoseOwner = null;
         characterPoseDescriptor = null; characterPoseBinding = null; characterPoseDetail = null;
     }
 
@@ -79,7 +79,7 @@ public partial class AudioWindow
         var owner = session ?? throw new InvalidOperationException("Open a workspace first.");
         var navigation = navigationGeneration;
         VerifyCharacterPoseSelection(owner, navigation, selected, binding, detail, token);
-        if (!HasCurrentCharacterPose(selected, binding, detail))
+        if (HasCompatibleClipSelection(selected, binding, detail)) { await ExportCompatibleClipFbxAsync(owner, navigation, selected, binding, detail, token); return; } if (!HasCurrentCharacterPose(selected, binding, detail))
         {
             await ExportProductionCharacterBindFbxAsync(owner, navigation, selected, binding, detail, token);
             return;

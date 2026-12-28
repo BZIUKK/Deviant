@@ -29,6 +29,8 @@ public partial class AnimationPlaybackView : UserControl, IAsyncDisposable
             throw;
         }
     }
+    internal double PauseAndGetPosition() { controller?.Pause(); return controller?.Position ?? 0; }
+    internal Task RestorePausedPositionAsync(double seconds) => controller is {} current ? current.SeekAsync(Math.Clamp(seconds,0,current.Duration)) : Task.CompletedTask;
     private void PlayClicked(object sender, RoutedEventArgs args)
     { if (controller is null) return; if (controller.IsPlaying) controller.Pause(); else controller.Play(); }
     private void PlaybackChanged(object? sender, EventArgs args) => Refresh();

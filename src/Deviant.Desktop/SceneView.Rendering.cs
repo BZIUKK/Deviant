@@ -800,7 +800,7 @@ public partial class SceneView
     {
         try { await LoadRegionAsync(lifetime.Token); }
         catch (OperationCanceledException) { RenderStatus.Text = "Load cancelled"; }
-        catch (Exception error) { RenderStatus.Text = error.Message; }
+        catch (Exception error) { RenderStatus.Text = error.Message; AssetBudgetFailure?.Invoke(error); }
     }
     private void ShowHidden_Changed(object sender, RoutedEventArgs e)
     {
@@ -855,7 +855,7 @@ public partial class SceneView
         if (renderSnapshot is not { } source || selectedOccurrence is not { } occurrence || ModelPreviewProvider is null) return;
         try { await ModelPreviewProvider(source, occurrence, lifetime.Token); }
         catch (OperationCanceledException) { }
-        catch (Exception error) { RenderStatus.Text = error.Message; }
+        catch (Exception error) { RenderStatus.Text = error.Message; AssetBudgetFailure?.Invoke(error); }
     }
     private async void MappedTextures_DoubleClick(object sender, MouseButtonEventArgs e)
     {
@@ -872,6 +872,6 @@ public partial class SceneView
             else if (texture.SourceIdentity is { } identity && AssetNavigator is not null) await AssetNavigator.OpenAsync(identity, source.Revision, lifetime.Token);
         }
         catch (OperationCanceledException) { }
-        catch (Exception error) { RenderStatus.Text = error.Message; }
+        catch (Exception error) { RenderStatus.Text = error.Message; AssetBudgetFailure?.Invoke(error); }
     }
 }

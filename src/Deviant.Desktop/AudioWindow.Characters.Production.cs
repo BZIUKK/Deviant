@@ -121,7 +121,7 @@ public partial class AudioWindow
                 CharacterBindingsProvider = ReadProductionCharacterBindingsAsync;
                 CharacterModelProvider = ReadProductionCharacterModelAsync;
                 charactersView.RigProvider = ReadProductionCharacterRigAsync;
-                charactersView.PoseImportProvider = ImportProductionCharacterPoseAsync;
+                charactersView.PoseImportProvider = ImportProductionCharacterPoseAsync; charactersView.CompatibleClipProvider = LoadCompatibleClipAsync;
                 characterProvidersOwner = catalog;
             }
             charactersView.ExportProvider ??= ExportProductionCharacterFbxAsync;
