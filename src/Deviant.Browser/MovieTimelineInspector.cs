@@ -5,10 +5,17 @@ using Deviant.Formats.Narrative;
 namespace Deviant.Browser;
 
 public sealed record MovieTimelineLinkedAction(MovieTimelineAction Action,
-    ReferenceResolution? AnimationResolution);
+    ReferenceResolution? AnimationResolution)
+{
+    public MovieAliasResolution? PrimaryAlias { get; init; }
+    public MovieAliasResolution? SecondaryAlias { get; init; }
+}
 public sealed record MovieTimelineInspection(ResourceIdentity Source, SourceRevision Revision,
     long RangeStart,long RangeEnd,MovieTimelineDocument Document,
-    IReadOnlyList<MovieTimelineLinkedAction> Actions);
+    IReadOnlyList<MovieTimelineLinkedAction> Actions)
+{
+    public MovieAliasEvidence? AliasEvidence { get; init; }
+}
 
 /// <summary>Inspect an explicit bounded movie range only: no archive scans or guessed record search.</summary>
 public sealed class MovieTimelineInspector
@@ -29,6 +36,22 @@ public sealed class MovieTimelineInspector
         var document=new MovieTimelineReader().Decode(row.Type,data,0,token);
         if(document.ListEnd!=data.Length)
             throw new InvalidDataException($"Movie list ended at byte {rangeStart+document.ListEnd}; explicit end was {rangeEnd}.");
+        var revision=new SourceRevision(snapshot.IndexContentId,snapshot.PhysicalSourceStamp);
+        MovieAliasEvidence? aliases=null;
+        var remaining=row.StoredSize-rangeEnd;
+        if(remaining>0&&remaining<=MovieTimelineReader.MaximumInputBytes)
+        {
+            try
+            {
+                var trailer=await resolver.ReadAsync(identity,rangeEnd,checked((int)remaining),token).ConfigureAwait(false);
+                var volume=snapshot.Volumes.Single(v=>v.Package==row.Package);
+                aliases=MovieAliasEvidenceReader.ReadTrailer(trailer,identity,revision,rangeEnd,[new SourceExtent(volume.RelativeName,row.Offset,row.StoredSize)],token);
+            }
+            catch(Exception error) when(error is IOException or ArchiveException)
+            {
+                aliases=new(false,"Optional alias trailer unavailable: "+error.Message,[]);
+            }
+        }
         var results=new List<MovieTimelineLinkedAction>(document.Actions.Count);
         foreach(var action in document.Actions)
         {
@@ -41,9 +64,13 @@ public sealed class MovieTimelineInspector
                         identity,reference.Type)) :
                     new(ReferenceStatus.Unresolved,[],"Unexpected animation type; no target selected.");
             }
-            results.Add(new(action,resolution));
+            results.Add(new(action,resolution)
+            {
+                PrimaryAlias=action.StoredAliasKeys is {} keys?aliases?.Resolve(keys.Primary):null,
+                SecondaryAlias=action.StoredAliasKeys is {} keys2?aliases?.Resolve(keys2.Secondary):null
+            });
         }
         return new(identity,new(snapshot.IndexContentId,snapshot.PhysicalSourceStamp),rangeStart,rangeEnd,
-            document,results.AsReadOnly());
+            document,results.AsReadOnly()){AliasEvidence=aliases};
     }
 }

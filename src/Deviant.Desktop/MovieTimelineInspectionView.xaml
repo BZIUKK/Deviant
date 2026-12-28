@@ -3,7 +3,7 @@
  <DockPanel>
   <StackPanel DockPanel.Dock="Top">
    <TextBlock FontWeight="SemiBold" Text="Movie timeline (qualified actions only)"/>
-   <TextBlock TextWrapping="Wrap" Margin="0,4,0,8" Text="Enter an explicit known MOV_MISC start and MOV_ELEM list end. Only qualified action classes are decoded. Time values are raw native units, not seconds; no movie playback."/>
+   <TextBlock TextWrapping="Wrap" Margin="0,4,0,8" Text="Enter an explicit known MOV_MISC start and MOV_ELEM list end. Only qualified action classes are decoded. Time values are raw native units, not seconds. Script-local alias evidence does not yet identify a scene mesh or enable movie playback."/>
    <WrapPanel Margin="0,0,0,8">
     <TextBlock Text="Resource ordinal" VerticalAlignment="Center"/>
     <TextBox x:Name="OrdinalBox" Width="90" Margin="6,0,12,0" AutomationProperties.Name="Movie script resource ordinal"/>
@@ -22,7 +22,7 @@
       <DataTemplate>
        <Grid Margin="0,2">
         <Grid.ColumnDefinitions><ColumnDefinition Width="240"/><ColumnDefinition Width="320"/><ColumnDefinition Width="160"/></Grid.ColumnDefinitions>
-        <TextBlock Text="{Binding Label}" TextTrimming="CharacterEllipsis" VerticalAlignment="Center"/>
+        <TextBlock Text="{Binding Label}" ToolTip="{Binding Label}" TextTrimming="CharacterEllipsis" VerticalAlignment="Center"/>
         <Canvas Grid.Column="1" Height="20" Width="320" Background="{DynamicResource ControlBackground}">
          <Rectangle Fill="#3685C2" Height="16" Width="{Binding Width}" Canvas.Left="{Binding Left}" Canvas.Top="2"/>
         </Canvas>
@@ -41,7 +41,10 @@
     <DataGridTextColumn Header="Raw start" Binding="{Binding Start}" Width="*"/>
     <DataGridTextColumn Header="Raw end" Binding="{Binding End}" Width="*"/>
     <DataGridTextColumn Header="Raw duration" Binding="{Binding Duration}" Width="*"/>
-    <DataGridTextColumn Header="Animation reference / archive identity" Binding="{Binding Reference}" Width="2*"/>
+    <DataGridTextColumn Header="Animation reference / archive identity" Binding="{Binding Reference}" Width="180"/>
+    <DataGridTextColumn Header="Stored script name" Binding="{Binding ScriptName}" Width="235"/>
+    <DataGridTextColumn Header="Primary script alias" Binding="{Binding PrimaryAlias}" Width="235"/>
+    <DataGridTextColumn Header="Secondary script alias" Binding="{Binding SecondaryAlias}" Width="235"/>
    </DataGrid.Columns>
   </DataGrid>
  </DockPanel>

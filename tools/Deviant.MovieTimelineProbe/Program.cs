@@ -2,6 +2,7 @@ using System.Buffers.Binary;
 using System.Security.Cryptography;
 using System.Text.Json;
 using Deviant.Formats.Narrative;
+using Deviant.Assets;
 const string IndexSha="e1a97a33ae8c9e651266dc2370aa5e18b64db697bc83b77f16c84031b62c36a4";
 var reader=new MovieTimelineReader();
 var passed=0;
@@ -20,7 +21,7 @@ byte[] Fixture(uint cls=0x10bf,float end=3,bool optional=false)
  if(optional){w.Write(new byte[28]);w.Write(2u);w.Write(new byte[]{255,0});}
  if(cls==0xfba)
  {
-  T("MPAA_CHK"u8,18);w.Write(new byte[30]);w.Write(0xfa2u);w.Write(0xfa2u);w.Write(1u);
+  T("MPAA_CHK"u8,18);w.Write(123ul);w.Write(456ul);w.Write(new byte[14]);w.Write(0xfa2u);w.Write(0xfa2u);w.Write(1u);
   T("ANIM_CHK"u8,15);w.Write(2033u);w.Write(42u);w.Write(new byte[43]);w.Write(0u);
   w.Write(new byte[14]);w.Write(0u);w.Write((byte)0);w.Write(0u);w.Write(new byte[16]);w.Write(0u);
  }
@@ -43,6 +44,45 @@ Reject(()=>reader.Decode(4288,Fixture(end:float.NaN),0),"nonfinite field rejecte
 Reject(()=>reader.Decode(4288,Fixture(),1),"wrong explicit offset");
 try{reader.Decode(4288,Fixture(),0,new CancellationToken(true));throw new InvalidOperationException("cancel ignored");}
 catch(OperationCanceledException){Check(true,"honor cancellation");}
+Check(typeof(MovieTimelineAction).GetProperty("StoredAliasKeys") is not null,"movie actions expose stored alias keys");
+Check(action.StoredAliasKeys==new MovieAnimationAliasKeys(123,456),"both 64-bit animation action aliases preserved");
+byte[] Number(uint hash,ulong value){using var m=new MemoryStream();using var w=new BinaryWriter(m);w.Write((byte)0xB1);w.Write(hash);w.Write(value);return m.ToArray();}
+byte[] String(uint hash,string text){using var m=new MemoryStream();using var w=new BinaryWriter(m);var b=System.Text.Encoding.UTF8.GetBytes(text);w.Write((byte)0x83);w.Write(hash);w.Write((uint)b.Length);w.Write(b);return m.ToArray();}
+byte[] Obj(params byte[][] values)
+{
+    using var m=new MemoryStream();using var w=new BinaryWriter(m);w.Write((byte)0x88);w.Write(0u);w.Write((ushort)values.Length);
+    int offset=7+3*values.Length;
+    foreach(var v in values){w.Write((byte)(offset>>16));w.Write((byte)(offset>>8));w.Write((byte)offset);offset+=v.Length;}
+    foreach(var v in values)w.Write(v);return m.ToArray();
+}
+byte[] Alias(ulong parent,ulong id,string label,bool addition=false)
+{
+    var values=new List<byte[]>{Number(0x0C5D8374,parent),Number(0x0004EBF4,id),String(0x005278BC,label)};
+    if(addition)values.Add(Number(0xCAFEBABE,91));
+    return Obj(values.ToArray());
+}
+byte[] Trailer(bool duplicate=false,bool addition=false,bool duplicateGroup=false)
+{
+    var nodes=new List<byte[]>{Alias(0,789,"Aliases"),Alias(789,123,"Actor - Alias",addition),Alias(789,456,"Pose - Alias"),Alias(987,123,"Unrelated - Alias")};
+    if(duplicate)nodes.Add(Alias(789,123,"Duplicate - Alias"));
+    if(duplicateGroup)nodes.Add(Alias(0,789,"Aliases"));
+    var qd=Obj(nodes.ToArray());
+    using var m=new MemoryStream();using var w=new BinaryWriter(m);w.Write((ushort)0);w.Write((uint)qd.Length);w.Write(qd);w.Write(new byte[3]);return m.ToArray();
+}
+var rid=new ResourceIdentity("idx",1);
+var rev=new SourceRevision("idx","stamp");
+MovieAliasEvidence Evidence(byte[] trailer)=>MovieAliasEvidenceReader.ReadTrailer(trailer,rid,rev,100,[new("movie.dat",0,trailer.Length+100)]);
+var evidence=Evidence(Trailer());Console.WriteLine(evidence.Diagnostic);
+Check(evidence.Qualified&&evidence.Entries.Count==2,"qualified QD aliases are scoped to named group");
+Check(evidence.Resolve(123).Status==MovieAliasResolutionStatus.Unique&&evidence.Resolve(123).Candidates.Single().StoredName=="Actor - Alias","actor key resolves exact stored name");
+Check(evidence.Resolve(456).Candidates.Single().StoredName=="Pose - Alias","secondary alias stays independently resolved");
+Check(evidence.Resolve(999).Status==MovieAliasResolutionStatus.Missing,"missing alias not guessed");
+Check(evidence.Resolve(0).Status==MovieAliasResolutionStatus.NotApplicable,"zero alias is not a target");
+Check(Evidence(Trailer(duplicate:true)).Resolve(123).Status==MovieAliasResolutionStatus.Ambiguous,"duplicate alias identities are not chosen");
+Check(!Evidence(Trailer(duplicateGroup:true)).Qualified,"duplicate alias groups are unqualified");
+Check(Evidence(Trailer(addition:true)).Resolve(123).Status==MovieAliasResolutionStatus.Unique,"unfamiliar optional QD field accepts additive metadata");
+Check(!Evidence(Trailer()[..^1]).Qualified,"broken trailer skipped without corrupting valid timeline");
+Check(reader.Decode(4288,sample,0).Actions.Count==1,"failed optional evidence never blocks timeline");
 Console.WriteLine($"Synthetic gates {passed}");
 if(args.Length==0)return;
 using var census=JsonDocument.Parse(File.ReadAllText(Path.Combine(args[0],"archive.json")));

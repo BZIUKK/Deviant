@@ -10,7 +10,7 @@ namespace Deviant.Desktop;
 
 public partial class MovieTimelineInspectionView : UserControl
 {
-    public sealed record ActionRow(int Index,string ActionClass,string Start,string End,string Duration,string Reference);
+    public sealed record ActionRow(int Index,string ActionClass,string Start,string End,string Duration,string Reference,string ScriptName,string PrimaryAlias,string SecondaryAlias);
     public sealed record TimelineRow(string Label,double Left,double Width,string Range);
     private ArchiveSnapshot? snapshot;
     private CancellationTokenSource? cancellation;
@@ -64,12 +64,20 @@ public partial class MovieTimelineInspectionView : UserControl
             $"{prefix} → archive ordinal {resolution.Candidates[0].Ordinal}" :
             $"{prefix} → {linked.AnimationResolution?.Status.ToString()??"Unresolved"}";
     }
+    private static string Alias(MovieAliasResolution? resolution,ulong? key)
+    {
+        if(key is null||key==0)return "-";
+        return resolution is {Status:MovieAliasResolutionStatus.Unique,Candidates.Count:1}
+            ? resolution.Candidates[0].StoredName : $"0x{key:X16} ({resolution?.Status.ToString()??"unavailable"})";
+    }
     private void Render(MovieTimelineInspection result)
     {
         MovieStatus.Text=$"Resource {result.Source.Ordinal}: verified {result.Actions.Count:N0} actions, bytes [{result.RangeStart}, {result.RangeEnd}).";
         ActionRows.ItemsSource=result.Actions.Select(item=> new ActionRow(item.Action.Index,item.Action.NativeClass,
             F(item.Action.StoredStart),F(item.Action.StoredEnd),
-            item.Action.StoredDuration is {} duration?F(duration):"— (sentinel/invalid interval)",Link(item))).ToArray();
+            item.Action.StoredDuration is {} duration?F(duration):"— (sentinel/invalid interval)",Link(item),item.Action.StoredScriptName??"",
+            Alias(item.PrimaryAlias,item.Action.StoredAliasKeys?.Primary),Alias(item.SecondaryAlias,item.Action.StoredAliasKeys?.Secondary))).ToArray();
+        if(result.AliasEvidence is {} aliases)MovieStatus.Text+=" "+aliases.Diagnostic;
         var finite=result.Actions.Where(a=>a.Action.StoredDuration.HasValue).ToArray();
         if(finite.Length==0){TimelineStatus.Text="No qualified finite intervals to plot.";return;}
         var min=finite.Min(a=>a.Action.StoredStart);
@@ -83,7 +91,8 @@ public partial class MovieTimelineInspectionView : UserControl
             var width=span>0?320*(double)a.StoredDuration!.Value/span:0;
             width=Math.Clamp(width,1,320);
             left=Math.Clamp(left,0,320-width);
-            return new TimelineRow($"{a.Index}: {a.NativeClass}",left,width,$"{F(a.StoredStart)} – {F(a.StoredEnd)}");
+            var label=item.PrimaryAlias is { Status:MovieAliasResolutionStatus.Unique,Candidates.Count:1 } ? item.PrimaryAlias.Candidates[0].StoredName : a.NativeClass;
+            return new TimelineRow($"{a.Index}: {label}",left,width,$"{F(a.StoredStart)} – {F(a.StoredEnd)}");
         }).ToArray();
     }
 }

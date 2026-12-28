@@ -9,9 +9,16 @@ public enum MovieReferenceStatus { Missing, Unique, Ambiguous }
 public sealed record MovieReferenceResolution(MovieTypedReference Reference,MovieReferenceStatus Status,
     IReadOnlyList<MovieArchiveTarget> Candidates);
 
+public readonly record struct MovieAnimationAliasKeys(ulong Primary,ulong Secondary);
+
 public sealed record MovieTimelineAction(int Index,int StartOffset,int EndOffset,uint ClassId,string NativeClass,
     uint SectionCount,float StoredStart,float StoredMiddleUnknown,float StoredEnd,
-    float? StoredDuration,MovieTypedReference? AnimationReference,ReadOnlyMemory<byte> EncodedAction);
+    float? StoredDuration,MovieTypedReference? AnimationReference,ReadOnlyMemory<byte> EncodedAction)
+{
+    public string? StoredScriptName { get; init; }
+    // The role of the second alias varies; preserve both values without assuming scene or attachment semantics.
+    public MovieAnimationAliasKeys? StoredAliasKeys { get; init; }
+}
 
 public sealed record MovieTimelineDocument(int MovieOffset,int ListOffset,int ListEnd,
     IReadOnlyList<MovieTimelineAction> Actions,ReadOnlyMemory<byte> EncodedMovieList,string ListSha256);
@@ -52,27 +59,30 @@ public sealed class MovieTimelineReader
             };
             c.Tag("COM_CONT"u8,6);c.Zero(4,"nested COM_CONT references");
             c.Tag("LOADCONT"u8,2);
-            c.Tag("SCRIPT  "u8,5);c.String();c.Zero(4,"SCRIPT data");c.Zero(1,"SCRIPT properties");
+            c.Tag("SCRIPT  "u8,5);var scriptName=System.Text.Encoding.UTF8.GetString(c.String());c.Zero(4,"SCRIPT data");c.Zero(1,"SCRIPT properties");
             c.Tag("SC_FRM_W"u8,0);c.Zero(4,"SC_FRM_W nested objects");c.Take(8);
             c.Tag("MOVIEABC"u8,6);
             var from=c.Finite();var middle=c.Finite();var to=c.Finite();
             c.Take(44);
             var optional=c.Count("MOVIEABC optional");
             for(var i=0;i<optional;i++){token.ThrowIfCancellationRequested();c.Take(28);c.String();}
-            MovieTypedReference? reference=cls==0xfba?ReadAnimation(c):null;
+            (MovieTypedReference Reference,MovieAnimationAliasKeys Keys)? animation=cls==0xfba?ReadAnimation(c):null;
             var dur=to-from;
             float? duration=from>=0&&to>=from&&float.IsFinite(dur)?dur:null;
-            list.Add(new(index,start,c.Position,cls,label,sections,from,middle,to,duration,reference,
-                data.AsMemory(start,c.Position-start)));
+            list.Add(new(index,start,c.Position,cls,label,sections,from,middle,to,duration,animation?.Reference,
+                data.AsMemory(start,c.Position-start))
+                {StoredScriptName=scriptName,StoredAliasKeys=animation?.Keys});
+
         }
         token.ThrowIfCancellationRequested();
         var encoded=data.AsMemory(movieOffset,c.Position-movieOffset);
         return new(movieOffset,listOffset,c.Position,list.AsReadOnly(),encoded,
             Convert.ToHexString(SHA256.HashData(encoded.Span)).ToLowerInvariant());
     }
-    private static MovieTypedReference ReadAnimation(Cursor c)
+    private static (MovieTypedReference Reference,MovieAnimationAliasKeys Keys) ReadAnimation(Cursor c)
     {
-        c.Tag("MPAA_CHK"u8,18);c.Take(30);
+        c.Tag("MPAA_CHK"u8,18);var raw=c.Take(30);
+        var keys=new MovieAnimationAliasKeys(BinaryPrimitives.ReadUInt64LittleEndian(raw),BinaryPrimitives.ReadUInt64LittleEndian(raw[8..]));
         var preclass=c.Word();
         if(preclass!=0xfa2||c.Word()!=preclass||c.Word()!=1)
             throw new InvalidDataException("Unqualified cinematic nested animation class.");
@@ -81,7 +91,7 @@ public sealed class MovieTimelineReader
         c.Take(43);c.String();c.Take(14);c.String();c.Take(1);
         c.Zero(4,"ANIM_CHK embedded object");c.Take(16);
         c.Zero(4,"MPAA_CHK optional array");
-        return result;
+        return (result,keys);
     }
     public static MovieReferenceResolution ResolveAnimation(MovieTypedReference reference,string indexContentId,
         IEnumerable<MovieArchiveTarget> candidates)
@@ -108,7 +118,7 @@ public sealed class MovieTimelineReader
         }
         public int Count(string field)
         {var value=Word();if(value>MaximumEntries)throw new InvalidDataException($"{field} count exceeds bound.");return (int)value;}
-        public void String(){var n=Word();if(n>65536)throw new InvalidDataException("Movie string byte length exceeds bound.");Take((int)n);}
+        public ReadOnlySpan<byte> String(){var n=Word();if(n>65536)throw new InvalidDataException("Movie string byte length exceeds bound.");return Take((int)n);}
         public void Zero(int n,string label)
         {foreach(var b in Take(n))if(b!=0)throw new InvalidDataException($"Unsupported populated {label}.");}
     }
