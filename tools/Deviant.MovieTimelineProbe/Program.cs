@@ -48,22 +48,25 @@ Check(typeof(MovieTimelineAction).GetProperty("StoredAliasKeys") is not null,"mo
 Check(action.StoredAliasKeys==new MovieAnimationAliasKeys(123,456),"both 64-bit animation action aliases preserved");
 byte[] Number(uint hash,ulong value){using var m=new MemoryStream();using var w=new BinaryWriter(m);w.Write((byte)0xB1);w.Write(hash);w.Write(value);return m.ToArray();}
 byte[] String(uint hash,string text){using var m=new MemoryStream();using var w=new BinaryWriter(m);var b=System.Text.Encoding.UTF8.GetBytes(text);w.Write((byte)0x83);w.Write(hash);w.Write((uint)b.Length);w.Write(b);return m.ToArray();}
-byte[] Obj(params byte[][] values)
+byte[] Obj(params byte[][] values)=>Container(0x88,0,values);
+byte[] Array(uint hash,params byte[][] values)=>Container(0x89,hash,values);
+byte[] Container(byte tag,uint hash,params byte[][] values)
 {
-    using var m=new MemoryStream();using var w=new BinaryWriter(m);w.Write((byte)0x88);w.Write(0u);w.Write((ushort)values.Length);
+    using var m=new MemoryStream();using var w=new BinaryWriter(m);w.Write(tag);w.Write(hash);w.Write((ushort)values.Length);
     int offset=7+3*values.Length;
     foreach(var v in values){w.Write((byte)(offset>>16));w.Write((byte)(offset>>8));w.Write((byte)offset);offset+=v.Length;}
     foreach(var v in values)w.Write(v);return m.ToArray();
 }
-byte[] Alias(ulong parent,ulong id,string label,bool addition=false)
+byte[] Alias(ulong parent,ulong id,string label,bool addition=false,byte[]? nested=null)
 {
     var values=new List<byte[]>{Number(0x0C5D8374,parent),Number(0x0004EBF4,id),String(0x005278BC,label)};
     if(addition)values.Add(Number(0xCAFEBABE,91));
+    if(nested is not null)values.Add(nested);
     return Obj(values.ToArray());
 }
-byte[] Trailer(bool duplicate=false,bool addition=false,bool duplicateGroup=false)
+byte[] Trailer(bool duplicate=false,bool addition=false,bool duplicateGroup=false,byte[]? nested=null)
 {
-    var nodes=new List<byte[]>{Alias(0,789,"Aliases"),Alias(789,123,"Actor - Alias",addition),Alias(789,456,"Pose - Alias"),Alias(987,123,"Unrelated - Alias")};
+    var nodes=new List<byte[]>{Alias(0,789,"Aliases"),Alias(789,123,"Actor - Alias",addition,nested),Alias(789,456,"Pose - Alias"),Alias(987,123,"Unrelated - Alias")};
     if(duplicate)nodes.Add(Alias(789,123,"Duplicate - Alias"));
     if(duplicateGroup)nodes.Add(Alias(0,789,"Aliases"));
     var qd=Obj(nodes.ToArray());
@@ -83,6 +86,35 @@ Check(!Evidence(Trailer(duplicateGroup:true)).Qualified,"duplicate alias groups 
 Check(Evidence(Trailer(addition:true)).Resolve(123).Status==MovieAliasResolutionStatus.Unique,"unfamiliar optional QD field accepts additive metadata");
 Check(!Evidence(Trailer()[..^1]).Qualified,"broken trailer skipped without corrupting valid timeline");
 Check(reader.Decode(4288,sample,0).Actions.Count==1,"failed optional evidence never blocks timeline");
+byte[] Nested(byte[][] keys,uint outerMarker=0x093609D3,uint innerMarker=0x08E0A244,bool unknown=false,bool duplicateBranch=false)
+{
+    var inner=new List<byte[]>{Number(0x0069ED58,0x050DC364),Number(0x04F8E898,innerMarker),Number(0x0004EBF4,999)};
+    inner.AddRange(keys);
+    if(unknown)inner.Add(String(0xFEEDD00D,"harmless new property"));
+    var innerObjects=new List<byte[]>{Obj(inner.ToArray()),Obj(Number(0x0069ED58,0x050DC364),Number(0x04F8E898,0x0DDDAA74),Number(0x090BADA4,9999))};
+    if(duplicateBranch)innerObjects.Add(Obj(inner.ToArray()));
+    return Array(0x076023F3,Obj(Number(0x04F8E898,outerMarker),Array(0x08FD4173,innerObjects.ToArray())));
+}
+MovieAliasNestedKeyEvidence Raw(byte[] trailer)=>Evidence(trailer).Resolve(123).Candidates.Single().NestedKey;
+var nestedValue=Number(0x090BADA4,0x123456789ABCDEF0);
+var exactTrailer=Trailer(nested:Nested([nestedValue]));
+var raw=Raw(exactTrailer);
+Check(raw.Status==MovieAliasNestedKeyStatus.Unique&&raw.Key==0x123456789ABCDEF0&&raw.ValueOffset is long valueOffset&&
+    BinaryPrimitives.ReadUInt64LittleEndian(exactTrailer.AsSpan(checked((int)(valueOffset-100)),8))==raw.Key,
+    "qualified nested key preserves exact 64-bit value and byte offset");
+Check(Raw(Trailer(nested:Nested([nestedValue],unknown:true))).Key==raw.Key,"unknown optional fields preserve nested key");
+Check(Raw(Trailer(nested:Nested([nestedValue],outerMarker:1))).Status==MovieAliasNestedKeyStatus.Unavailable,"unqualified outer marker does not expose key");
+Check(Raw(Trailer(nested:Nested([nestedValue],innerMarker:1))).Status==MovieAliasNestedKeyStatus.Unavailable,"unqualified inner marker does not expose key");
+Check(Raw(Trailer(nested:Nested([nestedValue,nestedValue]))).Status==MovieAliasNestedKeyStatus.Ambiguous,"repeat key fields are ambiguous even when equal");
+Check(Raw(Trailer(nested:Nested([nestedValue],duplicateBranch:true))).Status==MovieAliasNestedKeyStatus.Ambiguous,"multiple matching branches remain ambiguous");
+Check(Raw(Trailer(nested:Nested([String(0x090BADA4,"invalid")]))).Status==MovieAliasNestedKeyStatus.Unavailable,"wrong nested field type skipped");
+Check(Raw(Trailer(nested:Nested([Number(0x090BADA4,0)]))).Status==MovieAliasNestedKeyStatus.Unavailable,"zero nested key skipped");
+Check(Raw(Trailer(nested:Nested([Number(0xCAFED00D,0x123456789ABCDEF0)]))).Status==MovieAliasNestedKeyStatus.Unavailable,
+    "same value at unrelated property and other marker is not a match");
+Check(Raw(Trailer()).Status==MovieAliasNestedKeyStatus.Unavailable,"missing optional nested path leaves alias available");
+Check(Evidence(Trailer(nested:Nested([String(0x090BADA4,"invalid")]))).Resolve(123).Status==MovieAliasResolutionStatus.Unique,
+    "malformed optional nested evidence preserves valid alias");
+
 Console.WriteLine($"Synthetic gates {passed}");
 if(args.Length==0)return;
 using var census=JsonDocument.Parse(File.ReadAllText(Path.Combine(args[0],"archive.json")));

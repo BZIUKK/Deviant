@@ -3,7 +3,7 @@
  <DockPanel>
   <StackPanel DockPanel.Dock="Top">
    <TextBlock FontWeight="SemiBold" Text="Movie timeline (qualified actions only)"/>
-   <TextBlock TextWrapping="Wrap" Margin="0,4,0,8" Text="Enter an explicit known MOV_MISC start and MOV_ELEM list end. Only qualified action classes are decoded. Time values are raw native units, not seconds. Script-local alias evidence does not yet identify a scene mesh or enable movie playback."/>
+   <TextBlock TextWrapping="Wrap" Margin="0,4,0,8" Text="Enter an explicit known MOV_MISC start and MOV_ELEM list end. Only qualified action classes are decoded. Time values are raw native units, not seconds. Raw reference keys are stored values, not proof of scene mesh identity or movie playback."/>
    <WrapPanel Margin="0,0,0,8">
     <TextBlock Text="Resource ordinal" VerticalAlignment="Center"/>
     <TextBox x:Name="OrdinalBox" Width="90" Margin="6,0,12,0" AutomationProperties.Name="Movie script resource ordinal"/>
@@ -45,6 +45,8 @@
     <DataGridTextColumn Header="Stored script name" Binding="{Binding ScriptName}" Width="235"/>
     <DataGridTextColumn Header="Primary script alias" Binding="{Binding PrimaryAlias}" Width="235"/>
     <DataGridTextColumn Header="Secondary script alias" Binding="{Binding SecondaryAlias}" Width="235"/>
+    <DataGridTextColumn Header="Primary raw reference key" Binding="{Binding PrimaryNestedKey}" Width="182"/>
+    <DataGridTextColumn Header="Secondary raw reference key" Binding="{Binding SecondaryNestedKey}" Width="182"/>
    </DataGrid.Columns>
   </DataGrid>
  </DockPanel>
