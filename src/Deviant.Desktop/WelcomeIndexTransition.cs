@@ -26,6 +26,10 @@ public readonly record struct WelcomeIndexBlend(double Blue, double Yellow, doub
 /// <summary>Presentation only: never delays actual indexing or its completion.</summary>
 public sealed class WelcomeIndexTransition
 {
+    // The same visual state represents every operation that can activate the workspace processing indicator.
+    public static WelcomeIndexPhase ResolvePhase(bool validated, bool processing) =>
+        processing ? WelcomeIndexPhase.Indexing : validated ? WelcomeIndexPhase.Ready : WelcomeIndexPhase.Idle;
+
     private WelcomeIndexPhase requested, target;
     private WelcomeIndexBlend from=WelcomeIndexBlend.For(WelcomeIndexPhase.Idle);
     private double elapsed;
