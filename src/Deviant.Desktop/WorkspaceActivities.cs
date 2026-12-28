@@ -9,9 +9,9 @@ public interface IWorkspaceActivitySource
 public partial class AnimationRecordView : IWorkspaceActivitySource
 {
     public WorkspaceActivityProgress ActivityProgress => new(
-        loadCancellation is not null || queryCancellation is not null || selectionCancellation is not null || activeJob is { IsCompleted: false },
-        activeJob is { IsCompleted: false } ? "Exporting animation record" : loadCancellation is not null ? "Reading animation records" : selectionCancellation is not null ? "Reading animation details" : queryCancellation is not null ? "Searching animation records" : Status.Text);
-    public void CancelActivity() { loadCancellation?.Cancel(); selectionCancellation?.Cancel(); queryCancellation?.Cancel(); jobCancellation?.Cancel(); }
+        GameplayGraphView.IsProcessing || loadCancellation is not null || queryCancellation is not null || selectionCancellation is not null || activeJob is { IsCompleted: false },
+        GameplayGraphView.IsProcessing ? "Reading named gameplay clips" : activeJob is { IsCompleted: false } ? "Exporting animation record" : loadCancellation is not null ? "Reading animation records" : selectionCancellation is not null ? "Reading animation details" : queryCancellation is not null ? "Searching animation records" : Status.Text);
+    public void CancelActivity() { GameplayGraphView.Cancel(); loadCancellation?.Cancel(); selectionCancellation?.Cancel(); queryCancellation?.Cancel(); jobCancellation?.Cancel(); }
 }
 
 public partial class StoredShaderView : IWorkspaceActivitySource
@@ -70,4 +70,3 @@ public partial class CharactersView
     public bool IsPreviewLoading => previewTasks.Any(task => !task.IsCompleted);
     public string ActivityStatus => !string.IsNullOrWhiteSpace(PreviewStatus.Text) ? PreviewStatus.Text : Status.Text;
 }
-

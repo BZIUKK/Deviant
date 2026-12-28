@@ -1,0 +1,26 @@
+<UserControl x:Class="Deviant.Desktop.GameplayAnimationGraphView" xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation" xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml">
+ <DockPanel Margin="10">
+  <StackPanel DockPanel.Dock="Top" Margin="0,0,0,10">
+   <TextBlock Text="Named gameplay clips" FontWeight="SemiBold" FontSize="18"/>
+   <TextBlock Text="Names are stored gameplay graph-node labels, not recovered original filenames. Character assignment is not verified." TextWrapping="Wrap" Margin="0,4,0,8"/>
+   <WrapPanel><ComboBox x:Name="GraphSelect" Width="230" Margin="0,0,8,0" DisplayMemberPath="Label" SelectionChanged="GraphChanged" AutomationProperties.Name="Gameplay animation graph"/><Button x:Name="LoadGraph" Content="Load clip names" IsEnabled="False" Click="Load_Click" Margin="0,0,8,0"/><Button Content="Cancel" Click="Cancel_Click"/></WrapPanel>
+   <TextBlock Text="Filter by label or clip ID" Margin="0,10,0,3"/><TextBox x:Name="FilterBox" TextChanged="FilterChanged" AutomationProperties.Name="Filter named gameplay clips"/>
+  </StackPanel>
+  <StackPanel DockPanel.Dock="Bottom" Margin="0,8,0,0">
+   <TextBlock x:Name="GraphStatus" TextWrapping="Wrap"/>
+   <Expander Header="Selected clip provenance" Margin="0,6,0,0"><TextBox x:Name="Provenance" IsReadOnly="True" TextWrapping="Wrap" VerticalScrollBarVisibility="Auto" MaxHeight="160"/></Expander>
+  </StackPanel>
+  <DataGrid x:Name="GraphRows" AutoGenerateColumns="False" IsReadOnly="True" CanUserAddRows="False" CanUserSortColumns="True" SelectionMode="Single" SelectionChanged="RowChanged" EnableRowVirtualization="True" ScrollViewer.CanContentScroll="True">
+   <DataGrid.Columns>
+    <DataGridTextColumn Header="Stored graph label" Binding="{Binding Name}" Width="2*" MinWidth="150"/>
+    <DataGridTextColumn Header="Clip ID" Binding="{Binding ClipId}" Width="75"/>
+    <DataGridTextColumn Header="Duration (s)" Binding="{Binding DurationSeconds,StringFormat=F3}" Width="95"/>
+    <DataGridTextColumn Header="Frames" Binding="{Binding Frames}" Width="68"/>
+    <DataGridTextColumn Header="Primary track rows" Binding="{Binding TrackRows}" Width="125"/>
+    <DataGridTextColumn Header="Uses in graph" Binding="{Binding Uses}" Width="100"/>
+    <DataGridTextColumn Header="Character" Binding="{Binding Character}" Width="110"/>
+    <DataGridTextColumn Header="Evidence" Binding="{Binding Status}" Width="180"/>
+   </DataGrid.Columns>
+  </DataGrid>
+ </DockPanel>
+</UserControl>

@@ -275,7 +275,7 @@ public partial class AudioWindow
     public async Task InspectReferencesAsync(ResourceIdentity identity,CancellationToken token=default)
     {if(session is null)return;ShowBrowse("references");await referencesView.LoadAsync(session.Snapshot,new(identity.IndexContentId,identity.Ordinal),token);}
     public async Task ShowAnimationAsync(CancellationToken token=default)
-    {if(session is null)return;ShowBrowse("animation");var revision=new SourceRevision(session.Snapshot.IndexContentId,session.Snapshot.PhysicalSourceStamp);if(animationLoadedRevision!=revision){await animationView.LoadAsync(session.Snapshot,token);animationLoadedRevision=animationView.LoadedRevision;}}
+    {if(session is null)return;ShowBrowse("animation");var revision=new SourceRevision(session.Snapshot.IndexContentId,session.Snapshot.PhysicalSourceStamp);if(animationLoadedRevision!=revision){await animationView.LoadAsync(session.Snapshot,token,renderMemoryBudget);animationLoadedRevision=animationView.LoadedRevision;}}
     public async Task InspectShaderResourceAsync(ResourceIdentity identity,CancellationToken token=default)
     {if(session is null)return;ShowBrowse("shader");await shaderView.LoadAsync(session.Snapshot,new(identity.IndexContentId,identity.Ordinal),token);}
     public async Task OpenDdsAsync(string path,CancellationToken token=default){BeginNavigation();ShowBrowse("dds");await ddsView.OpenAsync(path,token);}
@@ -516,5 +516,3 @@ internal sealed class LibraryNameDialog : Window
     }
     public static string? Read(Window owner,string title){var dialog=new LibraryNameDialog(title){Owner=owner};return dialog.ShowDialog()==true?dialog.name.Text.Trim():null;}
 }
-
-

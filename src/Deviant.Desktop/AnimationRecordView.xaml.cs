@@ -3,6 +3,7 @@ using System.Security.Cryptography;
 using System.Windows;
 using System.Windows.Controls;
 using Deviant.Assets;
+using Deviant.Browser;
 using Deviant.Core;
 using Deviant.Export;
 using Deviant.Export.Animation;
@@ -39,6 +40,7 @@ public partial class AnimationRecordView : UserControl, IAsyncDisposable
     private string advancedBase = "";
 
     public AnimationRecordView() => InitializeComponent();
+    public GameplayAnimationGraphView GameplayGraph => GameplayGraphView;
     public event EventHandler? SelectedResourceChanged;
     public ResourceIdentity? SelectedIdentity => (Rows.SelectedItem as AnimationResourceChoice)?.Identity;
     public string? SelectedLabel => (Rows.SelectedItem as AnimationResourceChoice)?.Label;
@@ -50,13 +52,13 @@ public partial class AnimationRecordView : UserControl, IAsyncDisposable
     public SourceRevision? LoadedRevision => snapshot is null ? null : new(snapshot.IndexContentId, snapshot.PhysicalSourceStamp);
     public IReadOnlyList<AnimationResourceChoice> CurrentResources => Rows.ItemsSource as AnimationResourceChoice[] ?? [];
 
-    public async Task LoadAsync(ArchiveSnapshot source, CancellationToken token = default)
+    public async Task LoadAsync(ArchiveSnapshot source, CancellationToken token = default, AssetMemoryBudget? budget = null)
     {
         var generation = ++loadGeneration;
         workspaceCancellation.Cancel(); workspaceCancellation.Dispose(); workspaceCancellation = new();
         loadCancellation?.Cancel(); selectionCancellation?.Cancel(); queryCancellation?.Cancel(); jobCancellation?.Cancel();
         ++selectionGeneration; ++queryGeneration;
-        snapshot = null; CameraActionInspector.Bind(null); MovieTimelineInspector.Bind(null); resources = matches = []; pageOffset = 0;
+        snapshot = null; CameraActionInspector.Bind(null); MovieTimelineInspector.Bind(null); GameplayGraphView.Bind(null); resources = matches = []; pageOffset = 0;
         updating = true;
         try { Rows.ItemsSource = null; Search.Text = ""; ClearDetails(); }
         finally { updating = false; }
@@ -73,13 +75,13 @@ public partial class AnimationRecordView : UserControl, IAsyncDisposable
                 {
                     own.Token.ThrowIfCancellationRequested();
                     if (row.Type == AnimationDataReader.ResourceType)
-                        result.Add(new(new(source.IndexContentId, row.Ordinal), row, $"Animation{result.Count + 1}"));
+                        result.Add(new(new(source.IndexContentId, row.Ordinal), row, $"Clip {row.Id} (archive {row.Ordinal})"));
                 }
                 return result.ToArray();
             }, own.Token);
             own.Token.ThrowIfCancellationRequested();
             if (generation != loadGeneration) return;
-            snapshot = source; CameraActionInspector.Bind(source); MovieTimelineInspector.Bind(source); resources = matches = choices; RenderPage();
+            snapshot = source; CameraActionInspector.Bind(source); MovieTimelineInspector.Bind(source); resources = matches = choices; RenderPage(); GameplayGraphView.Bind(source,budget); InspectorTabs.SelectedItem=NamedGameplayTab;
             Status.Text = $"{resources.Length:N0} animations";
         }
         catch (OperationCanceledException) { if (generation == loadGeneration) Status.Text = "Cancelled"; }
@@ -146,6 +148,7 @@ public partial class AnimationRecordView : UserControl, IAsyncDisposable
         ClearDetails(); SelectedName.Text = choice?.Label ?? "Select an animation";
         SelectedResourceChanged?.Invoke(this, EventArgs.Empty);
         if (source is null || choice is null) { selectionCancellation = null; own.Dispose(); return; }
+        if (ReferenceEquals(InspectorTabs.SelectedItem, NamedGameplayTab)) InspectorTabs.SelectedItem = RawRecordsTab;
         Status.Text = "Reading animation…"; var entered = false;
         try
         {
@@ -326,19 +329,20 @@ public partial class AnimationRecordView : UserControl, IAsyncDisposable
     }
 
     private void Cancel_Click(object sender, RoutedEventArgs e)
-    { EventInspector.Cancel(); CameraActionInspector.Cancel(); MovieTimelineInspector.Cancel(); loadCancellation?.Cancel(); selectionCancellation?.Cancel(); queryCancellation?.Cancel(); jobCancellation?.Cancel(); }
+    { EventInspector.Cancel(); CameraActionInspector.Cancel(); MovieTimelineInspector.Cancel(); GameplayGraphView.Cancel(); loadCancellation?.Cancel(); selectionCancellation?.Cancel(); queryCancellation?.Cancel(); jobCancellation?.Cancel(); }
     public async Task ClearAsync()
     {
         ++loadGeneration; ++selectionGeneration; ++queryGeneration;
         workspaceCancellation.Cancel();
         loadCancellation?.Cancel(); selectionCancellation?.Cancel(); queryCancellation?.Cancel(); jobCancellation?.Cancel();
-        snapshot = null; CameraActionInspector.Bind(null); MovieTimelineInspector.Bind(null); resources = matches = []; pageOffset = 0;
+        snapshot = null; CameraActionInspector.Bind(null); MovieTimelineInspector.Bind(null); GameplayGraphView.Bind(null); resources = matches = []; pageOffset = 0;
         updating = true;
         try { Rows.ItemsSource = null; Search.Text = ""; ClearDetails(); Page.Text = ""; Status.Text = ""; Previous.IsEnabled = Next.IsEnabled = false; }
         finally { updating = false; }
         SelectedResourceChanged?.Invoke(this, EventArgs.Empty);
         var job = activeJob;
         if (job is not null) try { await job; } catch (Exception) { }
+        await GameplayGraphView.WaitForIdleAsync();
         await decodeGate.WaitAsync(); decodeGate.Release();
     }
     public async ValueTask DisposeAsync() { lifetime.Cancel(); await ClearAsync(); }

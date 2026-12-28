@@ -37,6 +37,11 @@ var mesh=model.Meshes.Values.Single();
 stage="bounded list and exact identity";
 var choices=await CompatibleArchiveClipSession.ListAsync(snapshot,29096,budget,ct);
 var choice=choices.Single(c=>c.Selector.NativeId==3718);
+var named=await new GameplayAnimationGraphInspector().ReadAsync(snapshot,29095,budget,ct);
+var namedRows=named.Rows.Where(r=>r.Label.ClipNativeId==3718).ToArray();
+if(namedRows.Length!=2||namedRows.Any(r=>r.Selector!=choice.Selector)||!namedRows.Select(r=>r.Label.StoredName).Order().SequenceEqual(new[]{"DEFAULTSLO2_TOWALK135R","TOWALK135R"}))throw new Exception("Named graph locator did not resolve the exact playback member.");
+choice=choice with{Selector=namedRows[0].Selector!};
+rows.Add(new{stage,StoredGraphLabels=namedRows.Select(r=>r.Label.StoredName),choice.Selector});
 if(choice.Selector.ExactMemberPath!="dc-object/75/2033/3718")throw new Exception("Incorrect member");
 rows.Add(new{stage,Choices=choices.Count,choice.Selector});
 async Task Reject(string label,CompatibleArchiveClipSelector selector,string expected,CancellationToken token)
