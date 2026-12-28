@@ -10,7 +10,7 @@ public partial class AnimationRecordView : IWorkspaceActivitySource
 {
     public WorkspaceActivityProgress ActivityProgress => new(
         ScriptRoleView.IsProcessing || GameplayGraphView.IsProcessing || loadCancellation is not null || queryCancellation is not null || selectionCancellation is not null || activeJob is { IsCompleted: false },
-        ScriptRoleView.IsProcessing ? "Reading script role evidence" : GameplayGraphView.IsProcessing ? "Reading named gameplay clips" : activeJob is { IsCompleted: false } ? "Exporting animation record" : loadCancellation is not null ? "Reading animation records" : selectionCancellation is not null ? "Reading animation details" : queryCancellation is not null ? "Searching animation records" : Status.Text);
+        ScriptRoleView.IsProcessing ? "Reading script role evidence" : GameplayGraphView.IsAssignedActionRunning ? "Preparing selected named clip" : GameplayGraphView.IsProcessing ? "Reading named gameplay clips" : activeJob is { IsCompleted: false } ? "Exporting animation record" : loadCancellation is not null ? "Reading animation records" : selectionCancellation is not null ? "Reading animation details" : queryCancellation is not null ? "Searching animation records" : Status.Text);
     public void CancelActivity() { GameplayGraphView.Cancel(); ScriptRoleView.Cancel(); loadCancellation?.Cancel(); selectionCancellation?.Cancel(); queryCancellation?.Cancel(); jobCancellation?.Cancel(); }
 }
 
@@ -68,5 +68,6 @@ public partial class SceneView
 public partial class CharactersView
 {
     public bool IsPreviewLoading => previewTasks.Any(task => !task.IsCompleted);
-    public string ActivityStatus => !string.IsNullOrWhiteSpace(PreviewStatus.Text) ? PreviewStatus.Text : Status.Text;
+    public bool IsExporting=>exportTasks.Any(task=>!task.IsCompleted);
+    public string ActivityStatus => IsExporting ? ExportStatus.Text : !string.IsNullOrWhiteSpace(PreviewStatus.Text) ? PreviewStatus.Text : Status.Text;
 }

@@ -8,6 +8,7 @@ namespace Deviant.Desktop;
 public partial class AssetModelView
 {
     private IDisposable? animationSources;
+    internal void SelectAnimationTab()=>ModelAnimationTab.IsSelected=true;
     public double PauseAnimationForExport() => ModelAnimationPlayback.PauseAndGetPosition();
     public Task RestoreAnimationPlayheadAsync(double position) => ModelAnimationPlayback.RestorePausedPositionAsync(position); public bool HasAnimation => animationSources is not null;
     private readonly SemaphoreSlim animationTransition = new(1, 1);

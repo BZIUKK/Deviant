@@ -126,10 +126,10 @@ public partial class AudioWindow
         return dialog.ShowDialog(this) == true ? dialog.FileName : null;
     }
 
-    private string? PickCharacterFbxPath()
+    private string? PickCharacterFbxPath(string? suggestedLabel=null)
     {
         if (CharacterFbxPathPicker is { } picker) return picker();
-        var label = charactersView.SelectedDisplayName;
+        var label = suggestedLabel??charactersView.SelectedDisplayName;
         var invalid = Path.GetInvalidFileNameChars();
         var fileName = string.Concat(label.Select(character => invalid.Contains(character) ? '_' : character)).Trim().TrimEnd('.');
         if (string.IsNullOrWhiteSpace(fileName)) fileName = "Model";

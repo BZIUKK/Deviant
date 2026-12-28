@@ -21,6 +21,7 @@ public partial class AudioWindow
                     Cancel_Click(sender, e);
                     break;
                 case "characters":
+                    animationView.GameplayGraph.CancelAssignedAction();
                     CancelCharacterIndexing(); characterBindingCancellation?.Cancel(); charactersView.CancelPreview();
                     try { await Task.WhenAll(characterCatalogTasks.Concat(characterBindingTasks).ToArray()); } catch { }
                     await Task.WhenAll(charactersView.DrainPreviewAsync(), charactersView.DrainRigAsync(), charactersView.DrainExportAsync());

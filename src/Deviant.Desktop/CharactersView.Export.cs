@@ -88,24 +88,27 @@ public partial class CharactersView
         RefreshExportAvailability();
     }
 
-    private void StartExport()
+    private void StartExport()=>_=StartExportAsync(CancellationToken.None);
+
+    private Task StartExportAsync(CancellationToken token)
     {
-        if (Volatile.Read(ref exportDrainDepth) != 0 || exportCancellation is not null || previewCancellation is not null) return;
+        if (Volatile.Read(ref exportDrainDepth) != 0 || exportCancellation is not null || previewCancellation is not null) return Task.CompletedTask;
         if (!CanExportSelection(out var descriptor, out var binding, out var lod) || exportProvider is not { } provider)
         {
             RefreshExportAvailability();
-            return;
+            return Task.CompletedTask;
         }
 
         CancelExport();
         var version = ++exportGeneration;
-        var request = new CancellationTokenSource();
+        var request = CancellationTokenSource.CreateLinkedTokenSource(token);
         exportCancellation = request;
         if (ExportStatus is not null) ExportStatus.Text = "Exporting…";
         RefreshExportAvailability();
         var task = ExportSelectionAsync(version, descriptor, binding, lod, provider, request);
         exportTasks.Add(task);
         _ = ObserveExportTaskAsync(task);
+        return task;
     }
 
     private async Task ObserveExportTaskAsync(Task task)

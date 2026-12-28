@@ -100,7 +100,7 @@ public partial class AudioWindow : Window, IAssetNavigator
         StringsHost.Content=stringsView;
         stringsView.RelatedNavigator=NavigateStringRelatedAsync;stringsView.RelatedLabelResolver=StringRelatedLabel;
         DdsHost.Content=ddsView;
-        AnimationHost.Content=animationView;ShaderHost.Content=shaderView;
+        AnimationHost.Content=animationView;ShaderHost.Content=shaderView; animationView.GameplayGraph.AssignedClipProvider=OpenAssignedGameplayClipAsync;
         InitializePhysics();
         InitializeAudioDialogue();
         InitializeCharacters();

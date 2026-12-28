@@ -125,8 +125,8 @@ public partial class GameplayAnimationGraphView : UserControl
         GraphRows.SelectedItem=selected is not null&&Matches(selected)?selected:null;
         if(inspection is {} result)GraphStatus.Text=$"{VisibleRows.Count:N0} / {rows.Length:N0} graph uses; {rows.Count(r=>r.Evidence.ClipIdentity is not null):N0} verified references to {rows.Where(r=>r.Evidence.ClipIdentity is not null).Select(r=>r.Evidence.ClipIdentity).Distinct().Count():N0} unique clips in container {result.Container.Ordinal}. Assigned catalog-source models: {AssignedLabel(result.Source.Ordinal,result.GraphSha256)}. Graph assignment is not clip playback.";
     }
-    private void ClearRows(){rows=[];inspection=null;rowView=null;GraphRows.ItemsSource=null;Provenance.Text="";retained?.Dispose();retained=null;}
-    public void Cancel(){++generation;if(cancellation is not null){cancellation.Cancel();GraphStatus.Text="Cancelled.";}cancellation=null;LoadGraph.IsEnabled=GraphSelect.SelectedItem is GraphChoice;LoadAssignments.IsEnabled=snapshot is not null;}
+    private void ClearRows(){rows=[];inspection=null;rowView=null;GraphRows.ItemsSource=null;Provenance.Text="";retained?.Dispose();retained=null;ClearAssignedActionChoices();}
+    public void Cancel(){CancelAssignedAction();++generation;if(cancellation is not null){cancellation.Cancel();GraphStatus.Text="Cancelled.";}cancellation=null;LoadGraph.IsEnabled=GraphSelect.SelectedItem is GraphChoice;LoadAssignments.IsEnabled=snapshot is not null;}
     private async void Load_Click(object sender,RoutedEventArgs e){if(GraphSelect.SelectedItem is GraphChoice choice)await LoadGraphAsync(choice.Ordinal);}
     private void Cancel_Click(object sender,RoutedEventArgs e)=>Cancel();
     private void GraphChanged(object sender,SelectionChangedEventArgs e)
@@ -136,7 +136,7 @@ public partial class GameplayAnimationGraphView : UserControl
     private void FilterChanged(object sender,TextChangedEventArgs e){if(!updating&&GraphRows is not null)ShowRows();}
     private void RowChanged(object sender,SelectionChangedEventArgs e)
     {
-        if(Provenance is null)return;if(GraphRows.SelectedItem is not Row row||inspection is not {} graph){Provenance.Text="";return;}
+        if(Provenance is null)return;RefreshAssignedActionChoices();if(GraphRows.SelectedItem is not Row row||inspection is not {} graph){Provenance.Text="";return;}
         var label=row.Evidence.Label;Provenance.Text=$"Graph archive {graph.Source.Ordinal}, node {label.GraphNodeId}, kind 2 row {label.GraphRowIndex}\nStored label byte offset {label.NameOffset}, typed 2033:{label.ClipNativeId} reference offset {label.ReferenceOffset}\nGraph SHA-256 {graph.GraphSha256}\n"+
             (row.Evidence.ClipIdentity is {} clip?$"Compatible clip locator: container {clip.Ordinal}, native ID {label.ClipNativeId}\nMember {clip.MemberPath}":row.Status)+"\nGraph usage is proven; original filename and active clip playback are not proven.\n"+string.Join("\n",assignments.Where(a=>a.Graph.Ordinal==graph.Source.Ordinal&&string.Equals(a.GraphSha256,graph.GraphSha256,StringComparison.OrdinalIgnoreCase)).Select(a=>$"Observed assigned source model: {a.ModelLabel}, catalog archive {a.Catalog.Ordinal}, rig member {a.SourceRig.MemberPath} in archive {a.SourceRig.Ordinal}, database {a.DatabaseId} archive {a.Database.Ordinal}. Dynamic rig identity not verified."+ (a.StoredHeadContext is {} n?$"\nStored head context: {n.Mesh.MemberPath} in archive {n.Mesh.Ordinal}\n{n.LeftLabel} @{n.LeftExtent.Offset}+{n.LeftExtent.Length}\n{n.RightLabel} @{n.RightExtent.Offset}+{n.RightExtent.Length}":"")));
     }

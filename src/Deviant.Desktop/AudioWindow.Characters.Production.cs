@@ -135,7 +135,7 @@ public partial class AudioWindow
                 ExactKey: requestedIdentity?.Key);
             await catalogFeatureStoreLease!.Store.PrepareCharacterProjectionsAsync(token);
             await PublishPageAsync();
-            if (IsCurrent() && !modelSearchPrepared && modelSearchPreparation is null && !characterIndexingCancelledByUser)
+            if (requestedIdentity is null && IsCurrent() && !modelSearchPrepared && modelSearchPreparation is null && !characterIndexingCancelledByUser)
             {
                 var preparation = PrepareModelSearchAsync(catalogFeatureStoreLease.Store);
                 characterCatalogTasks.Add(preparation);

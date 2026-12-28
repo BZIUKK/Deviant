@@ -47,6 +47,17 @@ var fixture=Fixture();var doc=GameplayAnimationGraphReader.Decode(fixture);
 Assert(doc.ContainerNativeId==71,"typed container identity");Assert(doc.Labels.Count==2,"two graph usages");
 Assert(doc.Labels[0].StoredName=="Idle_A"&&doc.Labels[0].GraphRowIndex==1&&doc.Labels[0].ClipNativeId==80,"explicit index, not source node order");
 Assert(doc.Labels[1].StoredName=="Idle_B"&&doc.Labels[1].ClipNativeId==80,"many labels per clip");
+var testIdentity=new ResourceIdentity("fixture",7,"dc-object/1/2033/80");
+var testRow=new GameplayAnimationGraphRow(doc.Labels[0],testIdentity,"Verified graph reference",1.0f,30,79);
+Assert(AssignedGameplayClipRequest.CanAttemptPlayback(testRow),"qualified exact playable metadata");
+Assert(!AssignedGameplayClipRequest.CanAttemptPlayback(testRow with{ClipIdentity=null})&&
+       !AssignedGameplayClipRequest.CanAttemptPlayback(testRow with{DurationSeconds=null})&&
+       !AssignedGameplayClipRequest.CanAttemptPlayback(testRow with{DurationSeconds=float.PositiveInfinity})&&
+       !AssignedGameplayClipRequest.CanAttemptPlayback(testRow with{FrameCount=1}),"missing or unsupported playback metadata stays disabled");
+var assignedModel=new GameplayAssignedModel(new("fixture",1),new("fixture",2,"dc-object/3/2013/4"),5,4,new("fixture",6),8,new("fixture",9),10,"graph-hash");
+var exactRequest=new AssignedGameplayClipRequest(new("fixture","revision"),assignedModel,doc.Labels[0].GraphRowIndex,"Idle_A",testIdentity,testRow.Selector!);
+Assert(exactRequest.ExportClipName=="Idle_A"&&exactRequest.ExportFileLabel=="Character 4 - Idle_A","selected graph label retained in exported name");
+Assert((exactRequest with{StoredGraphLabel="bad\nlabel"}).ExportClipName=="Archive clip 7:80","unsafe graph label retains numeric export fallback");
 Reject(Fixture(duplicate:true));Reject(Fixture(type:2212));Reject(Fixture(duplicateContainer:true));Reject(fixture[..^5]);
 var altered=(byte[])fixture.Clone();BinaryPrimitives.WriteUInt32LittleEndian(altered.AsSpan(12),uint.MaxValue);Reject(altered);
 if(args.Length>0){

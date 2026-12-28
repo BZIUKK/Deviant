@@ -116,10 +116,13 @@ public sealed class CompatibleArchiveClipSession : IDisposable
             Skin.Skeleton,Binding,jointKeys,seconds,inPlace,budget,token);
         try { EnsureUnchanged();return frame; }catch {frame.Dispose();throw;}
     }
-    public async Task<NativeModelAnimationFbxInputs> CreateFbxInputsAsync(CancellationToken token=default)
+    public Task<NativeModelAnimationFbxInputs> CreateFbxInputsAsync(CancellationToken token=default)=>
+        CreateFbxInputsAsync(Descriptor.Label,token);
+
+    public async Task<NativeModelAnimationFbxInputs> CreateFbxInputsAsync(string clipName,CancellationToken token=default)
     {
         EnsureUnchanged();
-        return await NativeModelAnimationFbxInputs.CreateAsync(Binding,Skin.Skeleton,jointKeys,Descriptor.Label,budget,
+        return await NativeModelAnimationFbxInputs.CreateAsync(Binding,Skin.Skeleton,jointKeys,clipName,budget,
             ct=>{ct.ThrowIfCancellationRequested();EnsureUnchanged();return Task.CompletedTask;},token:token).ConfigureAwait(false);
     }
     public void Dispose()

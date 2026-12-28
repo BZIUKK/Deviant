@@ -135,9 +135,17 @@ class Program
         await capture.DisposeAsync();
       }
     }
+    graph.SelectAssignedModels([kara.SourceRig]);await graph.LoadGraphAsync(158299);
+    graph.AssignedClipProvider=(_,_,_)=>Task.FromException(new InvalidDataException("Unsupported exact source model layout."));
+    sortGrid.SelectedItem=graph.VisibleRows.Single(r=>r.Name=="TOWALK135R"&&r.ClipId==8928);
+    await graph.RunAssignedClipAsync(false);
+    if(((Button)graph.FindName("PreviewAssignedClip")).IsEnabled||((Button)graph.FindName("ExportAssignedClip")).IsEnabled||
+       !graph.AssignedClipStatus.Contains("Unsupported exact source model layout"))
+        throw new Exception("A proven unsupported exact action did not disable its pairing with a diagnostic.");
+    graph.AssignedClipProvider=null;
     await view.ClearAsync();if(graph.VisibleRows.Count!=0||graph.GraphChoices.Count!=0||graph.AssignedModels.Count!=0||graph.VerifiedAssignments.Count!=0)throw new Exception("Workspace clear retained graph data.");
     await view.DisposeAsync();if(budget.UsedBytes!=0)throw new Exception("Graph budget did not release.");
-    Console.WriteLine("37 actual WPF Animations view checks passed (hidden; no window shown).");exit=0;
+    Console.WriteLine("38 actual WPF Animations view checks passed (hidden; no window shown).");exit=0;
    }catch(Exception error){Console.Error.WriteLine(error);}finally{theme.GetMethod("Dispose",BindingFlags.Public|BindingFlags.Static)!.Invoke(null,null);app.Shutdown(exit);}
   });app.Run();Environment.ExitCode=exit;
  }

@@ -15,6 +15,14 @@
   </StackPanel>
   <StackPanel DockPanel.Dock="Bottom" Margin="0,8,0,0">
    <TextBlock x:Name="GraphStatus" TextWrapping="Wrap"/>
+   <WrapPanel Margin="0,8,0,0">
+    <TextBlock Text="Preview / export on source model:" VerticalAlignment="Center" Margin="0,0,8,0"/>
+    <ComboBox x:Name="ClipActionModel" MinWidth="230" MaxWidth="380" DisplayMemberPath="ModelLabel" SelectionChanged="ClipActionModelChanged" AutomationProperties.Name="Choose verified source model for selected named clip" Margin="0,0,8,0"/>
+    <Button x:Name="PreviewAssignedClip" Content="Preview selected clip" Click="PreviewAssignedClip_Click" IsEnabled="False" Margin="0,0,8,0"/>
+    <Button x:Name="ExportAssignedClip" Content="Export animated FBX" Click="ExportAssignedClip_Click" IsEnabled="False" Margin="0,0,8,0"/>
+    <Button x:Name="CancelAssignedClip" Content="Cancel" Click="CancelAssignedClip_Click" IsEnabled="False"/>
+   </WrapPanel>
+   <TextBlock x:Name="ClipActionStatus" Text="Select a named graph clip and its verified source model." TextWrapping="Wrap" Margin="0,4,0,0"/>
    <Expander Header="Selected clip provenance" Margin="0,6,0,0"><TextBox x:Name="Provenance" IsReadOnly="True" TextWrapping="Wrap" VerticalScrollBarVisibility="Auto" MaxHeight="160"/></Expander>
   </StackPanel>
   <DataGrid x:Name="GraphRows" AutoGenerateColumns="False" IsReadOnly="True" CanUserAddRows="False" CanUserSortColumns="True" SelectionMode="Single" SelectionChanged="RowChanged" EnableRowVirtualization="True" ScrollViewer.CanContentScroll="True">

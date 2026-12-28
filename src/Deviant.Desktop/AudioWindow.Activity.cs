@@ -136,6 +136,8 @@ public partial class AudioWindow
         "characters" when characterCatalogTasks.Any(task => !task.IsCompleted) => characterCatalogActivity with { IsActive = true },
         "characters" when characterBindingTasks.Any(task => !task.IsCompleted) => new(true, "Reading model details"),
         "characters" when modelView.IsLoading => new(true, modelView.ActivityProgress.Stage, modelView.ActivityProgress.Completed, modelView.ActivityProgress.Total),
+        "characters" when charactersView.IsExporting=>new(true,"Exporting model animation"),
+        "characters" when animationView.GameplayGraph.IsAssignedActionRunning=>new(true,"Preparing named clip"),
         "characters" => new(charactersView.IsPreviewLoading, charactersView.ActivityStatus),
         "audio" when pendingDialogueRefresh is not null || audioDialogueTasks.Any(task => !task.IsCompleted) => stringsView.ActivityProgress.IsActive
             ? stringsView.ActivityProgress : audioDialogueActivity with { IsActive = true },
