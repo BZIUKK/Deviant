@@ -5,6 +5,8 @@ using Deviant.Browser;
 using Deviant.Archives;
 using Deviant.Core;
 using Deviant.Assets;
+using Deviant.Export.Models;
+using System.Numerics;
 
 int checks=0;
 void Assert(bool value,string reason){if(!value)throw new Exception(reason);checks++;}
@@ -25,6 +27,22 @@ byte[] Fixture(bool duplicate=false,uint type=2033,bool duplicateContainer=false
   w.Write(new byte[]{0xFE,0xED,0xFB,0xAE}); // unrelated later graph sections are untouched
  }));return output.ToArray();
 }
+foreach (float sign in new[]{-1f,1f})
+{
+ var sourceA=new Vector3(0,sign*89f,0);var sourceB=new Vector3(0,sign*91f,0);
+ var qa=FbxEulerContinuity.ToRotation(sourceA);var qb=FbxEulerContinuity.ToRotation(sourceB);
+ var ca=FbxEulerContinuity.ToCanonicalXyz(qa);var cb=FbxEulerContinuity.ToCanonicalXyz(qb);
+ var continuous=FbxEulerContinuity.NearestEquivalent(cb,ca);
+ Assert(FbxEulerContinuity.RotationError(FbxEulerContinuity.ToRotation(continuous),qb)<0.0001,"Equivalent endpoint orientation preserved");
+ foreach(float fraction in new[]{.25f,.5f,.75f})
+ {
+  var predicted=FbxEulerContinuity.ToRotation(Vector3.Lerp(ca,continuous,fraction));
+  var actual=Quaternion.Slerp(qa,qb,fraction);
+  Assert(FbxEulerContinuity.RotationError(predicted,actual)<0.0001,"Euler branch crosses gimbal without false turn");
+ }
+}
+var wrapA=new Vector3(0,0,179);var wrapB=new Vector3(0,0,-179);
+Assert(Vector3.Distance(FbxEulerContinuity.NearestEquivalent(wrapB,wrapA),new(0,0,181))<0.001f,"Ordinary angle wrapping remains continuous");
 var fixture=Fixture();var doc=GameplayAnimationGraphReader.Decode(fixture);
 Assert(doc.ContainerNativeId==71,"typed container identity");Assert(doc.Labels.Count==2,"two graph usages");
 Assert(doc.Labels[0].StoredName=="Idle_A"&&doc.Labels[0].GraphRowIndex==1&&doc.Labels[0].ClipNativeId==80,"explicit index, not source node order");

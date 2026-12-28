@@ -82,7 +82,14 @@ public sealed partial class FbxGeometryExporter
                 ArgumentNullException.ThrowIfNull(key.LocalTransform);
                 var trs = ConvertTransform(key.LocalTransform, asset.Coordinates, track.JointKey);
                 var rotation = trs.EulerDegrees;
-                if (i > 0) rotation = new(Unwrap(rotation.X, values[3][i - 1]), Unwrap(rotation.Y, values[4][i - 1]), Unwrap(rotation.Z, values[5][i - 1]));
+                if (i > 0)
+                {
+                    try { rotation=FbxEulerContinuity.NearestEquivalent(rotation,new(values[3][i-1],values[4][i-1],values[5][i-1])); }
+                    catch(InvalidDataException) { throw AnimationError("AnimationValueInvalid","Unwrapped rotation exceeds the finite channel range."); }
+                    if(FbxEulerContinuity.RotationError(FbxEulerContinuity.ToRotation(rotation),
+                        FbxEulerContinuity.ToRotation(trs.EulerDegrees))>0.0001)
+                        throw AnimationError("AnimationValueInvalid","Continuous Euler branch does not preserve the source endpoint orientation.");
+                }
                 values[0][i] = trs.Translation.X; values[1][i] = trs.Translation.Y; values[2][i] = trs.Translation.Z;
                 values[3][i] = rotation.X; values[4][i] = rotation.Y; values[5][i] = rotation.Z;
                 values[6][i] = trs.Scale.X; values[7][i] = trs.Scale.Y; values[8][i] = trs.Scale.Z;
@@ -102,13 +109,6 @@ public sealed partial class FbxGeometryExporter
         return plan with { NextId = nextId, Animation = new(stackId, layerId, animation, stop, channels) };
     }
 
-    private static float Unwrap(float value, float previous)
-    {
-        var result = value + 360d * Math.Round((previous - (double)value) / 360d);
-        if (!double.IsFinite(result) || result > float.MaxValue || result < -float.MaxValue)
-            throw AnimationError("AnimationValueInvalid", "Unwrapped rotation exceeds the finite channel range.");
-        return (float)result;
-    }
 
     private static long AnimationTime(double seconds)
     {

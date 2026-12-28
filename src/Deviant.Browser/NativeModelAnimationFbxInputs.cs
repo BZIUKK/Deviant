@@ -5,7 +5,7 @@ using Deviant.Export.Models;
 namespace Deviant.Browser;
 
 public sealed record NativeAnimationFbxSamplingOptions(int MaximumKeys = 2_000_000,
-    double MaximumSamplesPerSecond = 480, double MaximumRotationErrorRadians = 0.0001,
+    double MaximumSamplesPerSecond = 1920, double MaximumRotationErrorRadians = 0.0001,
     double MaximumTranslationError = 0.00002, double MaximumScaleError = 0.00002);
 
 /// <summary>Keeps sampled animation buffers charged to their owning session through export.</summary>
@@ -92,6 +92,7 @@ public sealed class NativeModelAnimationFbxInputs : IDisposable
         var frames = new SortedDictionary<double, SampledFrame>();
         try
         {
+            // Keep the native/30Hz base timeline. Higher sampling ceiling permits refinement only where the same error limits require it.
             double step = Math.Min(timing.Period, 1d / 30);
             long regularCount = checked((long)Math.Ceiling(duration / step));
             if (regularCount + 1 > maximumFrames) throw new InvalidDataException("AnimationFbxKeyLimit");
@@ -107,6 +108,19 @@ public sealed class NativeModelAnimationFbxInputs : IDisposable
                 var current = Retain(time);
                 if (previous is not null) Refine(previous, current, 0);
                 previous = current;
+            }
+            // Validate the final sequential branch choices exactly as the FBX writer emits them.
+            // Equivalent branch ties or gimbal singularities must not bypass the segment tolerance.
+            SampledFrame? lastFrame=null;
+            Vector3[]? lastEuler=null;
+            foreach(var frame in frames.Values)
+            {
+                token.ThrowIfCancellationRequested();
+                var euler=frame.Values.Select((value,node)=>lastEuler is null?value.Euler:
+                    FbxEulerContinuity.NearestEquivalent(value.Euler,lastEuler[node])).ToArray();
+                if(lastFrame is not null&&!SegmentMatches(lastFrame,frame,lastEuler,euler))
+                    throw new InvalidDataException("AnimationFbxInterpolationTolerance");
+                lastFrame=frame;lastEuler=euler;
             }
             var tracks = new FbxJointAnimationTrack[keys.Length];
             for (int node = 0; node < keys.Length; node++)
@@ -159,7 +173,7 @@ public sealed class NativeModelAnimationFbxInputs : IDisposable
                 }
                 return new(time, transforms, values);
             }
-            void Refine(SampledFrame first, SampledFrame last, int depth)
+            bool SegmentMatches(SampledFrame first, SampledFrame last, Vector3[]? firstEuler=null, Vector3[]? lastEuler=null)
             {
                 token.ThrowIfCancellationRequested(); bool matches = true;
                 foreach (double fraction in new[] { .25, .5, .75 })
@@ -168,16 +182,20 @@ public sealed class NativeModelAnimationFbxInputs : IDisposable
                     for (int node = 0; node < keys.Length; node++)
                     {
                         var a = first.Values[node]; var b = last.Values[node]; var c = actual.Values[node];
-                        var rotation = a.Euler + ShortDelta(a.Euler, b.Euler) * (float)fraction;
-                        var predicted = EulerRotation(rotation);
-                        if (RotationError(predicted, c.Rotation) > options.MaximumRotationErrorRadians ||
+                        var rotation = Vector3.Lerp(firstEuler?[node]??a.Euler,lastEuler?[node]??FbxEulerContinuity.NearestEquivalent(b.Euler,a.Euler),(float)fraction);
+                        var predicted = FbxEulerContinuity.ToRotation(rotation);
+                        if (FbxEulerContinuity.RotationError(predicted, c.Rotation) > options.MaximumRotationErrorRadians ||
                             Vector3.Distance(Vector3.Lerp(a.Translation, b.Translation, (float)fraction), c.Translation) > options.MaximumTranslationError ||
                             Vector3.Distance(Vector3.Lerp(a.Scale, b.Scale, (float)fraction), c.Scale) > options.MaximumScaleError)
                         { matches = false; break; }
                     }
                     if (!matches) break;
                 }
-                if (matches) return;
+                return matches;
+            }
+            void Refine(SampledFrame first, SampledFrame last, int depth)
+            {
+                if (SegmentMatches(first,last)) return;
                 if (depth >= 16 || last.Time - first.Time <= 1d / options.MaximumSamplesPerSecond)
                     throw new InvalidDataException("AnimationFbxInterpolationTolerance");
                 var middle = Retain((first.Time + last.Time) / 2);
@@ -204,29 +222,10 @@ public sealed class NativeModelAnimationFbxInputs : IDisposable
         for (int i = 0; i < 16; i++)
             if (!float.IsFinite(a[i]) || Math.Abs(a[i] - b[i]) > 0.0001 * Math.Max(1, Math.Max(Math.Abs(a[i]), Math.Abs(b[i]))))
                 throw new InvalidDataException("AnimationFbxTransformShear");
-        var m = Matrix4x4.CreateFromQuaternion(rotation);
-        var y = MathF.Asin(Math.Clamp(-m.M13, -1f, 1f));
-        float x, z;
-        if (MathF.Abs(MathF.Cos(y)) > 1e-6f) { x = MathF.Atan2(m.M23, m.M33); z = MathF.Atan2(m.M12, m.M11); }
-        else { x = 0; z = MathF.Atan2(-m.M21, m.M22); }
-        var euler = new Vector3(x, y, z) * (180f / MathF.PI);
-        if (RotationError(EulerRotation(euler), rotation) > 0.0002) throw new InvalidDataException("AnimationFbxEulerInvalid");
+        var euler = FbxEulerContinuity.ToCanonicalXyz(rotation);
+        if (FbxEulerContinuity.RotationError(FbxEulerContinuity.ToRotation(euler), rotation) > 0.0002) throw new InvalidDataException("AnimationFbxEulerInvalid");
         return new(translation, scale, rotation, euler);
     }
     private static float[] Elements(Matrix4x4 m) => [m.M11,m.M12,m.M13,m.M14,m.M21,m.M22,m.M23,m.M24,m.M31,m.M32,m.M33,m.M34,m.M41,m.M42,m.M43,m.M44];
     private static bool Finite(Vector3 v) => float.IsFinite(v.X) && float.IsFinite(v.Y) && float.IsFinite(v.Z);
-    private static Vector3 ShortDelta(Vector3 a, Vector3 b) => new(Wrap(b.X - a.X), Wrap(b.Y - a.Y), Wrap(b.Z - a.Z));
-    private static float Wrap(float value) => (float)(value - 360d * Math.Round(value / 360d));
-    private static Quaternion EulerRotation(Vector3 degrees)
-    {
-        var radians = degrees * (MathF.PI / 180f);
-        return Quaternion.CreateFromRotationMatrix(Matrix4x4.CreateRotationX(radians.X) * Matrix4x4.CreateRotationY(radians.Y) * Matrix4x4.CreateRotationZ(radians.Z));
-    }
-    private static double RotationError(Quaternion a, Quaternion b)
-    {
-        double dot = (double)a.X * b.X + (double)a.Y * b.Y + (double)a.Z * b.Z + (double)a.W * b.W;
-        double aa = (double)a.X*a.X + (double)a.Y*a.Y + (double)a.Z*a.Z + (double)a.W*a.W;
-        double bb = (double)b.X*b.X + (double)b.Y*b.Y + (double)b.Z*b.Z + (double)b.W*b.W;
-        return 2 * Math.Acos(Math.Clamp(Math.Abs(dot) / Math.Sqrt(aa * bb), 0, 1));
-    }
 }

@@ -65,12 +65,43 @@ class Program
     if(foreign.Assignments.Count!=0||foreign.Warnings.Count!=1)throw new Exception("Foreign archive inherited live assignments.");
     var duplicateRows=snapshot.Records.ToArray();duplicateRows[0]=duplicateRows[0] with {Type=3,Id=141};
     var duplicate=await GameplayAssignmentEvidence.ReadAsync(snapshot with {Records=duplicateRows},budget);
-    if(duplicate.Assignments.Count!=3||duplicate.Assignments.Any(a=>a.CatalogId==141)||duplicate.Warnings.Count!=1)throw new Exception("Ambiguous catalog was accepted or independently valid assignments lost.");
+    if(duplicate.Assignments.Count!=5||duplicate.Assignments.Any(a=>a.CatalogId==141)||duplicate.Warnings.Count!=1)throw new Exception("Ambiguous catalog was accepted or independently valid assignments lost.");
     var modifiedGraph=snapshot.Records.ToArray();modifiedGraph[9171]=modifiedGraph[9171] with {StoredSize=modifiedGraph[9171].StoredSize-1};
     var changed=await GameplayAssignmentEvidence.ReadAsync(snapshot with{Records=modifiedGraph},budget);
-    if(changed.Assignments.Count!=3||changed.Assignments.Any(a=>a.GraphId==2)||changed.Warnings.Count!=1)throw new Exception("Modified graph source inherited evidence or independently valid assignments lost.");
+    if(changed.Assignments.Count!=5||changed.Assignments.Any(a=>a.GraphId==2)||changed.Warnings.Count!=1)throw new Exception("Modified graph source inherited evidence or independently valid assignments lost.");
     await graph.LoadVerifiedAssignmentsAsync();
-    if(graph.VerifiedAssignments.Count!=5||graph.AssignedModels.Count!=4)throw new Exception("Actual assignment source validation failed: "+((TextBlock)graph.FindName("AssignmentStatus")).Text);
+    if(graph.VerifiedAssignments.Count!=7||graph.AssignedModels.Count!=5)throw new Exception("Actual assignment source validation failed: "+((TextBlock)graph.FindName("AssignmentStatus")).Text);
+    var kara=graph.VerifiedAssignments.Single(a=>a.CatalogId==982&&a.GraphId==43);
+    if(kara.GraphId!=43||kara.Graph.Ordinal!=145117||kara.SourceRig.MemberPath!="dc-object/242/2013/493"||
+       !kara.ModelLabel.Contains("Kara MAID01")||!kara.ModelLabel.Contains("stored head context"))throw new Exception("Exact named source model assignment missing.");
+    const string head="_CHA_:KARA_MAID01_HEAD_BS";
+    string left=head+".L_EyeLid_BS",right=head+".R_EyeLid_BS";
+    if(!GameplayAssignmentEvidence.ValidateHeadContextLabels([left,right,"UnknownNewMorph"],head)||
+       GameplayAssignmentEvidence.ValidateHeadContextLabels(["Kara - Alias"],head)||
+       GameplayAssignmentEvidence.ValidateHeadContextLabels([left],head)||
+       GameplayAssignmentEvidence.ValidateHeadContextLabels([left,left,right],head)||
+       GameplayAssignmentEvidence.ValidateHeadContextLabels([left,right,"_CHA_:KARA_MAID02_HEAD_BS.L_EyeLid_BS"],head))
+        throw new Exception("Optional head-context validation accepted incomplete, ambiguous or alias-only data.");
+    var sameLabelDifferentSource=kara with {SourceRig=kara.SourceRig with {Ordinal=kara.SourceRig.Ordinal+1}};
+    if(GameplayAssignmentEvidence.DistinctSourceModels([kara,kara,sameLabelDifferentSource]).Count!=2)
+        throw new Exception("Distinct model provenance collapsed under same display name.");
+    var duplicateKaraRows=snapshot.Records.ToArray();duplicateKaraRows[0]=duplicateKaraRows[0] with {Type=3,Id=982};
+    var dupeKara=await GameplayAssignmentEvidence.ReadAsync(snapshot with {Records=duplicateKaraRows},budget);
+    if(dupeKara.Assignments.Count!=5||dupeKara.Assignments.Any(a=>a.CatalogId==982)||dupeKara.Warnings.Count!=1)
+        throw new Exception("Named ambiguous catalog incorrectly accepted.");
+    graph.SelectAssignedModels([kara.SourceRig]);if(!graph.GraphChoices.Select(c=>c.Ordinal).Order().SequenceEqual(new[]{145117L,158299L}))throw new Exception("Named source model did not filter exact graph.");
+    await graph.LoadGraphAsync(145117);
+    if(graph.VisibleRows.Count!=467||graph.VisibleRows.Any(r=>!r.Character.Contains("Kara MAID01")||r.Evidence.Selector is null))throw new Exception("Named model did not retain exact 467 graph clip references.");
+    graph.Filter="Kara MAID01";if(graph.VisibleRows.Count!=467)throw new Exception("Named character filter did not match exact graph rows.");
+    sortGrid.SelectedItem=graph.VisibleRows.First();if(!provenance.Text.Contains("dc-object/241/2130/201776")||!provenance.Text.Contains("9670506+37")||!provenance.Text.Contains("KARA_MAID01_HEAD_BS"))throw new Exception("Stored label source extents missing from provenance.");
+    await graph.LoadGraphAsync(158299);
+    if(graph.VisibleRows.Count!=1068||graph.VisibleRows.Any(r=>!r.Character.Contains("Kara MAID01")||r.Evidence.Selector is null)||
+        graph.VisibleRows.Select(r=>r.Evidence.ClipIdentity).Distinct().Count()!=233)
+        throw new Exception("Second observed graph lost exact named source assignment or clip references.");
+    var walk=graph.VisibleRows.First(r=>r.Name=="TOWALK135R"&&r.ClipId==8928);
+    if(walk.Evidence.Selector is not {ContainerOrdinal:158300,NativeId:8928,ExactMemberPath:"dc-object/61/2033/8928"})
+        throw new Exception("Second named model graph did not preserve exact walk clip locator.");
+    graph.SelectAssignedModels([]);
     var rig28=graph.VerifiedAssignments.First(a=>a.CatalogId==141).SourceRig;
     var rig203=graph.VerifiedAssignments.First(a=>a.CatalogId==300).SourceRig;
     graph.SelectAssignedModels([rig28]);if(!graph.GraphChoices.Select(c=>c.Ordinal).Order().SequenceEqual(new[]{9171L,29098L}))throw new Exception("One source model must retain both distinct observed graphs.");
@@ -90,9 +121,9 @@ class Program
         ((TabControl)capture.FindName("InspectorTabs")).SelectedItem=capture.FindName("NamedGameplayTab");
         await capture.GameplayGraph.LoadVerifiedAssignmentsAsync();
         ((Expander)capture.GameplayGraph.FindName("AssignmentExpander")).IsExpanded=true;
-        var model=capture.GameplayGraph.VerifiedAssignments.First(a=>a.CatalogId==141).SourceRig;
+        var model=capture.GameplayGraph.VerifiedAssignments.First(a=>a.CatalogId==982).SourceRig;
         capture.GameplayGraph.SelectAssignedModels([model]);
-        await capture.GameplayGraph.LoadGraphAsync(9171);capture.GameplayGraph.Filter="STD_COFFEE";
+        await capture.GameplayGraph.LoadGraphAsync(158299);capture.GameplayGraph.Filter="Kara MAID01";
         var captureGrid=(DataGrid)capture.GameplayGraph.FindName("GraphRows");
         CollectionViewSource.GetDefaultView(captureGrid.ItemsSource).SortDescriptions.Add(new SortDescription(nameof(GameplayAnimationGraphView.Row.Name),ListSortDirection.Ascending));
         capture.SetResourceReference(Control.BackgroundProperty,"WindowBackground");
@@ -106,7 +137,7 @@ class Program
     }
     await view.ClearAsync();if(graph.VisibleRows.Count!=0||graph.GraphChoices.Count!=0||graph.AssignedModels.Count!=0||graph.VerifiedAssignments.Count!=0)throw new Exception("Workspace clear retained graph data.");
     await view.DisposeAsync();if(budget.UsedBytes!=0)throw new Exception("Graph budget did not release.");
-    Console.WriteLine("26 actual WPF Animations view checks passed (hidden; no window shown).");exit=0;
+    Console.WriteLine("37 actual WPF Animations view checks passed (hidden; no window shown).");exit=0;
    }catch(Exception error){Console.Error.WriteLine(error);}finally{theme.GetMethod("Dispose",BindingFlags.Public|BindingFlags.Static)!.Invoke(null,null);app.Shutdown(exit);}
   });app.Run();Environment.ExitCode=exit;
  }

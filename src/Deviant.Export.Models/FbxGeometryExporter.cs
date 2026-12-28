@@ -2499,17 +2499,7 @@ public sealed partial class FbxGeometryExporter
         return new(translation, euler, scale);
     }
 
-    private static Vector3 QuaternionToEulerXyz(Quaternion q)
-    {
-        var m = Matrix4x4.CreateFromQuaternion(q);
-        var y = MathF.Asin(Math.Clamp(-m.M13, -1f, 1f));
-        float x, z;
-        if (MathF.Abs(MathF.Cos(y)) > 1e-6f)
-        { x = MathF.Atan2(m.M23, m.M33); z = MathF.Atan2(m.M12, m.M11); }
-        else { x = 0; z = MathF.Atan2(-m.M21, m.M22); }
-        const float toDegrees = 180f / MathF.PI;
-        return new(x * toDegrees, y * toDegrees, z * toDegrees);
-    }
+    private static Vector3 QuaternionToEulerXyz(Quaternion q) => FbxEulerContinuity.ToCanonicalXyz(q);
 
     private static bool NearlyEqual(Matrix4x4 a, Matrix4x4 b)
     {

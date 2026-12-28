@@ -6,6 +6,12 @@ using Deviant.Browser;
 using Deviant.Catalog;
 using Deviant.Export.Models;
 using System.Security.Cryptography;
+var kara=args.Skip(2).Contains("kara");
+long catalogOrdinal=kara?120814:177407,rigOrdinal=kara?120915:177508;
+string rigMember=kara?"dc-object/242/2013/493":"dc-object/269/2013/356";
+long graphOrdinal=kara?158299:29095,clipContainer=kara?158300:29096;
+uint clipId=kara?8928u:3718u;
+string clipMember=kara?"dc-object/61/2033/8928":"dc-object/75/2033/3718";
 var snapshot=await new ArchiveReader().OpenAsync(args[0]);
 var budget=new AssetMemoryBudget(1024L*1024*1024);
 using var timeout=new CancellationTokenSource(TimeSpan.FromMinutes(8));
@@ -23,8 +29,8 @@ await using var textureCatalog=new TextureCatalogSession(snapshot,revision,refer
 using var pause=textureCatalog.PauseBackgroundDiscovery();
 await using var texture=new NativeTextureSession(textureCatalog);
 var models=new NativeModelSession(texture,budget,cache);
-var id=new ResourceIdentity(snapshot.IndexContentId,177508,"dc-object/269/2013/356");
-var cat=new ResourceIdentity(snapshot.IndexContentId,177407);
+var id=new ResourceIdentity(snapshot.IndexContentId,rigOrdinal,rigMember);
+var cat=new ResourceIdentity(snapshot.IndexContentId,catalogOrdinal);
 using var discovered=await catalog.DiscoverModelsForCatalogAsync(cat,token:ct);
 using var selected=await catalog.HaveModelEntryForSelectionAsync(id,revision,ct);
 var binding=selected.Entry.Bindings.First(b=>b.CatalogIdentity==cat&&b.Diagnostic is null);
@@ -35,14 +41,20 @@ using var rig=rigSession.AcquireLease();
 using var model=await models.LoadSnapshotAsync(container,cat,[detail.Selection!],token:ct,bindRig:rig);
 var mesh=model.Meshes.Values.Single();
 stage="bounded list and exact identity";
-var choices=await CompatibleArchiveClipSession.ListAsync(snapshot,29096,budget,ct);
-var choice=choices.Single(c=>c.Selector.NativeId==3718);
-var named=await new GameplayAnimationGraphInspector().ReadAsync(snapshot,29095,budget,ct);
-var namedRows=named.Rows.Where(r=>r.Label.ClipNativeId==3718).ToArray();
-if(namedRows.Length!=2||namedRows.Any(r=>r.Selector!=choice.Selector)||!namedRows.Select(r=>r.Label.StoredName).Order().SequenceEqual(new[]{"DEFAULTSLO2_TOWALK135R","TOWALK135R"}))throw new Exception("Named graph locator did not resolve the exact playback member.");
+var choices=await CompatibleArchiveClipSession.ListAsync(snapshot,clipContainer,budget,ct);
+var choice=choices.Single(c=>c.Selector.NativeId==clipId);
+var named=await new GameplayAnimationGraphInspector().ReadAsync(snapshot,graphOrdinal,budget,ct);
+var namedRows=named.Rows.Where(r=>r.Label.ClipNativeId==clipId).ToArray();
+if(namedRows.Any(r=>r.Selector!=choice.Selector)||!namedRows.Select(r=>r.Label.StoredName).Order().SequenceEqual(kara?new[]{"TOWALK135R"}:new[]{"DEFAULTSLO2_TOWALK135R","TOWALK135R"}))throw new Exception("Named graph locator did not resolve the exact playback member.");
 choice=choice with{Selector=namedRows[0].Selector!};
+if(kara)
+{
+ var assignments=await GameplayAssignmentEvidence.ReadAsync(snapshot,budget,ct);
+ var modelAssignment=assignments.Assignments.Single(a=>a.Catalog==cat&&a.SourceRig==id&&a.Graph.Ordinal==graphOrdinal&&a.StoredHeadContext is {DisplayName:"Kara MAID01"});
+ rows.Add(new{stage,modelAssignment.ModelLabel,Assignment=graphOrdinal,modelAssignment.GraphSha256});
+}
 rows.Add(new{stage,StoredGraphLabels=namedRows.Select(r=>r.Label.StoredName),choice.Selector});
-if(choice.Selector.ExactMemberPath!="dc-object/75/2033/3718")throw new Exception("Incorrect member");
+if(choice.Selector.ExactMemberPath!=clipMember)throw new Exception("Incorrect member");
 rows.Add(new{stage,Choices=choices.Count,choice.Selector});
 async Task Reject(string label,CompatibleArchiveClipSelector selector,string expected,CancellationToken token)
 {
@@ -52,10 +64,10 @@ async Task Reject(string label,CompatibleArchiveClipSelector selector,string exp
  {if(budget.UsedBytes!=before)throw new Exception("Leaked memory on rejection");rows.Add(new{stage,Label=label,Diagnostic=e.Message});}
 }
 stage="invalid selection and cancellation";
-await Reject("missing",new(29096,uint.MaxValue),"CompatibleClipNotFound",ct);
-await Reject("wrong exact path",choice.Selector with{ExactMemberPath="dc-object/0/2033/3718"},"CompatibleClipNotFound",ct);
-await Reject("unsupported",new(29096,235,"dc-object/55/2033/235"),"AnimationWideProfileUnsupported",ct);
-await Reject("invalid ordinal",new(-1,3718),"Choose an existing archive container ordinal",ct);
+await Reject("missing",new(clipContainer,uint.MaxValue),"CompatibleClipNotFound",ct);
+await Reject("wrong exact path",choice.Selector with{ExactMemberPath=$"dc-object/0/2033/{clipId}"},"CompatibleClipNotFound",ct);
+if(!kara)await Reject("unsupported",new(29096,235,"dc-object/55/2033/235"),"AnimationWideProfileUnsupported",ct);
+await Reject("invalid ordinal",new(-1,clipId),"Choose an existing archive container ordinal",ct);
 await Reject("pre-cancelled",choice.Selector,"cancelled",new CancellationToken(true));
 stage="production-shaped preview";
 using var compatible=await CompatibleArchiveClipSession.OpenAsync(snapshot,binding,mesh,choice.Selector,budget,ct);
@@ -64,11 +76,12 @@ using var middle=compatible.CreateFrame(compatible.Binding.Timing.Duration/2,tru
 int changed=first.Primitives.Values.Zip(middle.Primitives.Values).Sum(x=>x.First.Positions.Zip(x.Second.Positions).Count(p=>p.First!=p.Second));
 if(changed==0||!first.Primitives.Keys.SequenceEqual(middle.Primitives.Keys)||first.Primitives.Values.Any(p=>p.Positions.Any(v=>!float.IsFinite(v.X)||!float.IsFinite(v.Y)||!float.IsFinite(v.Z))))throw new InvalidDataException("Invalid rendered motion");
 foreach(var f in new[]{first,middle})foreach(var prim in f.Primitives.Values){if(prim.Normals is null||prim.Normals.Any(n=>n.LengthSquared()<1e-12f))throw new InvalidDataException("Preview normal invalid");if(prim.Tangents is not null&&prim.Tangents.Zip(prim.Normals).Any(x=>x.First.W is not (1 or -1)||Vector3.Cross(x.Second,new(x.First.X,x.First.Y,x.First.Z)).LengthSquared()<1e-12f))throw new InvalidDataException("Preview tangent frame invalid");} rows.Add(new{stage,compatible.Descriptor.Label,MotionTracks=compatible.Binding.Tracks.Count,MeshPrimitives=first.Primitives.Count,VertexCount=first.Primitives.Values.Sum(p=>p.Positions.Count),ChangedVertices=changed,Duration=compatible.Binding.Timing.Duration});
-if(args.Length>2 && args[2]=="preview"){ok=true;}else{stage="production-shaped animated export";
-using var anim=await compatible.CreateFbxInputsAsync(ct);
+if(args.Skip(2).Contains("preview")){ok=true;}else{stage="production-shaped animated export";
+var sampling=System.Diagnostics.Stopwatch.StartNew();using var anim=await compatible.CreateFbxInputsAsync(ct);sampling.Stop();
+rows.Add(new{stage,SampledFrames=anim.Animation.Tracks[0].Keys.Count,TotalJointKeys=anim.Animation.Tracks.Sum(t=>t.Keys.Count),SamplingMilliseconds=sampling.ElapsedMilliseconds});
 var opts=new FbxGeometryExportOptions(Overwrite:false,MediaPackaging:FbxMediaPackaging.Embedded);
 var selection=new NativeModelFbxExportSelection(mesh.Key,mesh.Identity,mesh.GroupIndex,detail.LodOrdinal,new(mesh.Identity,mesh.Key,detail.LodOrdinal,mesh.GroupIndex));
-var path=Path.Combine(output,"Alice-compatibility-production.fbx");
+var path=Path.Combine(output,kara?"Kara-MAID01-assigned-graph44.fbx":"Alice-compatibility-production.fbx");
 var report=await new NativeModelFbxExportCoordinator().ExportAsync(model,revision,selection,
  (src,shared,token)=>models.CreateFbxMaterialInputsAsync(compatible.ModelContainer,cat,src,model.Materials,token,opts,bakeCache:new MaterialBakeCache(cache),preparationCache:new NativeModelExportPreparationCache(cache)),
  token=>{token.ThrowIfCancellationRequested();compatible.EnsureUnchanged();return Task.CompletedTask;},snapshot.SourceRoot,path,opts,ct,
