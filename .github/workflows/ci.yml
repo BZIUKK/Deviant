@@ -28,6 +28,14 @@ jobs:
       - name: Build
         run: dotnet build Deviant.slnx -c Release --no-restore -p:GenerateDesktopArtifacts=false
 
+      - name: Test vendored ReVorb archive (Windows PowerShell 5.1)
+        shell: powershell
+        run: ./scripts/Test-ReVorbSource.ps1 -ScratchDirectory "$env:RUNNER_TEMP"
+
+      - name: Test vendored ReVorb archive (PowerShell 7)
+        shell: pwsh
+        run: ./scripts/Test-ReVorbSource.ps1 -ScratchDirectory "$env:RUNNER_TEMP"
+
       - name: Build verified codec tools
         shell: pwsh
         run: ./scripts/Build-CiAudioTools.ps1 -Destination "artifacts/ci-audio-tools-${{ github.run_id }}" -BuildDirectory "$env:RUNNER_TEMP/deviant-audio-build"
