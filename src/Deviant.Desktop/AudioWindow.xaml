@@ -144,7 +144,7 @@
         <Border x:Name="ExplorerNavigationPane" Grid.Column="0" Visibility="Collapsed" Padding="0" BorderBrush="{DynamicResource ControlBorder}" BorderThickness="0,0,1,0">
             <Grid><local:WelcomeMotionSurface x:Name="ExplorerMotion" ThemeBrush="{DynamicResource WindowBackground}"/><DockPanel Margin="10,12,8,8"><TextBlock DockPanel.Dock="Top" Text="Explorer" FontWeight="SemiBold" Margin="5,0,0,8"/>
                 <TextBlock x:Name="ExplorerStatus" DockPanel.Dock="Bottom" Background="{DynamicResource WelcomePaper}" Text="Open a workspace" TextWrapping="Wrap" FontSize="12" Margin="5,8"/>
-                <TreeView x:Name="ExplorerTree" SelectedItemChanged="Explorer_SelectedItemChanged">
+                <TreeView x:Name="ExplorerTree" Background="Transparent" SelectedItemChanged="Explorer_SelectedItemChanged">
                     <TreeView.ItemTemplate><HierarchicalDataTemplate ItemsSource="{Binding Children}"><TextBlock Text="{Binding Label}" TextTrimming="CharacterEllipsis" ToolTip="{Binding Label}"/></HierarchicalDataTemplate></TreeView.ItemTemplate>
                 </TreeView>
             </DockPanel></Grid>

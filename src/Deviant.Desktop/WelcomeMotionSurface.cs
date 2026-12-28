@@ -8,6 +8,7 @@ public sealed class WelcomeMotionSurface : FrameworkElement
 {
     private readonly DrawingVisual visual = new();
     private Dictionary<int, double> hot = [];
+    private WelcomeIndexBlend? lastBlend;
     private readonly Dictionary<(Color, byte), SolidColorBrush> brushes = [];
     private readonly Dictionary<(Color, byte, double), Pen> pens = [];
     internal Action? StaticInvalidated { get; set; }
@@ -19,16 +20,26 @@ public sealed class WelcomeMotionSurface : FrameworkElement
     protected override Visual GetVisualChild(int index) => index == 0 ? visual : throw new ArgumentOutOfRangeException(nameof(index));
     internal void ClearHeat() => hot.Clear();
     internal void Render(WelcomeMotionClock clock, Size viewport, Point origin, Rect hover, double dt, bool staticFrame,
-        double? railOccupied = null, double railWidth = 0)
+        WelcomeIndexBlend blend, double pulse, double? railOccupied = null, double railWidth = 0)
     {
         using var dc = visual.RenderOpen();
         if (ActualWidth <= 0 || ActualHeight <= 0 || viewport.Width <= 0 || viewport.Height <= 0) return;
-        if (!WelcomeMotionMath.ShouldDrawPattern(staticFrame,SystemParameters.HighContrast) || railOccupied is double occupied && occupied >= ActualHeight - 1)
+        if (!WelcomeMotionMath.ShouldDrawPattern(staticFrame,SystemParameters.HighContrast))
         { hot.Clear(); dc.DrawRectangle(ThemeBrush ?? SystemColors.WindowBrush, null, new Rect(RenderSize)); return; }
         bool dark = ThemeBrush is SolidColorBrush t && (t.Color.R * .2126 + t.Color.G * .7152 + t.Color.B * .0722) < 128;
-        Color paper = dark ? C(5, 14, 29) : C(249, 252, 255);
+        if(lastBlend!=blend){brushes.Clear();pens.Clear();lastBlend=blend;}
+        Color Hue(Color b,Color y,Color r)=>blend.ColorFor(b,y,r);
+        Color paper = dark ? Hue(C(5,14,29),C(26,22,9),C(31,9,16)) : Hue(C(249,252,255),C(255,252,236),C(255,245,246));
+        Color field = dark ? Hue(C(9,29,50),C(52,39,9),C(53,15,25)) : Hue(C(230,245,255),C(255,243,190),C(255,221,227));
+        Color face = dark ? Hue(C(0,124,201),C(219,158,0),C(211,29,67)) : Hue(C(84,177,244),C(235,182,21),C(235,83,112));
+        Color rim = dark ? Hue(C(99,185,255),C(255,215,86),C(255,115,143)) : Colors.White;
+        Color facet = Hue(C(0,123,196),C(220,157,0),C(195,31,66));
+        Color glow = Hue(C(0,202,255),C(255,205,28),C(255,57,92));
+        Color glowRim = Hue(C(69,199,255),C(255,216,79),C(255,96,129));
+        Color hotFace=dark?Hue(C(25,187,255),C(255,212,50),C(255,88,121)):Hue(C(0,170,255),C(242,177,0),C(239,34,78));
+        Color hotRim=Hue(C(180,247,255),C(255,247,174),C(255,203,216));
         dc.PushClip(new RectangleGeometry(new Rect(RenderSize)));
-        dc.DrawRectangle(B(dark ? C(9,29,50) : C(230,245,255),1),null,new Rect(RenderSize));
+        dc.DrawRectangle(B(field,1),null,new Rect(RenderSize));
         dc.PushTransform(new TranslateTransform(-origin.X, -origin.Y));
         double cell = WelcomeMotionMath.Width(viewport.Width), rowHeight = cell * .73;
         var dots = new List<(double X,double Y,double Glow)>();
@@ -48,18 +59,18 @@ public sealed class WelcomeMotionSurface : FrameworkElement
                     double X=inv==1?z:x, tipX=inv==1?x+cell:z, bas=inv==1?Y:y, tip=inv==1?y:Y;
                     int k=unchecked(key+inv);
                     if(Math.Max(X+cell,tipX)<left||Math.Min(X,tipX)>right)continue;
-                    double intensity=WelcomeMotionMath.Light(k,clock.LightTime,false,staticFrame),a=(.11+.59*WelcomeMotionMath.Hash(k+172))*intensity;
-                    Face(dc,X,bas,cell,tipX,tip,dark?C(0,124,201):C(84,177,244),a,P(dark?C(99,185,255):Colors.White,.17+intensity*.16,.85));
+                    double intensity=WelcomeMotionMath.Light(k,clock.LightTime,false,staticFrame),a=(.11+.59*WelcomeMotionMath.Hash(k+172))*intensity*pulse;
+                    Face(dc,X,bas,cell,tipX,tip,face,a,P(rim,.17+intensity*.16,.85));
                     if(a>.005) foreach(var f in Facets(X,bas,cell,tipX,tip))
-                    { int id=unchecked(k*4+f.Part);Face(dc,f.X,f.Y,f.W,f.Z,f.T,WelcomeMotionMath.Hash(id+821)>.46?Colors.White:C(0,123,196),.47*a*WelcomeMotionMath.Hash(id+312)); }
+                    { int id=unchecked(k*4+f.Part);Face(dc,f.X,f.Y,f.W,f.Z,f.T,WelcomeMotionMath.Hash(id+821)>.46?Colors.White:facet,.47*a*WelcomeMotionMath.Hash(id+312)); }
                     if(!staticFrame&&(!hover.IsEmpty||hot.Count>0))
                     {
                         foreach(var f in Facets(X,bas,cell,tipX,tip))
                         {
                             int id=unchecked(k*128+4+f.Part); double heat=WelcomeMotionMath.Heat(hot.GetValueOrDefault(id),WelcomeMotionMath.Touches(f.X,f.Z,f.Y,f.T,f.W,hover),dt);
                             if(heat<=.002)continue; next[id]=heat;
-                            Face(dc,f.X,f.Y,f.W,f.Z,f.T,dark?C(25,187,255):C(0,170,255),heat*(.56+.29*WelcomeMotionMath.Hash(id)),P(C(0,190,255),heat*.25,4));
-                            Face(dc,f.X,f.Y,f.W,f.Z,f.T,Colors.Transparent,0,P(C(180,247,255),heat,f.W<60?1:1.6));
+                            Face(dc,f.X,f.Y,f.W,f.Z,f.T,hotFace,heat*(.56+.29*WelcomeMotionMath.Hash(id)),P(glow,heat*.25,4));
+                            Face(dc,f.X,f.Y,f.W,f.Z,f.T,Colors.Transparent,0,P(hotRim,heat,f.W<60?1:1.6));
                         }
                     }
                 }
@@ -70,26 +81,26 @@ public sealed class WelcomeMotionSurface : FrameworkElement
         var center = new Point((viewport.Width+railWidth)/2,viewport.Height*.44);
         double radius=Math.Max(340,Math.Min(viewport.Width*.49,640));
         var veil=new RadialGradientBrush {MappingMode=BrushMappingMode.Absolute,Center=center,GradientOrigin=center,RadiusX=radius,RadiusY=radius};
-        veil.GradientStops.Add(new GradientStop(dark?Color.FromArgb(0xb8,4,17,35):Color.FromArgb(0xcf,249,252,255),0));
+        veil.GradientStops.Add(new GradientStop(Color.FromArgb(dark?(byte)0xb8:(byte)0xcf,paper.R,paper.G,paper.B),0));
         veil.GradientStops.Add(new GradientStop(Color.FromArgb(0, paper.R,paper.G,paper.B),1)); veil.Freeze();
         dc.DrawRectangle(veil,null,new Rect(origin,RenderSize));
         foreach(var (x,y,p) in dots)
         {
             if(p<.005)continue;
             var point=new Point(x,y);
-            dc.DrawEllipse(B(C(0,202,255),p*.08),null,point,8,8);
-            dc.DrawEllipse(B(C(0,202,255),p*.23),null,point,4.8,4.8);
-            dc.DrawEllipse(B(Colors.White,p),P(C(69,199,255),p,1),point,2.6,2.6);
+            dc.DrawEllipse(B(glow,p*.08*pulse),null,point,8,8);
+            dc.DrawEllipse(B(glow,p*.23*pulse),null,point,4.8,4.8);
+            dc.DrawEllipse(B(Colors.White,p),P(glowRim,p*pulse,1),point,2.6,2.6);
         }
         dc.Pop();
         if(railOccupied is double end)
         {
             end=Math.Clamp(end,0,ActualHeight); double fade=WelcomeMotionMath.RailFade(ActualHeight,end);
-            dc.DrawRectangle(B(paper,1),null,new Rect(0,0,ActualWidth,end));
+            dc.DrawRectangle(B(paper,.70),null,new Rect(0,0,ActualWidth,end));
             double visible=Math.Min(fade,ActualHeight-end);
             if(visible>0)
             {
-                var brush=new LinearGradientBrush(paper,Color.FromArgb(0,paper.R,paper.G,paper.B),90);brush.Freeze();
+                var brush=new LinearGradientBrush(Color.FromArgb(179,paper.R,paper.G,paper.B),Color.FromArgb(0,paper.R,paper.G,paper.B),90);brush.Freeze();
                 dc.DrawRectangle(brush,null,new Rect(0,end,ActualWidth,visible));
             }
         }

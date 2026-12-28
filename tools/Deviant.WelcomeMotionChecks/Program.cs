@@ -43,3 +43,26 @@ using(var model=new CacheManager(settings)){Check(model.AnimatedBackground,"lega
 using(var model=new CacheManager(settings)){Check(!model.AnimatedBackground,"manual toggle persists");await model.SetAnimatedBackgroundAsync(true);}
 using(var model=new CacheManager(settings))Check(model.AnimatedBackground,"manual re-enable persists");
 using(var document=JsonDocument.Parse(File.ReadAllText(Path.Combine(settings,"cache.json"))))Check(document.RootElement.GetProperty("FuturePreference").GetInt32()==42,"unknown preferences preserved");
+
+var phaseType=typeof(WelcomeMotionMath).Assembly.GetType("Deviant.Desktop.WelcomeIndexTransition");
+Check(phaseType is not null,"index-state color controller exists");
+var colors=new WelcomeIndexTransition();
+Check(colors.Blend.Blue==1&&colors.Blend.ColorFor(System.Windows.Media.Colors.Blue,System.Windows.Media.Colors.Yellow,System.Windows.Media.Colors.Red)==System.Windows.Media.Colors.Blue,"idle starts blue");
+colors.Request(WelcomeIndexPhase.Indexing);
+colors.Advance(.1);
+Check(colors.Blend.Blue>0&&colors.Blend.Yellow>0&&colors.Blend.Red==0,"index start interpolates blue to yellow");
+for(int i=0;i<7;i++)colors.Advance(.1);
+Check(colors.Blend.Yellow==1&&colors.Pulse<1,"yellow pulses while indexing");
+colors.Request(WelcomeIndexPhase.Ready);colors.Advance(.1);
+Check(colors.Blend.Yellow==1,"quick cached index briefly reaches yellow");
+for(int i=0;i<4;i++)colors.Advance(.1);
+Check(colors.Blend.Red>0&&colors.Blend.Yellow>0,"completion fades yellow to red");
+for(int i=0;i<15;i++)colors.Advance(.1);
+Check(colors.Blend.Red==1&&colors.Pulse==1,"ready is red, without loading pulse");
+colors.Request(WelcomeIndexPhase.Idle);for(int i=0;i<8;i++)colors.Advance(.1);
+Check(colors.Blend.Blue==1,"cancelled or closed workspace returns blue");
+colors.Request(WelcomeIndexPhase.Indexing);colors.Request(WelcomeIndexPhase.Ready);
+for(int i=0;i<10;i++)colors.Advance(.1);
+Check(colors.Blend.Yellow>.95,"instant success still visibly acknowledges indexing");
+colors.Snap();
+Check(colors.Blend.Red==1,"disabled rendering snaps to actual state when reenabled");

@@ -26,6 +26,8 @@ public partial class AudioWindow
         RefreshWorkspaceNavigation();
         var indexing = indexOpeningActive || AudioIndexingActive;
         var ready = IsWorkspaceValidated && !indexing;
+        welcomeMotion?.SetIndexPhase(indexing || workspaceTransitionDepth != 0
+            ? WelcomeIndexPhase.Indexing : ready ? WelcomeIndexPhase.Ready : WelcomeIndexPhase.Idle);
         HomeLogo.Visibility = indexing ? Visibility.Collapsed : Visibility.Visible;
         HomeProcessing.IsActive = indexing && currentView == "home";
         HomeTitle.Text = ready ? "Welcome, Deviant" : "Deviant";

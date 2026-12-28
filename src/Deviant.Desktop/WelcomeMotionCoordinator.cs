@@ -17,6 +17,7 @@ internal sealed class WelcomeMotionCoordinator : IDisposable
     private readonly TreeView tree;
     private readonly Panel launchers, setup;
     private readonly WelcomeMotionClock clock = new();
+    private readonly WelcomeIndexTransition colors = new();
     private readonly Stopwatch stopwatch = new();
     private readonly DispatcherTimer timer;
     private bool enabled, disposed, watching, saver;
@@ -39,6 +40,11 @@ internal sealed class WelcomeMotionCoordinator : IDisposable
         workspace.SizeChanged+=LayoutSizeChanged;home.SizeChanged+=LayoutSizeChanged;sidebar.SizeChanged+=LayoutSizeChanged;
         home.StaticInvalidated=sidebar.StaticInvalidated=StaticInvalidate;
         if(owner.IsLoaded)Refresh();
+    }
+    internal void SetIndexPhase(WelcomeIndexPhase phase)
+    {
+        colors.Request(phase);
+        if(!timer.IsEnabled)colors.Snap();
     }
     internal void SetEnabled(bool value)
     { if(disposed||enabled==value)return;enabled=value;home.ClearHeat();sidebar.ClearHeat();Refresh(); }
@@ -65,7 +71,7 @@ internal sealed class WelcomeMotionCoordinator : IDisposable
         }
         else
         {
-            Stop();home.ClearHeat();sidebar.ClearHeat();
+            Stop();colors.Snap();home.ClearHeat();sidebar.ClearHeat();
             if(owner.IsLoaded&&visible&&owner.WindowState!=WindowState.Minimized)Render(0,true);
         }
     }
@@ -74,7 +80,7 @@ internal sealed class WelcomeMotionCoordinator : IDisposable
     {
         // Background dispatcher priority yields to input, layout and viewport rendering.
         double dt=clock.Advance(stopwatch.Elapsed.TotalSeconds);stopwatch.Restart();
-        Render(dt,false);
+        colors.Advance(dt);Render(dt,false);
     }
     private void Render(double dt,bool staticFrame)
     {
@@ -88,11 +94,11 @@ internal sealed class WelcomeMotionCoordinator : IDisposable
                 .FirstOrDefault(b=>b.IsVisible&&b.IsEnabled&&(b.IsMouseOver||b.IsKeyboardFocusWithin));
             if(candidate is not null)hover=Bounds(candidate,workspace);
         }
-        if(home.IsVisible) home.Render(clock,viewport,Origin(home,workspace),hover,dt,staticFrame,railWidth:railWidth);
+        if(home.IsVisible) home.Render(clock,viewport,Origin(home,workspace),hover,dt,staticFrame,colors.Blend.Quantized(),colors.Pulse,railWidth:railWidth);
         if(sidebar.IsVisible)
         {
             double occupied=staticFrame?sidebar.ActualHeight:Occupied();
-            sidebar.Render(clock,viewport,Origin(sidebar,workspace),Rect.Empty,dt,staticFrame,occupied,railWidth);
+            sidebar.Render(clock,viewport,Origin(sidebar,workspace),Rect.Empty,dt,staticFrame,colors.Blend.Quantized(),colors.Pulse,occupied,railWidth);
         }
     }
     private double Occupied()
