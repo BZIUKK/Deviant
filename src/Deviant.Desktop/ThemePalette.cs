@@ -108,6 +108,16 @@ internal static class ThemePalette
         resources["AccentBrush"] = AsBrush(accent);
         resources["FocusBorder"] = AsBrush(accent);
         resources["GridLineBrush"] = AsBrush(gridLine);
+        bool high = SystemParameters.HighContrast;
+        bool light = IsLightMode();
+        resources["WelcomePaper"] = high ? SystemColors.WindowBrush : CreateBrush(light ? Color.FromRgb(249,252,255) : Color.FromRgb(5,14,29));
+        resources["WelcomeForeground"] = high ? SystemColors.WindowTextBrush : CreateBrush(light ? Color.FromRgb(22,52,86) : Color.FromRgb(229,244,255));
+        resources["WelcomeAccent"] = high ? SystemColors.HighlightBrush : CreateBrush(light ? Color.FromRgb(0,115,183) : Color.FromRgb(112,212,255));
+        resources["WelcomeGlassRim"] = high ? SystemColors.ActiveBorderBrush : CreateBrush(light ? Color.FromArgb(223,255,255,255) : Color.FromArgb(69,138,202,255));
+        resources["WelcomeGlassHover"] = high ? SystemColors.ControlBrush : CreateBrush(light ? Color.FromArgb(0x65,255,255,255) : Color.FromArgb(0x78,6,39,73));
+        var glass=new LinearGradientBrush(light ? Color.FromArgb(0xB0,255,255,255) : Color.FromArgb(0x99,41,79,115),
+            light ? Color.FromArgb(0x65,255,255,255) : Color.FromArgb(0x72,20,53,87),155);
+        glass.Freeze();resources["WelcomeGlassBackground"] = high ? SystemColors.ControlBrush : glass;
     }
 
     private static Brush AsBrush(object value) => value switch

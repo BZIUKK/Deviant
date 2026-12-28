@@ -154,7 +154,7 @@ internal sealed class AudioCacheWindow : Window
 
     public AudioCacheWindow(CacheManager cache, string? sourceRoot,
         Func<CancellationToken, Task> drain, Func<CancellationToken, Task> reopen,
-        Func<AssetViewportService?>? renderer = null, AssetMemoryBudget? assets = null)
+        Func<AssetViewportService?>? renderer = null, AssetMemoryBudget? assets = null, Action<bool>? animationChanged = null)
     {
         this.cache = cache; this.sourceRoot = sourceRoot; this.drain = drain; this.reopen = reopen;
         Title = "Cache & memory"; Width = 580; SizeToContent = SizeToContent.Height; WindowStartupLocation = WindowStartupLocation.CenterOwner;
@@ -173,6 +173,17 @@ internal sealed class AudioCacheWindow : Window
         var saveWorkers = new Button { Content = "Save", Margin = new Thickness(8, 0, 0, 0) };
         saveWorkers.Click += async (_, _) => await SaveWorkersAsync(); workerPanel.Children.Add(saveWorkers); panel.Children.Add(workerPanel);
         AddViewerSettings(panel, renderer, assets);
+        panel.Children.Add(new TextBlock { Text = "Appearance", FontWeight = FontWeights.SemiBold, Margin = new Thickness(0, 4, 0, 4) });
+        var animated = new CheckBox { Content = "Animated background", IsChecked = cache.AnimatedBackground, Margin = new Thickness(0, 0, 0, 3) };
+        var motionStatus = new TextBlock { Text = "Turns off the grid and glow. Windows energy saver and reduced motion also automatically hide the background; motion stops when the window is hidden.", TextWrapping = TextWrapping.Wrap, Margin = new Thickness(0, 0, 0, 12) };
+        animated.Click += async (_, _) =>
+        {
+            animated.IsEnabled = false;
+            try { bool enabled = animated.IsChecked == true; await cache.SetAnimatedBackgroundAsync(enabled); animationChanged?.Invoke(enabled); }
+            catch (Exception error) { animated.IsChecked = cache.AnimatedBackground; MessageBox.Show(this, error.Message, "Appearance"); }
+            finally { animated.IsEnabled = true; }
+        };
+        panel.Children.Add(animated); panel.Children.Add(motionStatus);
         var actions = new StackPanel { Orientation = Orientation.Horizontal };
         var move = new Button { Content = "Move cache" }; move.Click += async (_, _) => await MoveAsync();
         var clear = new Button { Content = "Clear cache" }; clear.Click += async (_, _) => await ClearAsync();

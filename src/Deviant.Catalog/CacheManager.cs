@@ -9,6 +9,7 @@ public sealed record CacheSettings(string Location, long LimitBytes = CacheSetti
     public int GraphicsMaximumMiB { get; init; }
     [System.Text.Json.Serialization.JsonExtensionData] public Dictionary<string, JsonElement>? AdditionalSettings { get; init; }
     public int? AssetMemoryMiB { get; init; }
+    public bool AnimatedBackground { get; init; } = true;
 }
 public sealed class CacheLease(string path, Func<ValueTask> release) : IAsyncDisposable, IDisposable
 {
@@ -48,6 +49,7 @@ public sealed partial class CacheManager : IDisposable
     public long LimitBytes => settings.LimitBytes;
     public int GraphicsMaximumMiB => settings.GraphicsMaximumMiB is >= 512 and <= 131072 ? settings.GraphicsMaximumMiB : 0;
     public int AssetMemoryMiB => settings.AssetMemoryMiB ?? AssetMemorySettings.MinimumMiB;
+    public bool AnimatedBackground => settings.AnimatedBackground;
     public int Workers => settings.Workers;
     public int EffectiveWorkers => Workers == 0 ? Math.Clamp(Environment.ProcessorCount / 4, 1, 2) : Workers;
     public IReadOnlyList<string> PreviousLocations => settings.PreviousLocations??[];
@@ -95,6 +97,12 @@ public sealed partial class CacheManager : IDisposable
         finally { operation.Release(); }
     }
 
+    public async Task SetAnimatedBackgroundAsync(bool enabled, CancellationToken token = default)
+    {
+        await operation.WaitAsync(token).ConfigureAwait(false);
+        try { await SaveSettingsAsync(settings with { AnimatedBackground = enabled }, token).ConfigureAwait(false); }
+        finally { operation.Release(); }
+    }
     public async Task SetWorkersAsync(int workers, CancellationToken token = default)
     {
         ValidateWorkers(workers); await operation.WaitAsync(token).ConfigureAwait(false);

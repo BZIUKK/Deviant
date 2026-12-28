@@ -95,6 +95,7 @@ public partial class AudioWindow : Window, IAssetNavigator
         tools = audioTools ?? AudioToolPaths.Discover(applicationDirectory: AppContext.BaseDirectory);
         deviceProvider=outputDeviceProvider??new AudioOutputDeviceProvider();
         InitializeComponent();
+        welcomeMotion = new WelcomeMotionCoordinator(this, WorkspaceLayout, ExplorerNavigationPane, HomeMotion, ExplorerMotion, ExplorerTree, HomeLaunchers, HomeSetupActions, cache.AnimatedBackground);
         Title = $"Deviant  ·  Build {typeof(AudioWindow).Module.ModuleVersionId.ToString("N")[..8]}";
         StringsHost.Content=stringsView;
         stringsView.RelatedNavigator=NavigateStringRelatedAsync;stringsView.RelatedLabelResolver=StringRelatedLabel;
@@ -933,7 +934,7 @@ public partial class AudioWindow : Window, IAssetNavigator
         try{await ShowStringsAsync();}catch(Exception error){StatusText.Text=error.Message;}
     }
     private void Cache_Click(object sender, RoutedEventArgs e) => new AudioCacheWindow(cache, session?.Snapshot.SourceRoot,
-        DrainCacheUsersAsync, ReopenAfterCacheChangeAsync, () => viewportService, renderMemoryBudget) { Owner = this }.ShowDialog();
+        DrainCacheUsersAsync, ReopenAfterCacheChangeAsync, () => viewportService, renderMemoryBudget, value => welcomeMotion?.SetEnabled(value)) { Owner = this }.ShowDialog();
 
     private async Task DrainCacheUsersAsync(CancellationToken token)
     {

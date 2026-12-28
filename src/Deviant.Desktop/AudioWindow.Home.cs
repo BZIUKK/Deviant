@@ -8,6 +8,7 @@ namespace Deviant.Desktop;
 public partial class AudioWindow
 {
     private bool synchronizingExplorer;
+    private WelcomeMotionCoordinator? welcomeMotion;
     private long explorerSelectionRequest;
     private ArchiveSnapshot? homeTypeSnapshot;
     private HashSet<uint> homeResourceTypes = [];
@@ -16,6 +17,8 @@ public partial class AudioWindow
     {
         if (HomeBrand is not null)
             HomeBrand.Visibility = e.NewSize.Height < 455 ? Visibility.Collapsed : Visibility.Visible;
+        if (HomeTitle is not null) HomeTitle.FontSize = Math.Clamp(e.NewSize.Width * .03, 30, 42);
+        if (HomeLogo is not null) HomeLogo.Width = HomeLogo.Height = Math.Clamp(e.NewSize.Height * .13, 82, 122);
     }
 
     private void RefreshHomeState()

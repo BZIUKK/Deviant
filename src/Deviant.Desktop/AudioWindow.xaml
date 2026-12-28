@@ -9,6 +9,38 @@
         Closing="Window_Closing" PreviewKeyDown="Window_PreviewKeyDown">
     <Window.Resources>
         <local:AudioMetadataTextConverter x:Key="AudioMetadataText"/>
+        <Style x:Key="WelcomeGlassButton" TargetType="Button" BasedOn="{StaticResource {x:Type Button}}">
+            <Setter Property="Background" Value="{DynamicResource WelcomeGlassBackground}"/>
+            <Setter Property="Foreground" Value="{DynamicResource WelcomeForeground}"/>
+            <Setter Property="BorderBrush" Value="{DynamicResource WelcomeGlassRim}"/>
+            <Setter Property="BorderThickness" Value="1"/>
+            <Setter Property="Padding" Value="12,8"/>
+            <Setter Property="HorizontalContentAlignment" Value="Center"/>
+            <Setter Property="VerticalContentAlignment" Value="Center"/>
+            <Setter Property="Template"><Setter.Value><ControlTemplate TargetType="Button">
+                <Border x:Name="Glass" Background="{TemplateBinding Background}" BorderBrush="{TemplateBinding BorderBrush}"
+                        BorderThickness="{TemplateBinding BorderThickness}" CornerRadius="12" SnapsToDevicePixels="True">
+                    <StackPanel Orientation="Horizontal" HorizontalAlignment="Center" VerticalAlignment="Center" Margin="{TemplateBinding Padding}">
+                        <Path x:Name="LauncherIcon" Data="M3,3 L17,3 17,17 3,17 Z M3,10 L17,10" Width="19" Height="19" Stroke="{DynamicResource WelcomeAccent}" StrokeThickness="1.6" Stretch="Uniform" Margin="0,0,10,0" StrokeStartLineCap="Round" StrokeEndLineCap="Round"/>
+                        <ContentPresenter VerticalAlignment="Center" RecognizesAccessKey="True" TextElement.Foreground="{TemplateBinding Foreground}"/>
+                    </StackPanel>
+                </Border>
+                <ControlTemplate.Triggers>
+                    <Trigger Property="Tag" Value="audio"><Setter TargetName="LauncherIcon" Property="Data" Value="M3,8 L3,12 M7,4 L7,16 M11,2 L11,18 M15,5 L15,15 M19,8 L19,12"/></Trigger>
+                    <Trigger Property="Tag" Value="strings"><Setter TargetName="LauncherIcon" Property="Data" Value="M2,3 L18,3 18,15 7,15 2,19 Z M5,7 L14,7 M5,10 L12,10"/></Trigger>
+                    <Trigger Property="Tag" Value="characters"><Setter TargetName="LauncherIcon" Property="Data" Value="M10,2 A4,4 0 1 1 9.99,2 M3,19 L3,16 Q3,10 10,10 Q17,10 17,16 L17,19"/></Trigger>
+                    <Trigger Property="Tag" Value="textures"><Setter TargetName="LauncherIcon" Property="Data" Value="M2,2 L18,2 18,18 2,18 Z M2,10 L18,10 M10,2 L10,18"/></Trigger>
+                    <Trigger Property="Tag" Value="scenes"><Setter TargetName="LauncherIcon" Property="Data" Value="M2,3 L18,3 18,17 2,17 Z M2,15 L7,9 11,13 14,10 18,15 M14,6 L15,6"/></Trigger>
+                    <Trigger Property="Tag" Value="animation"><Setter TargetName="LauncherIcon" Property="Data" Value="M2,2 L18,2 18,18 2,18 Z M2,7 L18,7 M8,2 L5,7 M14,2 L11,7 M8,10 L13,13 8,16 Z"/></Trigger>
+                    <Trigger Property="Tag" Value="shader-picker"><Setter TargetName="LauncherIcon" Property="Data" Value="M7,5 L2,10 7,15 M13,5 L18,10 13,15 M12,2 L8,18"/></Trigger>
+                    <Trigger Property="Tag" Value="archive"><Setter TargetName="LauncherIcon" Property="Data" Value="M2,5 L8,5 10,7 18,7 18,17 2,17 Z"/></Trigger>
+                    <Trigger Property="IsMouseOver" Value="True"><Setter TargetName="Glass" Property="Background" Value="{DynamicResource WelcomeGlassHover}"/><Setter TargetName="Glass" Property="BorderBrush" Value="{DynamicResource WelcomeAccent}"/><Setter TargetName="Glass" Property="BorderThickness" Value="2"/></Trigger>
+                    <Trigger Property="IsKeyboardFocused" Value="True"><Setter TargetName="Glass" Property="Background" Value="{DynamicResource WelcomeGlassHover}"/><Setter TargetName="Glass" Property="BorderBrush" Value="{DynamicResource WelcomeAccent}"/><Setter TargetName="Glass" Property="BorderThickness" Value="2"/></Trigger>
+                    <Trigger Property="IsPressed" Value="True"><Setter TargetName="Glass" Property="Opacity" Value="0.8"/></Trigger>
+                    <Trigger Property="IsEnabled" Value="False"><Setter TargetName="Glass" Property="Opacity" Value="0.55"/></Trigger>
+                </ControlTemplate.Triggers>
+            </ControlTemplate></Setter.Value></Setter>
+        </Style>
         <Style TargetType="GroupBox">
             <Setter Property="Foreground" Value="{DynamicResource WindowForeground}"/>
             <Setter Property="Template"><Setter.Value><ControlTemplate TargetType="GroupBox">
@@ -109,13 +141,13 @@
             <ColumnDefinition Width="8"/>
             <ColumnDefinition Width="*" MinWidth="680"/>
         </Grid.ColumnDefinitions>
-        <Border x:Name="ExplorerNavigationPane" Grid.Column="0" Visibility="Collapsed" Padding="10,12,8,8" BorderBrush="{DynamicResource ControlBorder}" BorderThickness="0,0,1,0">
-            <DockPanel><TextBlock DockPanel.Dock="Top" Text="Explorer" FontWeight="SemiBold" Margin="5,0,0,8"/>
-                <TextBlock x:Name="ExplorerStatus" DockPanel.Dock="Bottom" Text="Open a workspace" TextWrapping="Wrap" FontSize="12" Margin="5,8"/>
+        <Border x:Name="ExplorerNavigationPane" Grid.Column="0" Visibility="Collapsed" Padding="0" BorderBrush="{DynamicResource ControlBorder}" BorderThickness="0,0,1,0">
+            <Grid><local:WelcomeMotionSurface x:Name="ExplorerMotion" ThemeBrush="{DynamicResource WindowBackground}"/><DockPanel Margin="10,12,8,8"><TextBlock DockPanel.Dock="Top" Text="Explorer" FontWeight="SemiBold" Margin="5,0,0,8"/>
+                <TextBlock x:Name="ExplorerStatus" DockPanel.Dock="Bottom" Background="{DynamicResource WelcomePaper}" Text="Open a workspace" TextWrapping="Wrap" FontSize="12" Margin="5,8"/>
                 <TreeView x:Name="ExplorerTree" SelectedItemChanged="Explorer_SelectedItemChanged">
                     <TreeView.ItemTemplate><HierarchicalDataTemplate ItemsSource="{Binding Children}"><TextBlock Text="{Binding Label}" TextTrimming="CharacterEllipsis" ToolTip="{Binding Label}"/></HierarchicalDataTemplate></TreeView.ItemTemplate>
                 </TreeView>
-            </DockPanel>
+            </DockPanel></Grid>
         </Border>
         <GridSplitter x:Name="ExplorerPaneSplitter" Grid.Column="1" Width="8" ResizeDirection="Columns"
                       ResizeBehavior="PreviousAndNext" HorizontalAlignment="Stretch" VerticalAlignment="Stretch"
@@ -125,37 +157,38 @@
                 <ContentPresenter ContentSource="SelectedContent"/>
             </ControlTemplate></TabControl.Template>
         <TabItem x:Name="LibraryTab" Header="Library" IsSelected="True"><Grid>
-        <Grid x:Name="HomeHost" Margin="24" SizeChanged="HomeSizeChanged">
-            <ScrollViewer VerticalScrollBarVisibility="Auto" HorizontalScrollBarVisibility="Disabled" VerticalContentAlignment="Center">
+        <Grid x:Name="HomeHost" ClipToBounds="True" SizeChanged="HomeSizeChanged">
+            <local:WelcomeMotionSurface x:Name="HomeMotion" ThemeBrush="{DynamicResource WindowBackground}"/>
+            <ScrollViewer Background="Transparent" Padding="24" VerticalScrollBarVisibility="Auto" HorizontalScrollBarVisibility="Disabled" VerticalContentAlignment="Center">
             <StackPanel MaxWidth="640" HorizontalAlignment="Center" VerticalAlignment="Center">
                 <Grid x:Name="HomeBrand" Height="140" Margin="0,0,0,18">
-                    <Image x:Name="HomeLogo" Source="Assets/app-icon.png" Width="96" Height="96" HorizontalAlignment="Center" VerticalAlignment="Center"/>
+                    <Image x:Name="HomeLogo" Source="Assets/app-icon.png" Width="116" Height="116" HorizontalAlignment="Center" VerticalAlignment="Center"/>
                     <local:ProcessingAnimation x:Name="HomeProcessing" Width="128" Height="128" HorizontalAlignment="Center" VerticalAlignment="Center"/>
                 </Grid>
-                <TextBlock x:Name="HomeTitle" Text="Deviant" FontSize="32" FontWeight="SemiBold" HorizontalAlignment="Center"/>
-                <TextBlock x:Name="HomeQuestion" Text="What do you want to open?" FontSize="17" HorizontalAlignment="Center" Margin="0,8,0,20" Visibility="Collapsed"/>
+                <TextBlock x:Name="HomeTitle" Foreground="{DynamicResource WelcomeForeground}" Text="Deviant" FontSize="40" FontWeight="SemiBold" HorizontalAlignment="Center"/>
+                <TextBlock x:Name="HomeQuestion" Foreground="{DynamicResource WelcomeForeground}" Text="What would you like to open?" FontSize="17" HorizontalAlignment="Center" Margin="0,8,0,20" Visibility="Collapsed"/>
                 <StackPanel x:Name="HomeSetupActions" Orientation="Horizontal" HorizontalAlignment="Center" Margin="0,20,0,4">
-                    <Button Content="Choose installation" Click="Installation_Click" Padding="18,10"/>
-                    <Button Content="Open archive" Click="Open_Click" Padding="18,10"/>
+                    <Button Content="Choose installation" Click="Installation_Click" Style="{StaticResource WelcomeGlassButton}" Padding="18,10"/>
+                    <Button Content="Open archive" Click="Open_Click" Tag="archive" Style="{StaticResource WelcomeGlassButton}" Padding="18,10"/>
                 </StackPanel>
-                <StackPanel x:Name="HomeIndexingState" Visibility="Collapsed" Margin="0,14,0,0">
+                <StackPanel x:Name="HomeIndexingState" TextElement.Foreground="{DynamicResource WelcomeForeground}" Visibility="Collapsed" Margin="0,14,0,0">
                     <TextBlock Text="Indexing game files…" FontSize="18" HorizontalAlignment="Center"/>
                     <TextBlock x:Name="HomeIndexingDetail" HorizontalAlignment="Center" Margin="0,8,0,0" Opacity="0.75"/>
                     <Button Content="Cancel indexing" Click="Cancel_Click" HorizontalAlignment="Center" Margin="0,14,0,0"/>
                 </StackPanel>
-                <WrapPanel x:Name="HomeLaunchers" MaxWidth="540" HorizontalAlignment="Center" Visibility="Collapsed">
-                    <Button x:Name="HomeAudioButton" Content="Audio" Tag="audio" Click="HomeView_Click" Width="164" Height="44" Margin="6"/>
-                    <Button x:Name="HomeStringsButton" Content="Dialogue &amp; Strings" Tag="strings" Click="HomeView_Click" Width="164" Height="44" Margin="6"/>
-                    <Button x:Name="HomeCharactersButton" Content="Characters" Tag="characters" Click="HomeView_Click" Width="164" Height="44" Margin="6"/>
-                    <Button x:Name="HomeTexturesButton" Content="Textures" Tag="textures" Click="HomeView_Click" Width="164" Height="44" Margin="6"/>
-                    <Button x:Name="HomeScenesButton" Content="Scenes" Tag="scenes" Click="HomeView_Click" Width="164" Height="44" Margin="6"/>
-                    <Button x:Name="HomeAnimationButton" Content="Animations" Tag="animation" Click="HomeView_Click" Width="164" Height="44" Margin="6"/>
-                    <Button x:Name="HomeShadersButton" Content="Shader sources" Tag="shader-picker" Click="HomeView_Click" Width="164" Height="44" Margin="6"/>
-                    <Button Content="Archive browser" Click="Advanced_Click" Width="164" Height="44" Margin="6"/>
+                <WrapPanel x:Name="HomeLaunchers" MaxWidth="600" HorizontalAlignment="Center" Visibility="Collapsed">
+                    <Button x:Name="HomeAudioButton" Content="Audio" Tag="audio" Click="HomeView_Click" Style="{StaticResource WelcomeGlassButton}" Width="188" Height="54" Margin="6"/>
+                    <Button x:Name="HomeStringsButton" Content="Dialogue &amp; Strings" Tag="strings" Click="HomeView_Click" Style="{StaticResource WelcomeGlassButton}" Width="188" Height="54" Margin="6"/>
+                    <Button x:Name="HomeCharactersButton" Content="Characters" Tag="characters" Click="HomeView_Click" Style="{StaticResource WelcomeGlassButton}" Width="188" Height="54" Margin="6"/>
+                    <Button x:Name="HomeTexturesButton" Content="Textures" Tag="textures" Click="HomeView_Click" Style="{StaticResource WelcomeGlassButton}" Width="188" Height="54" Margin="6"/>
+                    <Button x:Name="HomeScenesButton" Content="Scenes" Tag="scenes" Click="HomeView_Click" Style="{StaticResource WelcomeGlassButton}" Width="188" Height="54" Margin="6"/>
+                    <Button x:Name="HomeAnimationButton" Content="Animations" Tag="animation" Click="HomeView_Click" Style="{StaticResource WelcomeGlassButton}" Width="188" Height="54" Margin="6"/>
+                    <Button x:Name="HomeShadersButton" Content="Shader sources" Tag="shader-picker" Click="HomeView_Click" Style="{StaticResource WelcomeGlassButton}" Width="188" Height="54" Margin="6"/>
+                    <Button Content="Archive browser" Tag="archive" Click="Advanced_Click" Style="{StaticResource WelcomeGlassButton}" Width="188" Height="54" Margin="6"/>
                 </WrapPanel>
                 <TextBlock x:Name="HomePrereleaseNotice" Visibility="Collapsed"
                            MaxWidth="540" TextAlignment="Center" TextWrapping="Wrap" Margin="0,26,0,0" Opacity="0.7"/>
-                <TextBlock x:Name="HomeStatus" TextAlignment="Center" TextWrapping="Wrap" Margin="0,12,0,0"/>
+                <TextBlock x:Name="HomeStatus" Foreground="{DynamicResource WelcomeForeground}" TextAlignment="Center" TextWrapping="Wrap" Margin="0,12,0,0"/>
             </StackPanel>
             </ScrollViewer>
         </Grid>
