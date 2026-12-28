@@ -1,0 +1,115 @@
+using System.Buffers.Binary;
+using System.Security.Cryptography;
+
+namespace Deviant.Formats.Narrative;
+
+public readonly record struct MovieTypedReference(uint Type,uint Id);
+public readonly record struct MovieArchiveTarget(string IndexContentId,long Ordinal,uint Type,uint Id);
+public enum MovieReferenceStatus { Missing, Unique, Ambiguous }
+public sealed record MovieReferenceResolution(MovieTypedReference Reference,MovieReferenceStatus Status,
+    IReadOnlyList<MovieArchiveTarget> Candidates);
+
+public sealed record MovieTimelineAction(int Index,int StartOffset,int EndOffset,uint ClassId,string NativeClass,
+    uint SectionCount,float StoredStart,float StoredMiddleUnknown,float StoredEnd,
+    float? StoredDuration,MovieTypedReference? AnimationReference,ReadOnlyMemory<byte> EncodedAction);
+
+public sealed record MovieTimelineDocument(int MovieOffset,int ListOffset,int ListEnd,
+    IReadOnlyList<MovieTimelineAction> Actions,ReadOnlyMemory<byte> EncodedMovieList,string ListSha256);
+
+/// <summary>
+/// Exact contiguous MOV_MISC v7/MOV_ELEM v1 subset, no tag scans.
+/// Qualified native classes: MOVIE_PLAY_ANIM_ACTION and MOVIE_GO_TO_MOVIE_CONDITION.
+/// Serialized field widths proven by native callbacks; middle field/sentinels and
+/// time units are not asserted. No playback semantics or unknown-class skipping.
+/// </summary>
+public sealed class MovieTimelineReader
+{
+    public const uint ScriptResourceType=4288;
+    public const int MaximumInputBytes=1024*1024;
+    public const int MaximumEntries=10000;
+
+    public MovieTimelineDocument Decode(uint type,ReadOnlySpan<byte> input,int movieOffset,
+        CancellationToken token=default)
+    {
+        token.ThrowIfCancellationRequested();
+        if(type!=ScriptResourceType)throw new ArgumentException("Expected script type 4288.",nameof(type));
+        if(input.Length>MaximumInputBytes||movieOffset<0||movieOffset>input.Length)
+            throw new InvalidDataException("Invalid bounded movie source extent.");
+        var data=input.ToArray();
+        var c=new Cursor(data,movieOffset);
+        c.Tag("MOV_MISC"u8,7);c.String();c.Take(29);
+        var listOffset=c.Position;c.Tag("MOV_ELEM"u8,1);
+        var count=c.Count("Movie element");
+        var list=new List<MovieTimelineAction>(count);
+        for(var index=0;index<count;index++)
+        {
+            token.ThrowIfCancellationRequested();
+            var start=c.Position;var cls=c.Word();var sections=c.Word();
+            var label=cls switch{
+                0xfba when sections==6=>"MOVIE_PLAY_ANIM_ACTION",
+                0x10bf when sections==5=>"MOVIE_GO_TO_MOVIE_CONDITION",
+                _=>throw new InvalidDataException($"Unsupported movie action class 0x{cls:X} / {sections} sections at byte {start}.")
+            };
+            c.Tag("COM_CONT"u8,6);c.Zero(4,"nested COM_CONT references");
+            c.Tag("LOADCONT"u8,2);
+            c.Tag("SCRIPT  "u8,5);c.String();c.Zero(4,"SCRIPT data");c.Zero(1,"SCRIPT properties");
+            c.Tag("SC_FRM_W"u8,0);c.Zero(4,"SC_FRM_W nested objects");c.Take(8);
+            c.Tag("MOVIEABC"u8,6);
+            var from=c.Finite();var middle=c.Finite();var to=c.Finite();
+            c.Take(44);
+            var optional=c.Count("MOVIEABC optional");
+            for(var i=0;i<optional;i++){token.ThrowIfCancellationRequested();c.Take(28);c.String();}
+            MovieTypedReference? reference=cls==0xfba?ReadAnimation(c):null;
+            var dur=to-from;
+            float? duration=from>=0&&to>=from&&float.IsFinite(dur)?dur:null;
+            list.Add(new(index,start,c.Position,cls,label,sections,from,middle,to,duration,reference,
+                data.AsMemory(start,c.Position-start)));
+        }
+        token.ThrowIfCancellationRequested();
+        var encoded=data.AsMemory(movieOffset,c.Position-movieOffset);
+        return new(movieOffset,listOffset,c.Position,list.AsReadOnly(),encoded,
+            Convert.ToHexString(SHA256.HashData(encoded.Span)).ToLowerInvariant());
+    }
+    private static MovieTypedReference ReadAnimation(Cursor c)
+    {
+        c.Tag("MPAA_CHK"u8,18);c.Take(30);
+        var preclass=c.Word();
+        if(preclass!=0xfa2||c.Word()!=preclass||c.Word()!=1)
+            throw new InvalidDataException("Unqualified cinematic nested animation class.");
+        c.Tag("ANIM_CHK"u8,15);
+        var result=new MovieTypedReference(c.Word(),c.Word());
+        c.Take(43);c.String();c.Take(14);c.String();c.Take(1);
+        c.Zero(4,"ANIM_CHK embedded object");c.Take(16);
+        c.Zero(4,"MPAA_CHK optional array");
+        return result;
+    }
+    public static MovieReferenceResolution ResolveAnimation(MovieTypedReference reference,string indexContentId,
+        IEnumerable<MovieArchiveTarget> candidates)
+    {
+        if(reference.Type!=2033)throw new ArgumentException("Reference does not name animation type 2033.",nameof(reference));
+        var matches=candidates.Where(x=>x.IndexContentId==indexContentId&&x.Type==reference.Type&&x.Id==reference.Id).ToArray();
+        var status=matches.Length switch{0=>MovieReferenceStatus.Missing,1=>MovieReferenceStatus.Unique,_=>MovieReferenceStatus.Ambiguous};
+        return new(reference,status,Array.AsReadOnly(matches));
+    }
+    private sealed class Cursor(byte[] data,int offset)
+    {
+        public int Position {get;private set;}=offset;
+        public ReadOnlySpan<byte> Take(int n)
+        {
+            if(n<0||n>data.Length-Position)throw new InvalidDataException($"Truncated movie record at byte {Position}.");
+            var b=data.AsSpan(Position,n);Position+=n;return b;
+        }
+        public uint Word()=>BinaryPrimitives.ReadUInt32LittleEndian(Take(4));
+        public float Finite(){var f=BinaryPrimitives.ReadSingleLittleEndian(Take(4));if(!float.IsFinite(f))throw new InvalidDataException("Nonfinite timeline field.");return f;}
+        public void Tag(ReadOnlySpan<byte> tag,uint version)
+        {
+            var at=Position;if(!Take(8).SequenceEqual(tag)||Word()!=version)
+                throw new InvalidDataException($"Expected {System.Text.Encoding.ASCII.GetString(tag)} version {version} at byte {at}.");
+        }
+        public int Count(string field)
+        {var value=Word();if(value>MaximumEntries)throw new InvalidDataException($"{field} count exceeds bound.");return (int)value;}
+        public void String(){var n=Word();if(n>65536)throw new InvalidDataException("Movie string byte length exceeds bound.");Take((int)n);}
+        public void Zero(int n,string label)
+        {foreach(var b in Take(n))if(b!=0)throw new InvalidDataException($"Unsupported populated {label}.");}
+    }
+}

@@ -1,0 +1,48 @@
+<UserControl x:Class="Deviant.Desktop.MovieTimelineInspectionView"
+ xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation" xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml">
+ <DockPanel>
+  <StackPanel DockPanel.Dock="Top">
+   <TextBlock FontWeight="SemiBold" Text="Movie timeline (qualified actions only)"/>
+   <TextBlock TextWrapping="Wrap" Margin="0,4,0,8" Text="Enter an explicit known MOV_MISC start and MOV_ELEM list end. Only qualified action classes are decoded. Time values are raw native units, not seconds; no movie playback."/>
+   <WrapPanel Margin="0,0,0,8">
+    <TextBlock Text="Resource ordinal" VerticalAlignment="Center"/>
+    <TextBox x:Name="OrdinalBox" Width="90" Margin="6,0,12,0" AutomationProperties.Name="Movie script resource ordinal"/>
+    <TextBlock Text="MOV_MISC start" VerticalAlignment="Center"/>
+    <TextBox x:Name="StartBox" Width="90" Margin="6,0,12,0" AutomationProperties.Name="Movie resource byte start"/>
+    <TextBlock Text="List end (exclusive)" VerticalAlignment="Center"/>
+    <TextBox x:Name="EndBox" Width="90" Margin="6,0,12,0" AutomationProperties.Name="Movie resource byte end"/>
+    <Button x:Name="InspectButton" Content="Inspect" Click="Inspect_Click" IsEnabled="False"/>
+    <Button Content="Cancel" Click="Cancel_Click"/>
+   </WrapPanel>
+   <TextBlock x:Name="MovieStatus" TextWrapping="Wrap" Margin="0,0,0,8"/>
+   <TextBlock x:Name="TimelineStatus" TextWrapping="Wrap" FontWeight="SemiBold" Margin="0,4"/>
+   <ScrollViewer VerticalScrollBarVisibility="Auto" HorizontalScrollBarVisibility="Auto" MaxHeight="180">
+    <ItemsControl x:Name="TimelineRows">
+     <ItemsControl.ItemTemplate>
+      <DataTemplate>
+       <Grid Margin="0,2">
+        <Grid.ColumnDefinitions><ColumnDefinition Width="240"/><ColumnDefinition Width="320"/><ColumnDefinition Width="160"/></Grid.ColumnDefinitions>
+        <TextBlock Text="{Binding Label}" TextTrimming="CharacterEllipsis" VerticalAlignment="Center"/>
+        <Canvas Grid.Column="1" Height="20" Width="320" Background="{DynamicResource ControlBackground}">
+         <Rectangle Fill="#3685C2" Height="16" Width="{Binding Width}" Canvas.Left="{Binding Left}" Canvas.Top="2"/>
+        </Canvas>
+        <TextBlock Grid.Column="2" Text="{Binding Range}" Margin="8,0,0,0" VerticalAlignment="Center"/>
+       </Grid>
+      </DataTemplate>
+     </ItemsControl.ItemTemplate>
+    </ItemsControl>
+   </ScrollViewer>
+   <TextBlock Text="Stored action order" FontWeight="SemiBold" Margin="0,8,0,4"/>
+  </StackPanel>
+  <DataGrid x:Name="ActionRows" IsReadOnly="True" AutoGenerateColumns="False" CanUserAddRows="False" CanUserSortColumns="False" EnableRowVirtualization="True">
+   <DataGrid.Columns>
+    <DataGridTextColumn Header="Index" Binding="{Binding Index}" Width="60"/>
+    <DataGridTextColumn Header="Native action class" Binding="{Binding ActionClass}" Width="2*"/>
+    <DataGridTextColumn Header="Raw start" Binding="{Binding Start}" Width="*"/>
+    <DataGridTextColumn Header="Raw end" Binding="{Binding End}" Width="*"/>
+    <DataGridTextColumn Header="Raw duration" Binding="{Binding Duration}" Width="*"/>
+    <DataGridTextColumn Header="Animation reference / archive identity" Binding="{Binding Reference}" Width="2*"/>
+   </DataGrid.Columns>
+  </DataGrid>
+ </DockPanel>
+</UserControl>

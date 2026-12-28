@@ -56,7 +56,7 @@ public partial class AnimationRecordView : UserControl, IAsyncDisposable
         workspaceCancellation.Cancel(); workspaceCancellation.Dispose(); workspaceCancellation = new();
         loadCancellation?.Cancel(); selectionCancellation?.Cancel(); queryCancellation?.Cancel(); jobCancellation?.Cancel();
         ++selectionGeneration; ++queryGeneration;
-        snapshot = null; CameraActionInspector.Bind(null); resources = matches = []; pageOffset = 0;
+        snapshot = null; CameraActionInspector.Bind(null); MovieTimelineInspector.Bind(null); resources = matches = []; pageOffset = 0;
         updating = true;
         try { Rows.ItemsSource = null; Search.Text = ""; ClearDetails(); }
         finally { updating = false; }
@@ -79,7 +79,7 @@ public partial class AnimationRecordView : UserControl, IAsyncDisposable
             }, own.Token);
             own.Token.ThrowIfCancellationRequested();
             if (generation != loadGeneration) return;
-            snapshot = source; CameraActionInspector.Bind(source); resources = matches = choices; RenderPage();
+            snapshot = source; CameraActionInspector.Bind(source); MovieTimelineInspector.Bind(source); resources = matches = choices; RenderPage();
             Status.Text = $"{resources.Length:N0} animations";
         }
         catch (OperationCanceledException) { if (generation == loadGeneration) Status.Text = "Cancelled"; }
@@ -326,13 +326,13 @@ public partial class AnimationRecordView : UserControl, IAsyncDisposable
     }
 
     private void Cancel_Click(object sender, RoutedEventArgs e)
-    { EventInspector.Cancel(); CameraActionInspector.Cancel(); loadCancellation?.Cancel(); selectionCancellation?.Cancel(); queryCancellation?.Cancel(); jobCancellation?.Cancel(); }
+    { EventInspector.Cancel(); CameraActionInspector.Cancel(); MovieTimelineInspector.Cancel(); loadCancellation?.Cancel(); selectionCancellation?.Cancel(); queryCancellation?.Cancel(); jobCancellation?.Cancel(); }
     public async Task ClearAsync()
     {
         ++loadGeneration; ++selectionGeneration; ++queryGeneration;
         workspaceCancellation.Cancel();
         loadCancellation?.Cancel(); selectionCancellation?.Cancel(); queryCancellation?.Cancel(); jobCancellation?.Cancel();
-        snapshot = null; CameraActionInspector.Bind(null); resources = matches = []; pageOffset = 0;
+        snapshot = null; CameraActionInspector.Bind(null); MovieTimelineInspector.Bind(null); resources = matches = []; pageOffset = 0;
         updating = true;
         try { Rows.ItemsSource = null; Search.Text = ""; ClearDetails(); Page.Text = ""; Status.Text = ""; Previous.IsEnabled = Next.IsEnabled = false; }
         finally { updating = false; }
