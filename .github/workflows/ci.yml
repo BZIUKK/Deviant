@@ -36,6 +36,16 @@ jobs:
         shell: pwsh
         run: ./scripts/Test-ReVorbSource.ps1 -ScratchDirectory "$env:RUNNER_TEMP"
 
+      - name: Test synthetic asset-budget, animation-event and camera-action probes
+        shell: pwsh
+        run: |
+          dotnet run --project tools/Deviant.AssetBudgetSettingsChecks -c Release
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          dotnet run --project tools/Deviant.EventsInspectorProbe -c Release
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          dotnet run --project tools/Deviant.CameraActionProbe -c Release
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+
       - name: Build verified codec tools
         shell: pwsh
         run: ./scripts/Build-CiAudioTools.ps1 -Destination "artifacts/ci-audio-tools-${{ github.run_id }}" -BuildDirectory "$env:RUNNER_TEMP/deviant-audio-build"
