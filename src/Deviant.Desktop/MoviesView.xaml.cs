@@ -55,6 +55,14 @@ public partial class MoviesView : UserControl
         var movie=MovieList.SelectedItem as BinkMovie;
         SelectedTitle.Text=movie?.Label??"Select a movie";
         SelectedInfo.Text=movie is null?"":$"{movie.Details} · {movie.Signature} · {movie.AudioTracks} audio track(s)";
+        SelectedAudioPolicy.Text=movie?.AudioTracks switch
+        {
+            null=>"",
+            0=>"MP4 audio: video-only (no source audio tracks).",
+            1=>"MP4 audio: the single source track (track 0).",
+            _=>"MP4 audio: first source track (track 0); other tracks are not retained."
+        };
+        SelectedAudioPolicy.Visibility=movie is null?Visibility.Collapsed:Visibility.Visible;
         RefreshControls();
     }
     private async void Prepare_Click(object sender,RoutedEventArgs e)
@@ -72,7 +80,7 @@ public partial class MoviesView : UserControl
             {
                 MovieStatus.Text="Thumbnail unavailable: "+ex.Message+". Play or export is still available.";return;
             }
-            MovieStatus.Text="Preview ready. Play or export the MP4. RAD converts source audio track 0 (the first) by default; other tracks are not retained.";
+            MovieStatus.Text="Preview ready. Play or export the MP4.";
         });
     }
     private void Play_Click(object sender,RoutedEventArgs e)

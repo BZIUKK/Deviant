@@ -16,7 +16,8 @@
   <DockPanel Grid.Column="2" Margin="8,0,0,0">
    <StackPanel DockPanel.Dock="Top">
     <TextBlock x:Name="SelectedTitle" Text="Select a movie" FontSize="18" FontWeight="SemiBold" TextWrapping="Wrap"/>
-    <TextBlock x:Name="SelectedInfo" Margin="0,4,0,8" TextWrapping="Wrap"/>
+    <TextBlock x:Name="SelectedInfo" Margin="0,4,0,4" TextWrapping="Wrap"/>
+    <TextBlock x:Name="SelectedAudioPolicy" Margin="0,0,0,8" TextWrapping="Wrap" Visibility="Collapsed"/>
     <WrapPanel Margin="0,0,0,8">
      <Button Style="{DynamicResource {x:Type Button}}" Margin="0,0,4,4" x:Name="PrepareButton" Content="Prepare preview" Click="Prepare_Click" IsEnabled="False"/>
      <Button Style="{DynamicResource {x:Type Button}}" Margin="0,0,4,4" x:Name="PlayButton" Content="Play" Click="Play_Click" IsEnabled="False"/>
