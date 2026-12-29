@@ -339,6 +339,56 @@ class Program
       var plan=CinematicIntervalSweep.Plan(alternateActivity.Actions.Select(a=>new CinematicIntervalSweep.Action(a.ActionIndex,a.RoleKey,a.Start,a.End)).ToArray(),alternateActivity.Start,alternateActivity.End);
       foreach(var i in plan.Take(12))Console.WriteLine($"Alternate retained interval {i.Start:R}..{i.End:R}: "+string.Join(" | ",i.UniqueActions.Select(k=>{var c=byAction[k.Value];var row=c.ExactRow;var proof=row is null?null:cutCompatibility.ForAction(row,cutRegistry);return $"{row?.RoleName} key={k.Key:X16} action={k.Value} clip={row?.Clip?.Ordinal} rig={proof?.Pair.Container.Ordinal}:{proof?.Pair.RigId} eligible={row is not null&&c.DirectSegmentCandidate&&CinematicSequenceRequest.CandidateObjectGuid(row,cutRegistry,cutCompatibility) is not null}";})));
     }
+    var batchRoles=new[]{0xBB9865555F914F1AUL,0x45616BADA60AAF50UL};
+    var batchRows=new Dictionary<int,CinematicCutsceneActionClock>();
+    var batchPlan=new List<(double Start,double End,int?[] Expected)>();
+    long batchExplicitUpper=0,batchModelExtentSum=0;
+    if(args.Contains("--batch-manifest")||args.Contains("--batch-lazy-alternate"))
+    {
+      if(alternate.Entry.Script.Ordinal!=274040||alternate.Entry.ListStart!=24581||alternate.Entry.DisplayName!="mCyc_2"||alternate.Entry.Activity is not {} activity)throw new Exception("Exact batch source changed; do not substitute.");
+      var allActions=activity.Actions.ToDictionary(a=>a.ActionIndex);
+      var anchors=new[]{allActions[12].ExactRow!,allActions[44].ExactRow!};
+      var anchorProofs=anchors.Select(a=>cutRegistry.ForAction(a)??throw new Exception("Exact batch role missing.")).ToArray();
+      if(anchorProofs.Any(r=>r.ObjectGuid is null)||anchorProofs.Select(r=>r.ObjectGuid).Distinct().Count()!=2||anchors.Select(a=>a.Keys.Primary).SequenceEqual(batchRoles)==false)throw new Exception("Exact batch role identities changed.");
+      var sweep=CinematicIntervalSweep.Plan(activity.Actions.Select(a=>new CinematicIntervalSweep.Action(a.ActionIndex,a.RoleKey,a.Start,a.End)).ToArray(),activity.Start,activity.End);
+      if(sweep.Count>64)throw new Exception("Batch span cap exceeded.");
+      foreach(var interval in sweep)
+      {
+        var expected=new int?[2];
+        for(int i=0;i<2;i++)
+        {
+          if(interval.UnknownRoleActive||!interval.UniqueActions.TryGetValue(batchRoles[i],out int action)||!allActions.TryGetValue(action,out var clock)||!clock.DirectSegmentCandidate||clock.ExactRow is not {} batchRow)continue;
+          var role=cutRegistry.ForAction(batchRow);var pair=cutCompatibility.ForAction(batchRow,cutRegistry);var initial=anchorProofs[i];
+          if(role is null||pair is null||!AuthoredCinematicClipRequest.CanAttempt(role,pair)||role.ObjectGuid!=initial.ObjectGuid||role.Group!=initial.Group||role.Collection!=initial.Collection||role.GuidExtent!=initial.GuidExtent||role.Model?.Catalog!=initial.Model?.Catalog||role.Model?.DirectorySha256!=initial.Model?.DirectorySha256||pair.Pair.Container.Ordinal!=40338||pair.Pair.RigId!=301||pair.SkeletonIdentity!=cutCompatibility.ForAction(anchors[i],cutRegistry)?.SkeletonIdentity)continue;
+          expected[i]=action;batchRows.TryAdd(action,clock);
+        }
+        batchPlan.Add((interval.Start,interval.End,expected));
+      }
+      if(batchRows.Count is <2 or >64||batchPlan.Count==0)throw new Exception("Batch distinct action cap or coverage unavailable.");
+      long[] reviewedClips=[274095,274059,274075,274079,274083,274091,274099,274099,274087,274087,274043,274067,274051,274043,274043,274107,274123,274103,274139,274111,274127,274119,274119,274115,274135,274131,274057,274065,274049];
+      int[] reviewedActions=[0,1,2,3,4,5,6,7,8,9,11,12,13,14,15,32,33,34,35,36,37,38,39,40,41,42,43,44,45];
+      if(alternate.Entry.ListSha256!="03a67a33c71dfbe7e0b4536431493b7d2ec7df5fbaab7f836a0d59a81ff24289"||anchorProofs[0].ObjectGuid!=0xF24F0AE586E8F279UL||anchorProofs[1].ObjectGuid!=0x1D87215463A612B2UL||batchPlan.Count!=26||!batchRows.Keys.Order().SequenceEqual(reviewedActions)||!batchRows.OrderBy(x=>x.Key).Select(x=>x.Value.ExactRow!.Clip!.Ordinal).SequenceEqual(reviewedClips))throw new Exception("Exact reviewed batch manifest changed; no new source admitted.");
+      Console.WriteLine($"BATCH MANIFEST {reviewedClips.Distinct().Count()} unique exact clip resources.");
+      Console.WriteLine($"BATCH MANIFEST exact source {alternate.Entry.Script.Ordinal}:{alternate.Entry.ListStart}..{alternate.Entry.ListEnd}; list={alternate.Entry.ListSha256}; role GUIDs {anchorProofs[0].ObjectGuid:X16}/{anchorProofs[1].ObjectGuid:X16}; catalog={anchorProofs[0].Model!.Catalog!.Ordinal}/{anchorProofs[1].Model!.Catalog!.Ordinal}; rig40338:301; {batchPlan.Count} spans, {batchRows.Count} exact selected actions.");
+      var scriptRecord=snapshot.Records[(int)alternate.Entry.Script.Ordinal];if(scriptRecord.Type!=4288||scriptRecord.StoredSize>8*1024*1024)throw new Exception("Batch script extent unsupported.");
+      foreach(var (index,clock) in batchRows.OrderBy(r=>r.Key))
+      {
+        var batchRow=clock.ExactRow!;var proof=cutRegistry.ForAction(batchRow)!;var pair=cutCompatibility.ForAction(batchRow,cutRegistry)!;
+        var clipRecord=snapshot.Records[(int)batchRow.Clip!.Ordinal];var group=snapshot.Records[(int)proof.Group!.Ordinal];var batchCollection=snapshot.Records[(int)proof.Collection!.Ordinal];var batchModel=snapshot.Records[(int)pair.Pair.Container.Ordinal];
+        if(clipRecord.Type!=2033||clipRecord.Id!=batchRow.RawClip.Id||clipRecord.Validity!=Deviant.Core.ResourceValidity.Valid||clipRecord.StoredSize is <48 or >8*1024*1024||group.Type!=19000||group.StoredSize>GameObjectRegistryReader.MaximumGroupBytes||batchCollection.Type!=19001||batchCollection.StoredSize>1024*1024||batchModel.Type!=29)throw new Exception("Exact batch record bounds unavailable.");
+        long explicitUpper=checked(scriptRecord.StoredSize+group.StoredSize+batchCollection.StoredSize+9+4*clipRecord.StoredSize);
+        batchExplicitUpper=checked(batchExplicitUpper+explicitUpper);batchModelExtentSum=checked(batchModelExtentSum+batchModel.StoredSize);
+        Console.WriteLine($"  action={index} role={clock.RoleKey:X16} clip={batchRow.Clip.Ordinal} native={batchRow.RawClip.Id} extent={clipRecord.VolumeName}:{clipRecord.Offset}+{clipRecord.StoredSize} clock={clock.Start:R}..{clock.End:R} sourceRequestsUpper={explicitUpper}");
+        // One reverse seek may reacquire only the observed first alternate pair; include its upper bound.
+        if(index is 13 or 45){batchExplicitUpper=checked(batchExplicitUpper+explicitUpper);batchModelExtentSum=checked(batchModelExtentSum+batchModel.StoredSize);}
+      }
+      if(batchExplicitUpper>512L*1024*1024)throw new Exception("Explicit clip/script/registry source request cap exceeded.");
+      Console.WriteLine($"BATCH MANIFEST explicit source-request upper {batchExplicitUpper:N0} bytes (script/group/collection/catalog + four clip extents per admission incl one reverse pair); rig container extent sum {batchModelExtentSum:N0} bytes, not native internal physical I/O.");
+      if(args.Contains("--batch-manifest"))
+      {
+        await view.ClearAsync();if(budget.UsedBytes!=0)throw new Exception("Batch manifest retained workspace memory.");await view.DisposeAsync();Console.WriteLine("PASS bounded manifest only; all leases clear, no batch clip admission.");exit=0;return;
+      }
+    }
     if(cutIndex.CutsceneRetainedBytes>CinematicCutsceneCatalog.MaximumTotalRetainedBytes||cutIndex.CutsceneActivityBytes>CinematicCutsceneCatalog.MaximumActivityBytes||cutEntries.Count>CinematicCutsceneCatalog.MaximumLists)throw new Exception("Optional cutscene limits exceeded.");
     byCutscene.IsChecked=true;
     if(!library.IsCutsceneFirst||!cutsceneCoverage.Text.Contains("Not every game cutscene")||cutsceneList.Items.Count>128||preview.IsEnabled)throw new Exception("Cutscene mode initial coverage/paging failed.");
@@ -366,19 +416,20 @@ class Program
       cutsceneList.SelectedItem=cutsceneList.Items.Cast<CinematicAnimationLibraryView.CutsceneChoice>().Single(r=>ReferenceEquals(r.Entry,alternate.Entry));
       bool qualifiedAlternate=false;view.ScriptRoles.SequenceProvider=async(request,ct)=>{
         if(!ReferenceEquals(request.Entry,alternate.Entry))throw new Exception("Alternate source substituted.");
+        bool batchMode=args.Contains("--batch-lazy-alternate");using var batchDeadline=CancellationTokenSource.CreateLinkedTokenSource(ct);if(batchMode)batchDeadline.CancelAfter(TimeSpan.FromSeconds(180));var batchWatch=System.Diagnostics.Stopwatch.StartNew();var runToken=batchDeadline.Token;
         await using var refs=new CatalogReferenceProvider(snapshot,budget);
         await using var catalog=new TextureCatalogSession(snapshot,new SourceRevision(snapshot.IndexContentId,snapshot.PhysicalSourceStamp),referenceProvider:refs);
         using var pause=catalog.PauseBackgroundDiscovery();await using var texture=new NativeTextureSession(catalog);var models=new NativeModelSession(texture,budget);
-        using var seq=await CinematicSequenceSession.OpenAsync(snapshot,request,refs,models,budget,ct);
+        using var seq=await CinematicSequenceSession.OpenAsync(snapshot,request,refs,models,budget,runToken);
         if(seq.Actors.Count<2||seq.Actors.Select(a=>a.Request.Role.ObjectGuid).Distinct().Count()!=seq.Actors.Count||seq.Duration<=0)throw new Exception("Alternate exact role binding refused.");
         foreach(double elapsed in new[]{0,seq.Duration*.5,seq.Duration*.2,seq.Duration})
         {
-          using var frame=seq.Sample(elapsed,ct);if(!frame.HasQualifiedActors||frame.Slots.Count!=seq.Actors.Count)throw new Exception("Alternate shared frame incomplete.");
+          using var frame=seq.Sample(elapsed,runToken);if(!frame.HasQualifiedActors||frame.Slots.Count!=seq.Actors.Count)throw new Exception("Alternate shared frame incomplete.");
           for(int i=0;i<seq.Actors.Count;i++)
           {
             var actor=seq.Actors[i];var slot=frame.Slots[i]??throw new Exception("Alternate actor slot absent.");
             float time=actor.Segment.SourceSeconds(frame.TimelineSeconds-actor.Segment.TimelineStart);if(time!=slot.SourceSeconds)throw new Exception("Alternate clock mismatch.");
-            using var direct=actor.Clip.CreateFrame(time,true,ct);foreach(var (key,p) in slot.Pose.Primitives){var q=direct.Primitives[key];if(p.Positions.Count!=q.Positions.Count||p.Positions.Zip(q.Positions).Any(v=>v.First!=v.Second||!float.IsFinite(v.First.X)||!float.IsFinite(v.First.Y)||!float.IsFinite(v.First.Z)))throw new Exception("Alternate actual source vertex mismatch.");}
+            using var direct=actor.Clip.CreateFrame(time,true,runToken);foreach(var (key,p) in slot.Pose.Primitives){var q=direct.Primitives[key];if(p.Positions.Count!=q.Positions.Count||p.Positions.Zip(q.Positions).Any(v=>v.First!=v.Second||!float.IsFinite(v.First.X)||!float.IsFinite(v.First.Y)||!float.IsFinite(v.First.Z)))throw new Exception("Alternate actual source vertex mismatch.");}
           }
         }
         var initialModels=seq.Actors.Select(a=>a.Model).ToArray();double nextBoundary=13.5999990234375,nextEnd=24.266666015625;
@@ -407,9 +458,73 @@ class Program
           Console.WriteLine($"PASS exact adjacent lazy mCyc_2 transition {nextBoundary:R}..{nextEnd:R}, clips274051/274049, exact finite vertices, same retained actor meshes and one alternate each.");
         }
         bool holdAlternate=false;var enteredAlternate=new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);var releaseAlternate=new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
-        await using var window=new CutsceneSequencePreviewWindow(seq,null,ct,(i,s,t)=>{t.ThrowIfCancellationRequested();if(!ReferenceEquals(s,seq.Actors[i].Model))throw new Exception("Wrong alternate displayed model.");return Task.CompletedTask;},async(i,p,t)=>{if(holdAlternate&&i==1){enteredAlternate.TrySetResult();await releaseAlternate.Task;}t.ThrowIfCancellationRequested();return true;});
+        await using var window=new CutsceneSequencePreviewWindow(seq,null,runToken,(i,s,t)=>{t.ThrowIfCancellationRequested();if(!ReferenceEquals(s,seq.Actors[i].Model))throw new Exception("Wrong alternate displayed model.");return Task.CompletedTask;},async(i,p,t)=>{if(holdAlternate&&i==1){enteredAlternate.TrySetResult();await releaseAlternate.Task;}t.ThrowIfCancellationRequested();return true;});
         await window.InitializeAsync();await window.SeekAsync(seq.Start-seq.KnownStart+seq.Duration*.75);await window.SeekAsync(seq.Start-seq.KnownStart+seq.Duration*.25);
         if(window.IsVisible||window.PublicationPending||window.PublishedSourceSeconds.Count!=seq.Actors.Count)throw new Exception("Alternate hidden shared clock not published.");
+        if(batchMode)
+        {
+          if(seq.Actors.Count!=2||seq.Actors.Any(a=>a.Request.SourceRig.Ordinal!=40338||a.Request.Catalog.Ordinal!=40337)||!seq.Actors.Select(a=>a.Request.Role.ObjectGuid).Order().SequenceEqual(new ulong?[]{0x1D87215463A612B2UL,0xF24F0AE586E8F279UL})||budget.MaximumBytes!=2L*1024*1024*1024)throw new Exception("Batch actual actor/model/budget identity changed; no alternate read.");
+          int[] slotToRole=seq.Actors.Select(a=>Array.IndexOf(batchRoles,a.Request.Action.Keys.Primary)).ToArray();if(slotToRole.Any(i=>i<0)||slotToRole.Distinct().Count()!=2||seq.KnownStart!=batchPlan[0].Start||seq.KnownEnd!=batchPlan[^1].End)throw new Exception("Batch stored role or clock identity changed.");
+          if(seq.Actors.Any(a=>a.RetainedAlternateClipCount!=0)||seq.VerifiedAlternateCoverage.Count!=0)throw new Exception("Batch alternate opened eagerly.");
+          double common=0;double[] actorSeconds=new double[2];int visited=0,qualifiedSpans=0,qualifiedSlots=0,refusedSlots=0,metadataOmittedSlots=0;
+          var verifiedActions=new HashSet<int>();var refusedActions=new HashSet<int>();var perIntervalTimes=new List<double>();long sampledPeak=budget.UsedBytes,batchStart=sampledPeak;
+          foreach(var interval in batchPlan)
+          {
+            runToken.ThrowIfCancellationRequested();if(batchWatch.Elapsed.TotalSeconds>=165)break;
+            var spanWatch=System.Diagnostics.Stopwatch.StartNew();bool[] passed=interval.Expected.Select(a=>a is not null).ToArray();string?[] reasons=new string?[2];double midpoint=(interval.Start+interval.End)*.5;
+            foreach(double time in new[]{interval.Start,midpoint,Math.BitDecrement(interval.End)})
+            {
+              using var frame=await seq.SampleStoredClockAsync(time-seq.KnownStart,runToken);
+              if(frame.TimelineSeconds!=time||frame.Slots.Count!=2||seq.Actors.Any(a=>a.RetainedAlternateClipCount>1))throw new Exception("Batch frame clock or alternate slot bound violated.");
+              for(int i=0;i<2;i++)
+              {
+                int role=slotToRole[i];var slot=frame.Slots[i];int? wanted=interval.Expected[role];
+                if(wanted is null){if(slot is not null)throw new Exception("Batch invented pose outside exact manifest.");continue;}
+                if(slot is null){passed[role]=false;reasons[role]=frame.UnavailableReasons[i]??"Unqualified source pose";continue;}
+                var expected=batchRows[wanted.Value].ExactRow!;var actor=seq.Actors[i];
+                if(slot.ActionIndex!=wanted||slot.Clip!=expected.Clip||!ReferenceEquals(actor.Model,initialModels[i])||!float.IsFinite(slot.SourceSeconds))throw new Exception("Batch source or displayed model substituted.");
+                var directClip=slot.Clip==actor.Request.Clip?actor.Clip:actor.FindAdmittedAlternate(slot.ActionIndex,slot.Clip)??throw new Exception("Batch admitted exact clip missing.");
+                if(directClip.Descriptor.Identity!=slot.Clip||directClip.Binding.SkeletonIdentity!=actor.Request.SourceRig)throw new Exception("Batch alternate source rig changed.");
+                using var direct=directClip.CreateFrame(slot.SourceSeconds,true,runToken);
+                foreach(var (key,p) in slot.Pose.Primitives){var q=direct.Primitives[key];if(p.Positions.Count!=q.Positions.Count||p.Positions.Zip(q.Positions).Any(v=>v.First!=v.Second||!float.IsFinite(v.First.X)||!float.IsFinite(v.First.Y)||!float.IsFinite(v.First.Z)))throw new Exception("Batch independent source vertices differ.");}
+                sampledPeak=Math.Max(sampledPeak,budget.UsedBytes);
+              }
+            }
+            await window.SeekAsync(midpoint-seq.KnownStart);runToken.ThrowIfCancellationRequested();
+            if(window.PublicationPending||window.PublishedTimelineSeconds!=midpoint||window.PublishedActorClips.Count!=2)throw new Exception("Batch shared midpoint receipt missing.");
+            for(int i=0;i<2;i++)
+            {
+              int role=slotToRole[i];int? wanted=interval.Expected[role];var receipt=window.PublishedActorClips[i];
+              if(wanted is null){if(receipt is not null||!window.TileIsBlank(i))throw new Exception("Batch unqualified tile published.");metadataOmittedSlots++;continue;}
+              if(receipt is null){if(!window.TileIsBlank(i))throw new Exception("Batch missing clip left old tile visible.");passed[role]=false;reasons[role]=window.PublishedUnavailableReasons[i]??"Unqualified midpoint receipt";}
+              else if(receipt!=batchRows[wanted.Value].ExactRow!.Clip||window.PublishedActorActions[i]!=wanted||window.TileIsBlank(i))throw new Exception("Batch shared receipt substituted clip/action.");
+              if(passed[role]){actorSeconds[role]+=interval.End-interval.Start;verifiedActions.Add(wanted.Value);qualifiedSlots++;}
+              else {refusedActions.Add(wanted.Value);refusedSlots++;}
+            }
+            if(passed.All(x=>x)){common+=interval.End-interval.Start;qualifiedSpans++;}
+            visited++;perIntervalTimes.Add(spanWatch.Elapsed.TotalSeconds);
+            Console.WriteLine($"BATCH SPAN {interval.Start:R}..{interval.End:R} actions={string.Join("/",interval.Expected.Select(a=>a?.ToString()??"none"))} roles={string.Join("/",passed.Select((p,i)=>p?"verified":reasons[i]??"unbound/ambiguous"))} seconds={spanWatch.Elapsed.TotalSeconds:0.000} retained={budget.UsedBytes:N0}");
+          }
+          // Reverse to the already reviewed first alternate pair, then delay one upload and cancel back to exact primary clips.
+          bool reversePassed=false;
+          if(batchWatch.Elapsed.TotalSeconds<165)
+          {
+            await window.SeekAsync(nextBoundary-seq.KnownStart);runToken.ThrowIfCancellationRequested();
+            if(!window.PublishedActorClips.Select(c=>c?.Ordinal).Order().SequenceEqual(new long?[]{274049,274051})||seq.Actors.Any(a=>a.RetainedAlternateClipCount!=1))throw new Exception("Batch reverse reload did not re-admit exact first pair.");
+            holdAlternate=true;var late=window.SeekAsync(nextBoundary-seq.KnownStart);
+            try
+            {
+              await enteredAlternate.Task.WaitAsync(TimeSpan.FromSeconds(5),runToken);if(!window.PublicationPending||window.PublishedActorClips.Any(c=>c is not null))throw new Exception("Batch delayed alternate exposed partial receipt.");
+              holdAlternate=false;var back=window.SeekAsync(Math.BitDecrement(nextBoundary)-seq.KnownStart);releaseAlternate.TrySetResult();await Task.WhenAll(late,back);
+            }
+            finally{releaseAlternate.TrySetResult();}
+            if(window.PublicationPending||!window.PublishedActorClips.Select(c=>c?.Ordinal).Order().SequenceEqual(new long?[]{274065,274067})||!window.PublishedActorActions.Order().SequenceEqual(new int?[]{12,44}))throw new Exception("Batch delayed alternate published stale clip/action after reverse seek.");
+            reversePassed=true;
+          }
+          runToken.ThrowIfCancellationRequested();
+          Console.WriteLine($"BATCH RESULT spans visited {visited}/{batchPlan.Count}, both qualified {qualifiedSpans}; common={common:R}s, role1={actorSeconds[0]:R}s, role2={actorSeconds[1]:R}s, successful actor-seconds={actorSeconds.Sum():R}; qualified slots={qualifiedSlots}, refused slots={refusedSlots}, unbound/ambiguous slots={metadataOmittedSlots}, unvisited spans={batchPlan.Count-visited}; verified actions={verifiedActions.Except(refusedActions).Count()}/{batchRows.Count}, refused actions={string.Join(",",refusedActions.Order())}; reverse+late cancellation={reversePassed}; elapsed={batchWatch.Elapsed.TotalSeconds:0.000}s, mean interval={perIntervalTimes.DefaultIfEmpty().Average():0.000}s, max interval={perIntervalTimes.DefaultIfEmpty().Max():0.000}s; start ledger={batchStart:N0}, sampled peak={sampledPeak:N0}, workspace high-water={budget.PeakBytes:N0}/{budget.MaximumBytes:N0}; explicit source-request upper={batchExplicitUpper:N0}, rig extent sum={batchModelExtentSum:N0}. No scene placement, prop binding or runtime blend claim.");
+          if(common<nextEnd-nextBoundary||!reversePassed||budget.PeakBytes>budget.MaximumBytes||batchWatch.Elapsed.TotalSeconds>180)throw new Exception("Bounded batch did not preserve previously qualified minimum coverage/reverse/ledger/time.");
+        }
         if(args.Contains("--lazy-alternate")){await window.SeekAsync(nextBoundary-seq.KnownStart);if(window.PublicationPending||window.PublishedActorClips.Select(i=>i?.Ordinal).Order().SequenceEqual(new long?[]{274049,274051})==false)throw new Exception("Shared window did not publish alternate clip identities.");await window.SeekAsync(Math.BitDecrement(nextBoundary)-seq.KnownStart);if(window.PublicationPending||window.PublishedActorClips.Select(i=>i?.Ordinal).Order().SequenceEqual(new long?[]{274065,274067})==false)throw new Exception("Shared window retained stale alternate across backward seek.");holdAlternate=true;var pendingAlternate=window.SeekAsync(nextBoundary-seq.KnownStart);
           try
           {
@@ -423,6 +538,7 @@ class Program
       };
       try{cutsceneList.SelectedItem=null;cutsceneList.SelectedItem=cutsceneList.Items.Cast<CinematicAnimationLibraryView.CutsceneChoice>().Single(r=>ReferenceEquals(r.Entry,alternate.Entry));var button=(Button)library.FindName("PreviewCutscene");if(!button.IsEnabled)throw new Exception("Ranked alternate button unavailable.");button.RaiseEvent(new RoutedEventArgs(Button.ClickEvent));while(library.IsProcessing)await Task.Delay(20);if(!qualifiedAlternate)throw new Exception("Ranked alternate actual admission refused: "+library.ActivityStatus);}
       finally{view.ScriptRoles.SequenceProvider=null;}
+      if(args.Contains("--batch-lazy-alternate")){await view.ClearAsync();if(budget.UsedBytes!=0)throw new Exception("Batch workspace ledger did not clear.");await view.DisposeAsync();Console.WriteLine("PASS batch all clip, model, timeline and workspace leases released to zero.");exit=0;return;}
     }
     actorFilter.IsChecked=false;await WaitCutsceneSearch();if(cutsceneList.Items.Cast<CinematicAnimationLibraryView.CutsceneChoice>().Any(r=>r.Opportunity is not null))throw new Exception("Ordinary search no longer alphabetical.");
     Console.WriteLine("PASS optional task-first ranked filter, exact result identity, name search, ordinary return and no reread.");
