@@ -173,7 +173,7 @@ public sealed class SceneRenderSession : IAsyncDisposable
         }
         AssetLoadDiagnostics.Cache("PreparedScene", key, false);
         var fresh = await LoadUnpreparedAsync(request, progress, token, geometryReady).ConfigureAwait(false);
-        if (fresh.CanReuseMaterials && fresh.Occurrences.Count > 0 && preparedCache is not null && preparation is not null)
+        if (!fresh.HasSkippedGeometry && fresh.CanReuseMaterials && fresh.Occurrences.Count > 0 && preparedCache is not null && preparation is not null)
         {
             preparedKeys.Add("scene/" + key);
             preparation.Enqueue("scene/" + key, cancellation => StorePreparedSceneAsync(key, fresh, cancellation), fresh.AcquireLease());
@@ -271,7 +271,12 @@ public sealed class SceneRenderSession : IAsyncDisposable
             workToken.ThrowIfCancellationRequested();
             resources.Add(layout.TakeReservation());
             issues.AddRange(layout.Issues); sourceExtents.AddRange(layout.SourceExtents);
-            var occurrences = layout.Occurrences.Select(row => new RenderOccurrence(row.Key, row.Entity, row.Node, row.Label,
+            var skippedGeometry = issues.Where(issue => issue.SkippedGeometryKey is not null)
+                .Select(issue => issue.SkippedGeometryKey!).ToHashSet(StringComparer.Ordinal);
+            var skippedOccurrences = layout.Occurrences.Where(row => skippedGeometry.Contains($"{row.MeshIdentity.Key}/group/{row.GroupIndex}"))
+                .Select(row => row.Key).ToHashSet(StringComparer.Ordinal);
+            var occurrences = layout.Occurrences.Where(row => !skippedOccurrences.Contains(row.Key))
+                .Select(row => new RenderOccurrence(row.Key, row.Entity, row.Node, row.Label,
                 $"{row.MeshIdentity.Key}/group/{row.GroupIndex}", row.World, row.Bounds, row.InstancePath)
                 { NativeFlags = row.NativeFlags, SourceVisible = (row.NativeFlags & 1) != 0 }).ToArray();
             var distinctExtents = sourceExtents.DistinctBy(row => (row.RelativeSource, row.Offset, row.Length, row.PayloadSha256)).ToArray();
@@ -282,9 +287,14 @@ public sealed class SceneRenderSession : IAsyncDisposable
                 throw new ArchiveException("SceneVerificationLimit", "Scene source verification exceeds its limit.");
             resources.Add(await new SourceExtentVerifier().AcquireAsync(snapshot, distinctExtents, workToken,
                 maximumBytes: verificationLimit, maximumExtentCount: extentLimit).ConfigureAwait(false));
+            if (occurrences.Length == 0 && issues.Any(issue => issue.Code == NativeMeshNonFiniteVertex.Code))
+                throw new ArchiveException(NativeMeshNonFiniteVertex.Code,
+                    "No valid geometry remains in the selected scene. " + issues.First(issue => issue.Code == NativeMeshNonFiniteVertex.Code).Message);
             var region = request.Scope == SceneRenderScope.Region || occurrences.Length == 0 ? request.Region : BoundsOf(occurrences.Select(row => row.WorldBounds));
             int renderedParts = occurrences.Sum(row => meshes.TryGetValue(row.GeometryKey, out var mesh) ? mesh.Geometry.Primitives.Count : 0);
-            return new(Revision, meshes, occurrences, materials, region, issues, layout.Hierarchy,
+            var hierarchy = layout.Hierarchy.Select(node => node.OccurrenceKey is { } key && skippedOccurrences.Contains(key)
+                ? node with { OccurrenceKey = null, Label = node.Label + " (invalid geometry skipped)" } : node).ToArray();
+            return new(Revision, meshes, occurrences, materials, region, issues, hierarchy,
                 layout.Coverage with { RenderedParts = renderedParts }, distinctExtents, budget, [resources]);
         }
         catch

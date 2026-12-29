@@ -280,7 +280,7 @@ public partial class SceneView
                 await SceneViewport.PresentResidentSceneAsync(cancellation.Token);
                 AssetLoadDiagnostics.Cache("SceneResidentReload", previousSnapshot.Revision.IndexContentId, true);
                 UpdateRenderedCount();
-                if (HasIncompleteRenderedMaterials) diagnostic?.Partial();
+                if (HasIncompleteRenderedMaterials || previousSnapshot.HasSkippedGeometry) diagnostic?.Partial();
                 return;
             }
             using var progress = new CoalescedDispatcherProgress<RenderLoadProgress>(Dispatcher, value =>
@@ -349,7 +349,12 @@ public partial class SceneView
             else Advanced.Text = FormatCoverage(renderSnapshot) + "\n" + FormatIssues(renderSnapshot.Issues.Concat(SceneViewport.RendererIssues));
             lastSuccessfulSceneRenderRequest = request;
             lastSuccessfulRenderBudget = renderSnapshot.MemoryBudget;
-            if (HasIncompleteRenderedMaterials)
+            if (renderSnapshot.HasSkippedGeometry)
+            {
+                SetActivityTerminal("Geometry incomplete");
+                diagnostic?.Partial();
+            }
+            else if (HasIncompleteRenderedMaterials)
             {
                 SetActivityTerminal("Materials incomplete");
                 diagnostic?.Partial();
@@ -818,6 +823,7 @@ public partial class SceneView
             awaiting > 0 ? $" · {awaiting:N0} visible parts awaiting materials" : "";
         if (!SceneViewport.IsStreamingMaterials && SceneViewport.ReducedMaterialPartCount > 0)
             materialStatus += $" · {SceneViewport.ReducedMaterialPartCount:N0} parts at lower texture detail (GPU limit)";
+        if (renderSnapshot.HasSkippedGeometry) materialStatus += $" · {renderSnapshot.Issues.Select(issue => issue.SkippedGeometryKey).OfType<string>().Distinct().Count():N0} invalid mesh groups skipped";
         if (HasIncompleteRenderedMaterials) materialStatus += " · Materials incomplete";
         if (SceneViewport.RefractionLimitation is { } reason) materialStatus += $" · Refraction unavailable. {reason}";
         RenderStatus.Text = $"{SceneViewport.VisibleOccurrenceCount:N0} objects · {SceneViewport.VisibleMeshCount:N0} meshes" + materialStatus;

@@ -5,6 +5,14 @@ using Deviant.Assets;
 
 namespace Deviant.Formats.Models;
 
+/// <summary>Exact source location for a nonfinite decoded vertex attribute.</summary>
+public sealed record NativeMeshNonFiniteVertex(int GroupIndex, int PartIndex, uint Vertex,
+    byte Semantic, byte Format, byte Stream, byte Offset, int GpuOffset, string RawHex)
+{
+    public const string Code = "NativeMeshVertexNonFinite";
+    public override string ToString() => $"group={GroupIndex}, part={PartIndex}, vertex={Vertex}, semantic={Semantic}, format={Format}, stream={Stream}, descriptorOffset={Offset}, gpuOffset={GpuOffset}, bytes={RawHex}";
+}
+
 public sealed class NativeMeshGeometryDecoder
 {
     public const int MaximumGpuBytes = 512 * 1024 * 1024;
@@ -147,7 +155,14 @@ public sealed class NativeMeshGeometryDecoder
                     (int)((ulong)stream.Stride * vertex) + descriptor.Offset);
                 var value = ReadVector(gpuBytes.Span.Slice(start, FormatSize(descriptor.Format)), descriptor.Format);
                 if (!float.IsFinite(value.X) || !float.IsFinite(value.Y) || !float.IsFinite(value.Z) || !float.IsFinite(value.W))
-                    throw new InvalidDataException("NativeMeshVertexNonFinite");
+                {
+                    var detail = new NativeMeshNonFiniteVertex(groupIndex, p, vertex, descriptor.Semantic,
+                        descriptor.Format, descriptor.Stream, descriptor.Offset, start,
+                        Convert.ToHexString(gpuBytes.Span.Slice(start, FormatSize(descriptor.Format))));
+                    var failure = new InvalidDataException(NativeMeshNonFiniteVertex.Code);
+                    failure.Data[typeof(NativeMeshNonFiniteVertex)] = detail;
+                    throw failure;
+                }
                 return value;
             }
             DecodedExtent At(int offset, int length) => new(gpuSource.Container, checked(gpuSource.Offset + offset), length);

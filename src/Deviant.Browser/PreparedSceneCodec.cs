@@ -37,6 +37,7 @@ public static class PreparedSceneCodec
         RenderAssetSnapshot source, CancellationToken token)
     {
         ArgumentNullException.ThrowIfNull(source); token.ThrowIfCancellationRequested();
+        if (source.HasSkippedGeometry) throw new InvalidDataException("The scene has skipped invalid geometry.");
         if (!source.CanReuseMaterials) throw new InvalidDataException("The scene has incomplete material data.");
         using var held = source.AcquireLease();
         using var scratch = source.MemoryBudget.Reserve(MaximumMetadataBytes + 1024 * 1024, "prepared scene encoding");

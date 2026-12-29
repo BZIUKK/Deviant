@@ -36,6 +36,7 @@ public partial class SceneView
         if (activityTerminalStage is { } terminal && !IsMaterialActivityStage(terminal)) return terminal;
         if (SceneViewport?.MaterialStreamingPaused == true) return "Materials paused";
         if (SceneViewport?.BudgetDeferredMaterialPartCount > 0) return "Visible materials limited by GPU memory";
+        if (renderSnapshot?.HasSkippedGeometry == true) return "Geometry incomplete";
         if (HasIncompleteRenderedMaterials) return "Materials incomplete";
         if (SceneViewport?.ReducedMaterialPartCount > 0) return "Reduced texture detail (GPU limit)";
         return "Ready";

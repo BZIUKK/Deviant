@@ -77,7 +77,10 @@ public sealed record RenderMaterial(MaterialAsset Asset, IReadOnlyDictionary<int
 }
 
 public sealed record RenderIssue(ResourceIdentity Identity, string Code, string Message,
-    string? OccurrenceKey = null);
+    string? OccurrenceKey = null)
+{
+    public string? SkippedGeometryKey { get; init; }
+}
 
 public sealed record RenderCoverage(int TestedOccurrences, int IncludedOccurrences, int OutsideOccurrences,
     int RenderedParts, int Containers, int CatalogInstances);
@@ -140,6 +143,7 @@ public sealed class RenderAssetSnapshot : IDisposable
     public IReadOnlyList<RenderOccurrence> Occurrences { get; }
     public IReadOnlyDictionary<ResourceIdentity, RenderMaterial> Materials { get; }
     public bool HasIncompleteMaterials { get; }
+    public bool HasSkippedGeometry => Issues.Any(issue => issue.SkippedGeometryKey is not null);
     internal bool CanReuseMaterials { get; }
     public GeometryBounds Region { get; }
     public IReadOnlyList<RenderIssue> Issues { get; }

@@ -171,6 +171,8 @@ public partial class SceneView
     private static RenderMeshSelection[] ResolveGeometryExportChoices(RenderAssetSnapshot source,
         IEnumerable<RenderMeshSelection> selection, bool entire, bool allRegions, bool includeHidden, Func<string, bool> isVisible)
     {
+        if (allRegions && source.HasSkippedGeometry)
+            throw new InvalidOperationException("The full scene has skipped invalid geometry. Export the loaded valid geometry instead.");
         var selected = selection.ToArray();
         var occurrences = source.Occurrences.ToDictionary(occurrence => occurrence.Key, StringComparer.Ordinal);
         bool Eligible(RenderOccurrence occurrence) => includeHidden || occurrence.SourceVisible && (allRegions || isVisible(occurrence.Key));

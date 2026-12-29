@@ -149,10 +149,27 @@ public sealed partial class NativeModelSession
                         resources.Add(skinAttributes);
                     }
                     var decoder = new NativeMeshGeometryDecoder();
-                    var geometry = skinAttributes is null
-                        ? decoder.Decode(metadata, gpu.Decoded.Value.DecodedPrefix, selection.GroupIndex, token, gpuExtent)
-                        : decoder.DecodeSkinSource(metadata, gpu.Decoded.Value.DecodedPrefix, selection.GroupIndex,
-                            skinAttributes.Document, token, gpuExtent);
+                    GeometryAsset geometry;
+                    try
+                    {
+                        geometry = skinAttributes is null
+                            ? decoder.Decode(metadata, gpu.Decoded.Value.DecodedPrefix, selection.GroupIndex, token, gpuExtent)
+                            : decoder.DecodeSkinSource(metadata, gpu.Decoded.Value.DecodedPrefix, selection.GroupIndex,
+                                skinAttributes.Document, token, gpuExtent);
+                    }
+                    catch (InvalidDataException error) when (detachSceneGeometry &&
+                        error.Data[typeof(NativeMeshNonFiniteVertex)] is NativeMeshNonFiniteVertex detail)
+                    {
+                        // A scene selection is independent of its neighbors. Never publish or
+                        // export invalid floats, but do not cancel unrelated scene geometry.
+                        token.ThrowIfCancellationRequested();
+                        resources.Remove(retained);
+                        retained.Dispose();
+                        issues.Add(new(frame.Identity, NativeMeshNonFiniteVertex.Code,
+                            $"Skipped mesh group: {detail}")
+                        { SkippedGeometryKey = $"{frame.Identity.Key}/group/{selection.GroupIndex}" });
+                        continue;
+                    }
                     var validation = GeometryValidator.Validate(geometry, token);
                     if (!validation.IsValid)
                         throw new ArchiveException("NativeMeshValidation", string.Join("; ", validation.Diagnostics.Where(item => item.Severity == GeometryDiagnosticSeverity.Error).Select(item => item.Code)));
