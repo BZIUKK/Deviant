@@ -60,6 +60,7 @@ public partial class AnimationRecordView : UserControl, IAsyncDisposable
     public string? PrepareExactCutscene(CinematicCutsceneLocator locator,CancellationToken token=default)
     {
         token.ThrowIfCancellationRequested();
+        CinematicLibrary.ClearLinkedSceneContext();
         if(snapshot is not {} source||LoadedRevision!=locator.Revision)return "Open Animations and select Find animations for this archive first, then return to the cutscene.";
         if(CinematicLibrary.IsProcessing)return "Wait for the current animation library operation to finish.";
         if(ScriptRoleView.CurrentCinematicIndex is not {} cinematic||ScriptRoleView.CurrentRegistryRoleIndex is not {} registry||ScriptRoleView.CurrentRigCompatibilityIndex is not {} rig)
@@ -72,6 +73,7 @@ public partial class AnimationRecordView : UserControl, IAsyncDisposable
         if(!CinematicLibrary.TryRevealExactCutscene(locator))return "The exact cutscene could not be displayed with the current library and available memory.";
         WorkspaceTabs.SelectedItem=CinematicTab;return null;
     }
+    internal void ClearLinkedCutsceneContext(CinematicCutsceneLocator locator)=>CinematicLibrary.ClearLinkedSceneContext(locator);
     public event EventHandler? SelectedResourceChanged;
     public ResourceIdentity? SelectedIdentity => (Rows.SelectedItem as AnimationResourceChoice)?.Identity;
     public string? SelectedLabel => (Rows.SelectedItem as AnimationResourceChoice)?.Label;

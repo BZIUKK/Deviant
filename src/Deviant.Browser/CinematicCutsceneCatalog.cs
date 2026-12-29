@@ -23,11 +23,13 @@ public sealed record CinematicCutsceneEntry(SourceRevision Revision,ResourceIden
 public sealed record CinematicCutsceneLocator(SourceRevision Revision,ResourceIdentity Script,string ScriptSha256,
     int TrailerStart,string TrailerSha256,int ListStart,int ListEnd,string ListSha256,int DeclaredActions,int QualifiedActions,bool Complete)
 {
-    public static CinematicCutsceneLocator Create(SceneLinkedTimelineResult result,SceneLinkedTimelineEntry entry)
+    public SceneLinkedCutsceneContext? SceneContext { get; init; }
+    public static CinematicCutsceneLocator Create(SceneLinkedTimelineResult result,SceneLinkedTimelineEntry entry,SceneLinkedCutsceneContext? context=null)
     {
         if(!result.Timelines.Any(t=>ReferenceEquals(t,entry)))throw new InvalidDataException("Selected cutscene no longer belongs to the active linked script.");
         var link=result.Link;
-        return new(link.Revision,link.Script,link.ScriptSha256,link.TrailerStart,link.TrailerSha256,entry.Offset,entry.End,entry.Sha256,entry.DeclaredCount,entry.Actions.Count,entry.Complete);
+        if(context is not null&&(context.Revision!=link.Revision||context.SceneOwner!=link.Root?.Scene))throw new InvalidDataException("Linked scene context does not match the exact script owner.");
+        return new(link.Revision,link.Script,link.ScriptSha256,link.TrailerStart,link.TrailerSha256,entry.Offset,entry.End,entry.Sha256,entry.DeclaredCount,entry.Actions.Count,entry.Complete){SceneContext=context};
     }
     public bool Matches(CinematicCutsceneEntry entry)=>entry.Revision==Revision&&entry.Script==Script&&entry.ScriptSha256==ScriptSha256&&
         entry.TrailerStart==TrailerStart&&entry.TrailerSha256==TrailerSha256&&entry.ListStart==ListStart&&entry.ListEnd==ListEnd&&

@@ -117,6 +117,12 @@ internal static class Program
                 var selectedLink=view.LinkedScriptRows.First(l=>l.Script.Ordinal==232613&&l.Alias.StoredName.Contains("FUN_FAIR"));
                 Check(cutsceneOpenCalls==1&&cutsceneOpened is {ListStart:16919,ListEnd:60241,DeclaredActions:86,QualifiedActions:86,Complete:true} locator&&locator.Script.Ordinal==232613&&locator.Revision==new SourceRevision(snapshot.IndexContentId,snapshot.PhysicalSourceStamp)&&locator.ScriptSha256==selectedLink.ScriptSha256&&locator.TrailerStart==selectedLink.TrailerStart&&locator.TrailerSha256==selectedLink.TrailerSha256&&locator.ListSha256==funfair.Sha256&&timelineStatus.Text.Contains("Find animations")&&view.LinkedTimelineRows.Contains(funfair),"exact selected full cutscene locator, unindexed refusal leaves scene list and selection intact");
                 var actualLocator=cutsceneOpened!;
+                Check(actualLocator.SceneContext is {SceneOwner.Ordinal:61016,SceneName:"Fun Fair Outside",InspectedCatalogPlacements:null} context&&context.DisplayText=="Linked scene: Fun Fair Outside. Actor placement unverified.","actual linked scene friendly context, no inferred placements without settled evidence");
+                var currentLocator=typeof(SceneView).GetMethod("IsCurrentLinkedCutscene",BindingFlags.Instance|BindingFlags.NonPublic)!;
+                Check((bool)currentLocator.Invoke(view,[actualLocator])!,"actual exact selected linked scene locator remains current");
+                using(var cached=new RenderAssetSnapshot(actualLocator.Revision,new Dictionary<string,RenderMesh>(),[],new Dictionary<ResourceIdentity,RenderMaterial>(),new(System.Numerics.Vector3.Zero,System.Numerics.Vector3.One),[],[],new(0,0,0,0,0,0),[],budget))
+                    Check(SceneLinkedCutsceneContext.Create(selectedLink,outside,snapshot,cached).DisplayText==actualLocator.SceneContext!.DisplayText,"cached or no-evidence snapshot preserves only scene link and honest unresolved placement");
+                try{SceneLinkedCutsceneContext.Create(selectedLink,cyclo,snapshot);throw new Exception("foreign context accepted");}catch(InvalidDataException){Check(true,"foreign exact scene context refused");}
                 var actualEntry=new CinematicCutsceneEntry(actualLocator.Revision,actualLocator.Script,actualLocator.ScriptSha256,actualLocator.TrailerStart,actualLocator.TrailerSha256,actualLocator.ListStart,actualLocator.ListEnd,actualLocator.ListSha256,"LookForFunFair",86,86,true,22,[]);
                 var sameNamedOtherPages=Enumerable.Range(0,130).Select(i=>actualEntry with{ListStart=i,ListEnd=i+1}).Append(actualEntry).ToArray();
                 var exactPage=typeof(CinematicAnimationLibraryView).GetMethod("ExactCutscenePageIndex",BindingFlags.Static|BindingFlags.NonPublic)!;
@@ -126,10 +132,13 @@ internal static class Program
                     await destination.LoadAsync(snapshot,token,budget);
                     var unavailable=destination.PrepareExactCutscene(cutsceneOpened!,token);
                     Check(unavailable is not null&&unavailable.Contains("Find animations")&&destination.ScriptRoles.CurrentCinematicIndex is null,"real destination preflight with unbuilt index refuses without eager scanning");
+                    var contextLine=(TextBlock)((CinematicAnimationLibraryView)destination.FindName("CinematicLibrary")).FindName("LinkedSceneContext");
+                    Check(contextLine.Visibility==Visibility.Collapsed&&contextLine.Text=="","refused destination exposes no stale linked scene text");
                     try{destination.PrepareExactCutscene(cutsceneOpened!,new CancellationToken(true));throw new Exception("cancel ignored");}catch(OperationCanceledException){Check(true,"destination cancellation before navigation");}
                 }
                 Check(budget.UsedBytes==existingLease,"unindexed animation destination releases only its own metadata");
                 timelines.SelectedItem=null;Check(!findAnimations.IsEnabled,"cleared timeline selection disables direct route");
+                Check(!(bool)currentLocator.Invoke(view,[actualLocator])!,"deselected cutscene invalidates old linked context before navigation");
                 await view.OpenSelectedLinkedCutsceneAsync(token);Check(cutsceneOpenCalls==1,"stale prior cutscene cannot be opened after deselection");
                 timelines.SelectedIndex=fidx;
                 var eventDocument=await new MovieTimelineInspector().ReadAsync(snapshot,new(snapshot.IndexContentId,232613),16919,60241,token,false);

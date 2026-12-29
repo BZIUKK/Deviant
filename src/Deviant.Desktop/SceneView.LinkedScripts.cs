@@ -205,20 +205,33 @@ public partial class SceneView
     {
         if(token.IsCancellationRequested||linkedScriptsActive||linkedCutsceneOpening||timelineCancel is not null||timelineResult is not {} result||
            LinkedTimelineList.SelectedItem is not LinkedTimelineRow row||LinkedScriptRowsList.SelectedItem is not LinkedScriptRow script||
-           !ReferenceEquals(result.Link,script.Link)||section?.Result.Value is not {} document||OpenLinkedCutsceneProvider is not {} open)return;
+           !ReferenceEquals(result.Link,script.Link)||section is not {} currentSection||currentSection.Result.Value is not {} document||session is not {} currentSession||OpenLinkedCutsceneProvider is not {} open)return;
         using var own=CancellationTokenSource.CreateLinkedTokenSource(token,lifetime.Token);
         linkedCutsceneOpening=true;UpdateLinkedButtons();
         try
         {
             own.Token.ThrowIfCancellationRequested();
             if(linkedIndex?.LinksForDecodedScene(document).Contains(script.Link)!=true||!result.Timelines.Any(t=>ReferenceEquals(t,row.Timeline)))return;
-            var locator=CinematicCutsceneLocator.Create(result,row.Timeline);
+            var resident=CurrentRenderSnapshot is {} source&&CanRetainScene(source,requireIdle:false)?source:null;
+            var context=SceneLinkedCutsceneContext.Create(script.Link,currentSection,currentSession.Snapshot,resident);
+            var locator=CinematicCutsceneLocator.Create(result,row.Timeline,context);
             var refusal=await open(locator,own.Token);
             if(refusal is not null&&!own.IsCancellationRequested&&ReferenceEquals(timelineResult,result)&&ReferenceEquals(LinkedTimelineList.SelectedItem,row))LinkedTimelineStatus.Text=refusal;
         }
         catch(OperationCanceledException){}
         catch(Exception error){if(ReferenceEquals(timelineResult,result)&&ReferenceEquals(LinkedTimelineList.SelectedItem,row))LinkedTimelineStatus.Text=error.Message;}
         finally{linkedCutsceneOpening=false;UpdateLinkedButtons();}
+    }
+    internal bool IsCurrentLinkedCutscene(CinematicCutsceneLocator locator)
+    {
+        if(locator.SceneContext is not {} context||timelineResult is not {} result||section is not {} currentSection||currentSection.Result.Value is not {} document||session is not {} currentSession||
+            document.SourceContainer!=context.SceneOwner||document.Revision!=context.Revision||session?.Revision!=locator.Revision||
+            LinkedScriptRowsList.SelectedItem is not LinkedScriptRow script||LinkedTimelineList.SelectedItem is not LinkedTimelineRow row||
+            !ReferenceEquals(result.Link,script.Link)||!result.Timelines.Any(t=>ReferenceEquals(t,row.Timeline))||
+            linkedIndex?.LinksForDecodedScene(document).Contains(script.Link)!=true)return false;
+        var resident=CurrentRenderSnapshot is {} source&&CanRetainScene(source,requireIdle:false)?source:null;
+        var currentContext=SceneLinkedCutsceneContext.Create(script.Link,currentSection,currentSession.Snapshot,resident);
+        return CinematicCutsceneLocator.Create(result,row.Timeline,currentContext)==locator;
     }
     private void LinkedTimelinePrevious_Click(object sender,RoutedEventArgs e){if(timelinePage>0){timelinePage--;RenderTimelineActions();}}
     private void LinkedTimelineNext_Click(object sender,RoutedEventArgs e)

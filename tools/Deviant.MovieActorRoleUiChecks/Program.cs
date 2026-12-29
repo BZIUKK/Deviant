@@ -689,6 +689,19 @@ class Program
     if(cutCalls!=2)throw new Exception("Cutscene exact original occurrence provider handoff failed: "+library.ActivityStatus);
     Console.WriteLine($"PASS actual cutscene {selectedCut.Entry.DisplayName} {selectedCut.Entry.QualifiedActions}/{selectedCut.Entry.DeclaredActions}, {occurrence.DisplayName}, exact model {candidateChoice.DisplayLabel}; preview/export preserved original action, not model-first dedup representative.");
     var funFair=cutEntries.Single(e=>e.Script.Ordinal==232613&&e.StoredName=="LookForFunFair"&&e.ListStart==16919&&e.ListEnd==60241&&e.Complete);
+    // The exact scene-linked route was independently qualified by SceneLinkedScriptUiChecks.
+    // Here only the retained list identity is used: no new scene source reads.
+    var linkedLocator=new CinematicCutsceneLocator(funFair.Revision,funFair.Script,funFair.ScriptSha256,funFair.TrailerStart,funFair.TrailerSha256,funFair.ListStart,funFair.ListEnd,funFair.ListSha256,funFair.DeclaredActions,funFair.QualifiedActions,funFair.Complete)
+    {SceneContext=new(new(funFair.Revision.IndexContentId,61016),funFair.Revision,"Fun Fair Outside")};
+    var linkedContextLine=(TextBlock)library.FindName("LinkedSceneContext");
+    if(view.PrepareExactCutscene(linkedLocator,CancellationToken.None) is {} linkedRefusal)throw new Exception("Exact linked destination unavailable: "+linkedRefusal);
+    if(linkedContextLine.Visibility!=Visibility.Visible||linkedContextLine.Text!="Linked scene: Fun Fair Outside. Actor placement unverified."||cutsceneList.SelectedItem is not CinematicAnimationLibraryView.CutsceneChoice linkedChoice||!ReferenceEquals(linkedChoice.Entry,funFair))throw new Exception("Exact linked scene context was not published with its selected cutscene.");
+    animSearch.Text="Kara";if(linkedContextLine.Visibility!=Visibility.Visible)throw new Exception("Filtering same cutscene cleared linked context.");animSearch.Text="";
+    if(view.PrepareExactCutscene(linkedLocator with{ListSha256=new string('0',64)},CancellationToken.None) is null||linkedContextLine.Visibility!=Visibility.Collapsed)throw new Exception("New incorrect digest retained older linked context.");
+    if(view.PrepareExactCutscene(linkedLocator,CancellationToken.None) is not null||linkedContextLine.Visibility!=Visibility.Visible)throw new Exception("Exact linked context retry failed.");
+    cutsceneList.SelectedItem=null;if(linkedContextLine.Visibility!=Visibility.Collapsed||linkedContextLine.Text!="")throw new Exception("Deselected exact cutscene retained stale context.");
+    if(view.PrepareExactCutscene(linkedLocator with{ListSha256=new string('0',64)},CancellationToken.None) is null||linkedContextLine.Visibility!=Visibility.Collapsed)throw new Exception("Incorrect list digest accepted stale linked context.");
+    Console.WriteLine("PASS WPF exact scene-linked destination, friendly context, same-cutscene filtering and stale list/selection guards");
     var fairBytes=await new ArchiveResourceResolver(snapshot).ReadAsync(funFair.Script,0,checked((int)snapshot.Records[(int)funFair.Script.Ordinal].StoredSize));
     var fairDoc=new Deviant.Formats.Narrative.MovieTimelineReader().DecodePrefix(4288,fairBytes,funFair.ListStart,funFair.ListEnd);
     var cutTime=fairDoc.Actions[17].PhysicalTiming.EndSeconds!.Value;

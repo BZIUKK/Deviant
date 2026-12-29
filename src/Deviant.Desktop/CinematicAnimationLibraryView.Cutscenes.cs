@@ -24,6 +24,7 @@ public partial class CinematicAnimationLibraryView
     }
     private static string SafeCutsceneLabel(string? value,string fallback)=>string.IsNullOrWhiteSpace(value)||value.Any(char.IsControl)?fallback:value.Length<=512?value:value[..512]+"…";
     private bool cutsceneModeActive,cutsceneSearchPending;
+    private CinematicCutsceneLocator? linkedSceneLocator;
     private DispatcherTimer? cutsceneSearchDebounce;
     private CutsceneChoice[] cutscenePage=[];
     private CutsceneActionChoice[] cutsceneActionPage=[];
@@ -69,6 +70,7 @@ public partial class CinematicAnimationLibraryView
     }
     private void ClearCutsceneSelection()
     {
+        ClearLinkedSceneContext();
         if(CutsceneList is null)return;bool old=updating;updating=true;
         try{CutsceneList.SelectedItem=null;ClearCutsceneActions(true);}
         finally{updating=old;}
@@ -76,6 +78,7 @@ public partial class CinematicAnimationLibraryView
     }
     private void ClearCutsceneResults(bool resetPage)
     {
+        ClearLinkedSceneContext();
         StopCutsceneSearch();cutsceneSearchPending=false;cutscenePageLease?.Dispose();cutscenePageLease=null;cutscenePage=[];cutsceneResultCount=0;if(resetPage)cutscenePageIndex=0;
         if(CutsceneList is null)return;bool old=updating;updating=true;
         try{CutsceneList.ItemsSource=null;CutsceneList.SelectedItem=null;ClearCutsceneActions(true);}
@@ -97,7 +100,23 @@ public partial class CinematicAnimationLibraryView
         }
         finally{updating=old;}
         UpdateBrowseHeadings();RefreshCutsceneList(entry);UpdateButtons();
-        return CutsceneList.SelectedItem is CutsceneChoice shown&&ReferenceEquals(shown.Entry,entry);
+        bool revealed=CutsceneList.SelectedItem is CutsceneChoice shown&&ReferenceEquals(shown.Entry,entry);
+        if(revealed&&locator.SceneContext is {} context&&context.Revision==entry.Revision&&context.SceneOwner.IndexContentId==entry.Revision.IndexContentId)
+        {linkedSceneLocator=locator;UpdateLinkedSceneContext();}
+        return revealed;
+    }
+    internal void ClearLinkedSceneContext(CinematicCutsceneLocator? expected=null)
+    {
+        if(expected is not null&&linkedSceneLocator!=expected)return;
+        linkedSceneLocator=null;UpdateLinkedSceneContext();
+    }
+    private void UpdateLinkedSceneContext()
+    {
+        if(LinkedSceneContext is null)return;
+        var context=IsCutsceneFirst&&CurrentCutsceneSources()&&CutsceneList.SelectedItem is CutsceneChoice chosen&&
+            linkedSceneLocator is {} locator&&locator.Matches(chosen.Entry)?locator.SceneContext:null;
+        LinkedSceneContext.Text=context?.DisplayText??"";
+        LinkedSceneContext.Visibility=context is null?Visibility.Collapsed:Visibility.Visible;
     }
     internal static int? ExactCutscenePageIndex(IReadOnlyList<CinematicCutsceneEntry> sorted,CinematicCutsceneEntry preferred)
     {
@@ -157,7 +176,7 @@ public partial class CinematicAnimationLibraryView
     }
     private void RefreshCutsceneActions(bool resetPage)
     {
-        if(!IsCutsceneFirst||updating)return;ClearCutsceneActions(resetPage);
+        if(!IsCutsceneFirst||updating)return;ClearCutsceneActions(resetPage);UpdateLinkedSceneContext();
         if(!CurrentCutsceneSources()||CutsceneList.SelectedItem is not CutsceneChoice choice||!cutscenePage.Any(p=>ReferenceEquals(p,choice))||budget is not {} memory){UpdateButtons();return;}
         var e=choice.Entry;
         try
@@ -219,7 +238,7 @@ public partial class CinematicAnimationLibraryView
     private void ActorPreviewCandidates_Changed(object sender,RoutedEventArgs e){if(!IsCutsceneFirst||updating||cutsceneSearchDebounce is null)return;ClearCutsceneResults(true);CutsceneCount.Text="Searching cutscenes.";cutsceneSearchPending=true;cutsceneSearchDebounce.Start();UpdateButtons();}
     private void CutsceneSearch_Changed(object sender,TextChangedEventArgs e)
     {if(!IsCutsceneFirst||updating||cutsceneSearchDebounce is null)return;ClearCutsceneResults(true);CutsceneCount.Text="Searching cutscenes.";cutsceneSearchPending=true;cutsceneSearchDebounce.Start();UpdateButtons();}
-    private void CutsceneChanged(object sender,SelectionChangedEventArgs e){if(!updating&&IsCutsceneFirst)RefreshCutsceneActions(true);}
+    private void CutsceneChanged(object sender,SelectionChangedEventArgs e){if(!updating&&IsCutsceneFirst){ClearLinkedSceneContext();RefreshCutsceneActions(true);}}
     private void CutsceneModel_Changed(object sender,SelectionChangedEventArgs e){if(!updating&&IsCutsceneFirst)UpdateButtons();}
     private void PreviousCutscenePage_Click(object sender,RoutedEventArgs e){if(IsCutsceneFirst&&cutscenePageIndex>0){cutscenePageIndex--;RefreshCutsceneList();}}
     private void NextCutscenePage_Click(object sender,RoutedEventArgs e){if(IsCutsceneFirst&&(cutscenePageIndex+1)*CutscenePageSize<cutsceneResultCount){cutscenePageIndex++;RefreshCutsceneList();}}
