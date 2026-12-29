@@ -41,12 +41,45 @@ public sealed class CinematicSequenceSession : IDisposable
         public RenderAssetSnapshot Model {get;}
         public CompatibleArchiveClipSession Clip {get;}
         public AuthoredCinematicSegment Segment {get;}
-        internal Actor(AuthoredCinematicClipRequest request,RenderAssetSnapshot model,CompatibleArchiveClipSession clip,AuthoredCinematicSegment segment)
-        {Request=request;Model=model;Clip=clip;Segment=segment;}
+        private readonly CharacterModelBindingResult modelBinding;
+        private readonly RenderMesh mesh;
+        private readonly IDisposable bindingRetention;
+        private sealed record AlternateAdmission(CompatibleArchiveClipSession Clip,AuthoredCinematicSegment Segment):IDisposable{public void Dispose()=>Clip.Dispose();}
+        private readonly BoundedAlternateClipCache<int,AlternateAdmission> alternate=new();
+        private readonly HashSet<int> refused=[];
+        internal Actor(AuthoredCinematicClipRequest request,RenderAssetSnapshot model,CompatibleArchiveClipSession clip,AuthoredCinematicSegment segment,CharacterModelBindingResult modelBinding,RenderMesh mesh,IDisposable bindingRetention)
+        {Request=request;Model=model;Clip=clip;Segment=segment;this.modelBinding=modelBinding;this.mesh=mesh;this.bindingRetention=bindingRetention;}
+        public int RetainedAlternateClipCount=>alternate.Count;
+        public CompatibleArchiveClipSession? FindAdmittedAlternate(int action,ResourceIdentity clip)=>alternate.Find(action) is {} current&&current.Clip.Descriptor.Identity==clip?current.Clip:null;
+        internal async Task<(CompatibleArchiveClipSession Clip,AuthoredCinematicSegment Segment)?> TryAlternateAsync(ArchiveSnapshot source,AuthoredCinematicClipRequest next,int action,AssetMemoryBudget budget,CancellationToken token)
+        {
+            token.ThrowIfCancellationRequested();if(!SameActor(Request,next)||next.Clip==Request.Clip||refused.Contains(action))return null;
+            try
+            {
+                var admitted=await alternate.AdmitAsync(action,async ct=>{
+                    var spec=await next.RevalidateAsync(source,budget,ct).ConfigureAwait(false)??throw new InvalidDataException("Alternate action trim unavailable.");
+                    CompatibleArchiveClipSelector selector;
+                    using(var inline=await NativeInlineAnimationClipSession.OpenAsync(source,next.Clip,next.Action.RawClip.Id,budget,token:ct).ConfigureAwait(false))selector=next.Selector with{InlineSha256=inline.Extent.PayloadSha256};
+                    Clip.EnsureUnchanged();CompatibleArchiveClipSession? motion=null;
+                    try
+                    {
+                        motion=await CompatibleArchiveClipSession.OpenAsync(source,modelBinding,mesh,selector,budget,ct).ConfigureAwait(false);
+                        if(motion.Descriptor.Identity!=next.Clip||motion.Binding.SkeletonIdentity!=Request.SourceRig||motion.Selector!=selector)throw new InvalidDataException("Alternate exact clip/rig identity changed.");
+                        var segment=spec.Bind(motion.Binding.Timing)??throw new InvalidDataException("Alternate exact motion trim unavailable.");
+                        foreach(double elapsed in new[]{0d,segment.Duration*.5,Math.BitDecrement(segment.Duration)}){using var proof=motion.CreateFrame(segment.SourceSeconds(elapsed),true,ct);}
+                        ct.ThrowIfCancellationRequested();var result=new AlternateAdmission(motion,segment);motion=null;return result;
+                    }
+                    finally{motion?.Dispose();}
+                },token).ConfigureAwait(false);
+                admitted.Clip.EnsureUnchanged();return(admitted.Clip,admitted.Segment);
+            }
+            catch(Exception e) when(e is not ArchiveException {Code:"SourceChanged"}&&(e is InvalidDataException or IOException))
+            {refused.Add(action);return null;}
+        }
         public string Label=>Request.Role.DeclarationLabel??Request.Action.RoleName;
-        public void Dispose(){Clip.Dispose();Model.Dispose();}
+        public void Dispose(){try{alternate.Dispose();}finally{try{Clip.Dispose();}finally{try{Model.Dispose();}finally{bindingRetention.Dispose();}}}}
     }
-    public sealed record SlotFrame(int ActionIndex,float SourceSeconds,ModelAnimationFrame Pose);
+    public sealed record SlotFrame(int ActionIndex,float SourceSeconds,ModelAnimationFrame Pose,ResourceIdentity Clip);
     public sealed class Frame : IDisposable
     {
         public double TimelineSeconds {get;}
@@ -59,7 +92,9 @@ public sealed class CinematicSequenceSession : IDisposable
         public bool HasQualifiedActors=>Slots.All(s=>s is not null);
         internal Frame(double time,SlotFrame?[] slots,string?[] reasons,CinematicTimelinePreview.Frame? timeline,CinematicTimelinePreview.StoredFrame? stored)
         {TimelineSeconds=time;Slots=Array.AsReadOnly(slots);UnavailableReasons=Array.AsReadOnly(reasons);SourceSeconds=Array.AsReadOnly(slots.OfType<SlotFrame>().Select(s=>s.SourceSeconds).ToArray());Poses=Array.AsReadOnly(slots.OfType<SlotFrame>().Select(s=>s.Pose).ToArray());Timeline=timeline;Stored=stored;}
-        public void Dispose(){foreach(var pose in Poses)pose.Dispose();}
+        private bool ownsPoses=true;
+        internal SlotFrame?[] DetachSlots(){if(!ownsPoses)throw new InvalidOperationException("Frame no longer owns poses.");var slots=Slots.ToArray();ownsPoses=false;return slots;}
+        public void Dispose(){if(!ownsPoses)return;ownsPoses=false;foreach(var pose in Poses)pose.Dispose();}
     }
     public sealed record CoverageInterval(double Start,double End,int FirstAction,int SecondAction);
     public sealed record RoleCoverageInterval(double Start,double End,int? FirstAction,int? SecondAction,string? FirstUnavailable,string? SecondUnavailable,int? ThirdAction=null,string? ThirdUnavailable=null);
@@ -68,6 +103,13 @@ public sealed class CinematicSequenceSession : IDisposable
     private sealed record Span(double Start,double End,Occurrence? First,Occurrence? Second,string? FirstUnavailable=null,string? SecondUnavailable=null,Occurrence? Third=null,string? ThirdUnavailable=null);
     private readonly Span primary;
     private readonly IReadOnlyList<Span> spans;
+    private sealed record LazySpan(double Start,double End,Candidate?[] Candidates);
+    public sealed record VerifiedAlternateInterval(double Start,double End,int ActorIndex,int ActionIndex,ResourceIdentity Clip);
+    private IReadOnlyList<LazySpan> lazySpans=[];
+    private readonly HashSet<(int Actor,int Action)> verifiedAlternates=[];
+    private ArchiveSnapshot? lazySource;private AssetMemoryBudget? lazyBudget;private IDisposable? lazyRetention;private int sampling;
+    public int VerifiedAlternateActionCount=>verifiedAlternates.Count;
+    public IReadOnlyList<VerifiedAlternateInterval> VerifiedAlternateCoverage=>lazySpans.SelectMany(s=>s.Candidates.Select((c,i)=>(c,i)).Where(x=>x.c is not null&&verifiedAlternates.Contains((x.i,x.c.Index))).Select(x=>new VerifiedAlternateInterval(s.Start,s.End,x.i,x.c!.Index,x.c.Request.Clip))).ToArray();
     public IReadOnlyList<CoverageInterval> Coverage {get;}
     public IReadOnlyList<RoleCoverageInterval> RoleCoverage {get;}
     public IReadOnlyList<Actor> Actors {get;}
@@ -168,6 +210,7 @@ public sealed class CinematicSequenceSession : IDisposable
                     var owned=new CinematicSequenceSession(entry.DisplayName,third is null?[first,second]:[first,second,third],primary,expanded,timeline,retention);
                     // Prove all admitted actual pose frames before returning any session to the renderer.
                     using(var frame=owned.Sample(0,token)){}using(var frame=owned.Sample(owned.Duration*.5,token)){}
+                    if(timeline is not null)owned.PrepareLazyPlan(source,candidates,plan,budget,token);
                     first=null;second=null;third=null;timeline=null;return owned;
                 }
                 catch(Exception e) when(e is InvalidDataException or IOException){failure=e.Message;}
@@ -243,7 +286,8 @@ public sealed class CinematicSequenceSession : IDisposable
             clip=await CompatibleArchiveClipSession.OpenAsync(source,binding,mesh,selector,budget,token).ConfigureAwait(false);
             if(clip.Descriptor.Identity!=request.Clip||clip.Binding.SkeletonIdentity!=request.SourceRig||clip.Selector!=selector)throw new InvalidDataException("Actor motion source differs.");
             var segment=spec.Bind(clip.Binding.Timing)??throw new InvalidDataException("Actor direct motion could not bind its exact occurrence.");
-            var result=new Actor(request,model,clip,segment);model=null;clip=null;return result;
+            var bindingRetention=budget.Reserve(64*1024,"retained cinematic actor model binding");
+            var result=new Actor(request,model,clip,segment,binding,mesh,bindingRetention);model=null;clip=null;return result;
         }
         finally{clip?.Dispose();model?.Dispose();}
     }
@@ -280,7 +324,7 @@ public sealed class CinematicSequenceSession : IDisposable
             {
                 token.ThrowIfCancellationRequested();if(occurrences[i] is not {} occurrence)continue;
                 var actor=occurrence.Actor;actor.Clip.EnsureUnchanged();var local=occurrence.Segment.SourceSeconds(time-occurrence.Segment.TimelineStart);
-                slots[i]=new(occurrence.Index,local,actor.Clip.CreateFrame(local,true,token));
+                slots[i]=new(occurrence.Index,local,actor.Clip.CreateFrame(local,true,token),actor.Request.Clip);
             }
             token.ThrowIfCancellationRequested();foreach(var actor in Actors)actor.Clip.EnsureUnchanged();
             var stored=timeline?.SampleStored(time);var first=slots.FirstOrDefault(s=>s is not null);
@@ -289,6 +333,71 @@ public sealed class CinematicSequenceSession : IDisposable
         }
         catch{foreach(var slot in slots)slot?.Pose.Dispose();throw;}
     }
+    private static bool SameActor(AuthoredCinematicClipRequest a,AuthoredCinematicClipRequest b)=>
+        a.Revision==b.Revision&&a.Action.Keys.Primary==b.Action.Keys.Primary&&a.Role.ObjectGuid==b.Role.ObjectGuid&&a.Role.ObjectGuid is not null&&
+        a.Role.Group==b.Role.Group&&a.Role.Collection==b.Role.Collection&&a.Role.GuidExtent==b.Role.GuidExtent&&
+        a.Catalog==b.Catalog&&a.SourceRig==b.SourceRig&&a.Role.Model?.DirectorySha256==b.Role.Model?.DirectorySha256&&a.Role.Model?.DirectorySha256 is not null;
+    private void PrepareLazyPlan(ArchiveSnapshot source,Candidate[] candidates,IReadOnlyList<CinematicIntervalSweep.Interval> plan,AssetMemoryBudget budget,CancellationToken token)
+    {
+        // The exact decoded interval sweep is already available. Retain only candidate references, not any new source or geometry.
+        var byIndex=candidates.ToDictionary(c=>c.Index);var pending=new List<LazySpan>();
+        foreach(var interval in plan)
+        {
+            token.ThrowIfCancellationRequested();if(interval.UnknownRoleActive)continue;
+            var slots=new Candidate?[Actors.Count];
+            for(int i=0;i<Actors.Count;i++)
+            {
+                var current=Actors[i].Request;
+                if(interval.UniqueActions.TryGetValue(current.Action.Keys.Primary,out int index)&&byIndex.TryGetValue(index,out var next)&&
+                    SameActor(current,next.Request)&&next.Request.Clip!=current.Clip&&
+                    next.Spec.Clock.StartSeconds<=interval.Start&&next.Spec.Clock.EndSeconds>=interval.End)slots[i]=next;
+            }
+            if(slots.Any(a=>a is not null))pending.Add(new(interval.Start,interval.End,slots));
+        }
+        if(pending.Count==0)return;
+        try{lazyRetention=budget.Reserve(checked(4096L+pending.Count*512L+candidates.Length*128L),"bounded lazy cinematic clip plan");}
+        catch(ArchiveException error) when(error.Code=="AssetMemoryLimit"){return;}
+        lazySpans=pending.AsReadOnly();lazySource=source;lazyBudget=budget;
+    }
+    /// <summary>Sample an exact stored interval, admitting distinct clips only on demand. Caller serializes the preview clock.</summary>
+    public async Task<Frame> SampleStoredClockAsync(double elapsed,CancellationToken token=default)
+    {
+        token.ThrowIfCancellationRequested();ObjectDisposedException.ThrowIf(retention is null,this);
+        if(Interlocked.CompareExchange(ref sampling,1,0)!=0)throw new InvalidOperationException("Stored cutscene sampling must be serialized.");
+        try
+        {
+            var baseline=SampleStoredClock(elapsed,token);
+            var interval=lazySpans.FirstOrDefault(s=>s.Start<=baseline.TimelineSeconds&&baseline.TimelineSeconds<s.End);
+            if(interval is null||lazySource is not {} source||lazyBudget is not {} budget)return baseline;
+            var slots=baseline.DetachSlots();baseline.Dispose();var reasons=baseline.UnavailableReasons.ToArray();var qualified=new List<(int Actor,int Action)>();var sampledAlternates=new CompatibleArchiveClipSession?[slots.Length];
+            try
+            {
+                double time=baseline.TimelineSeconds;
+                for(int i=0;i<slots.Length;i++)
+                {
+                    token.ThrowIfCancellationRequested();if(slots[i] is not null||interval.Candidates[i] is not {} candidate)continue;
+                    try
+                    {
+                        if(await Actors[i].TryAlternateAsync(source,candidate.Request,candidate.Index,budget,token).ConfigureAwait(false) is not {} admitted||
+                            time<admitted.Segment.TimelineStart||time>=admitted.Segment.TimelineEnd)
+                        {reasons[i]="Exact alternate clip unavailable.";continue;}
+                        float local=admitted.Segment.SourceSeconds(time-admitted.Segment.TimelineStart);
+                        slots[i]=new(candidate.Index,local,admitted.Clip.CreateFrame(local,true,token),candidate.Request.Clip);
+                        reasons[i]=null;sampledAlternates[i]=admitted.Clip;qualified.Add((i,candidate.Index));
+                    }
+                    catch(Exception e) when(e is not ArchiveException {Code:"SourceChanged"}&&(e is InvalidDataException or IOException))
+                    {reasons[i]="Exact alternate pose unavailable.";}
+                }
+                token.ThrowIfCancellationRequested();foreach(var actor in Actors)actor.Clip.EnsureUnchanged();foreach(var clip in sampledAlternates)clip?.EnsureUnchanged();token.ThrowIfCancellationRequested();
+                foreach(var member in qualified)verifiedAlternates.Add(member);
+                var first=slots.FirstOrDefault(s=>s is not null);var stored=baseline.Stored;
+                var actorFrame=stored is null||first is null?null:new CinematicTimelinePreview.Frame(time,first.SourceSeconds,first.ActionIndex,stored.Shot,stored.Markers,stored.Camera);
+                return new(time,slots,reasons,actorFrame,stored);
+            }
+            catch{foreach(var slot in slots)slot?.Pose.Dispose();throw;}
+        }
+        finally{Volatile.Write(ref sampling,0);}
+    }
     private static string Hash(ReadOnlySpan<byte> bytes)=>Convert.ToHexString(SHA256.HashData(bytes)).ToLowerInvariant();
-    public void Dispose(){if(Interlocked.Exchange(ref retention,null) is not {} lease)return;try{timeline?.Dispose();foreach(var actor in Actors)actor.Dispose();}finally{lease.Dispose();}}
+    public void Dispose(){if(Interlocked.Exchange(ref retention,null) is not {} lease)return;try{timeline?.Dispose();foreach(var actor in Actors)actor.Dispose();}finally{lazyRetention?.Dispose();lazyRetention=null;lazySpans=[];verifiedAlternates.Clear();lease.Dispose();}}
 }

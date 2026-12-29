@@ -18,6 +18,8 @@ public sealed class CutsceneSequencePreviewWindow : Window,IAsyncDisposable
     private readonly Slider slider;
     private readonly Button play;
     private readonly Border shield;
+    private readonly Grid coverage;
+    private int shownAlternateCount;
     private readonly Border[] tileShields;
     private readonly TextBlock[] tileReasons;
     private readonly TextBlock status,shieldText,camera;
@@ -30,6 +32,8 @@ public sealed class CutsceneSequencePreviewWindow : Window,IAsyncDisposable
     public double? PublishedTimelineSeconds {get;private set;}
     public IReadOnlyList<float> PublishedSourceSeconds {get;private set;}=[];
     public IReadOnlyList<float?> PublishedActorSlots {get;private set;}=[];
+    public IReadOnlyList<ResourceIdentity?> PublishedActorClips {get;private set;}=[];
+    public IReadOnlyList<int?> PublishedActorActions {get;private set;}=[];
     public IReadOnlyList<string?> PublishedUnavailableReasons {get;private set;}=[];
     public string? PublishedShot {get;private set;}
     public string? LastFailure {get;private set;}
@@ -50,15 +54,9 @@ public sealed class CutsceneSequencePreviewWindow : Window,IAsyncDisposable
         var footer=new StackPanel{Margin=new Thickness(0,8,0,0)};DockPanel.SetDock(footer,Dock.Bottom);root.Children.Add(footer);
         play=new Button{Content="Play",IsEnabled=false,HorizontalAlignment=HorizontalAlignment.Left};footer.Children.Add(play);
         slider=new Slider{Maximum=sequence.KnownDuration,Minimum=0,IsEnabled=false};footer.Children.Add(slider);
-        var coverage=new Grid{Height=7,Margin=new Thickness(0,0,0,4)};coverage.SetResourceReference(Panel.BackgroundProperty,"ControlBackground");
-        double cursor=sequence.KnownStart;
-        foreach(var interval in sequence.RoleCoverage)
-        {
-            AddCoverageColumn(interval.Start-cursor,0);AddCoverageColumn(interval.End-interval.Start,(interval.FirstAction is null?0:1)+(interval.SecondAction is null?0:1)+(interval.ThirdAction is null?0:1));cursor=interval.End;
-        }
-        AddCoverageColumn(sequence.KnownEnd-cursor,0);footer.Children.Add(coverage);
-        void AddCoverageColumn(double width,int verified){if(width<=0)return;int col=coverage.ColumnDefinitions.Count;coverage.ColumnDefinitions.Add(new(){Width=new GridLength(width,GridUnitType.Star)});if(verified>0){var shade=new Border{Opacity=verified==viewports.Length?1:.25+.5*verified/viewports.Length};shade.SetResourceReference(Border.BackgroundProperty,"AccentBrush");Grid.SetColumn(shade,col);coverage.Children.Add(shade);}}
-        footer.Children.Add(new TextBlock{Text=(sequence.HasStoredClock?$"Known stored clock {sequence.KnownStart:0.###}-{sequence.KnownEnd:0.###} s"+(sequence.UnspecifiedEnds>0?$"; {sequence.UnspecifiedEnds} stored action end(s) unspecified.":"."):"Stored clock extent unavailable; showing verified overlap only.")+" Solid: all displayed roles. Light: partial roles. Unshaded: unresolved. No inferred animation blends.",TextWrapping=TextWrapping.Wrap,Margin=new Thickness(0,0,0,4)});
+        coverage=new Grid{Height=7,Margin=new Thickness(0,0,0,4)};coverage.SetResourceReference(Panel.BackgroundProperty,"ControlBackground");
+        RefreshCoverage();footer.Children.Add(coverage);
+        footer.Children.Add(new TextBlock{Text=(sequence.HasStoredClock?$"Known stored clock {sequence.KnownStart:0.###}-{sequence.KnownEnd:0.###} s"+(sequence.UnspecifiedEnds>0?$"; {sequence.UnspecifiedEnds} stored action end(s) unspecified.":"."):"Stored clock extent unavailable; showing verified overlap only.")+" Solid: all displayed roles. Light: partial roles. Unshaded: not yet qualified or unresolved. Exact clips load on demand; no inferred blends.",TextWrapping=TextWrapping.Wrap,Margin=new Thickness(0,0,0,4)});
         status=new TextBlock{Text="Preparing exact actor poses…",TextWrapping=TextWrapping.Wrap};footer.Children.Add(status);
         camera=new TextBlock{TextWrapping=TextWrapping.Wrap};footer.Children.Add(new Expander{Header="Stored camera values",IsExpanded=false,Content=camera});
         var grid=new Grid();for(int i=0;i<viewports.Length;i++)grid.ColumnDefinitions.Add(new(){Width=new GridLength(1,GridUnitType.Star)});root.Children.Add(grid);
@@ -81,6 +79,22 @@ public sealed class CutsceneSequencePreviewWindow : Window,IAsyncDisposable
         Closing+=(_,_)=>{if(!disposed)lifetime.Cancel();};
         closeRegistration=token.Register(()=>Dispatcher.BeginInvoke(()=>{if(!disposed&&IsVisible)Close();}));
     }
+    private void RefreshCoverage()
+    {
+        coverage.Children.Clear();coverage.ColumnDefinitions.Clear();
+        var primary=sequence.RoleCoverage;var alternate=sequence.VerifiedAlternateCoverage;
+        var points=primary.SelectMany(s=>new[]{s.Start,s.End}).Concat(alternate.SelectMany(s=>new[]{s.Start,s.End})).Append(sequence.KnownStart).Append(sequence.KnownEnd).Distinct().Order().ToArray();
+        for(int n=0;n+1<points.Length;n++)
+        {
+            double at=points[n],width=points[n+1]-at;if(width<=0)continue;
+            var initial=primary.FirstOrDefault(s=>s.Start<=at&&at<s.End);var active=new bool[viewports.Length];
+            if(initial is not null){active[0]=initial.FirstAction is not null;active[1]=initial.SecondAction is not null;if(active.Length==3)active[2]=initial.ThirdAction is not null;}
+            foreach(var s in alternate.Where(s=>s.Start<=at&&at<s.End))active[s.ActorIndex]=true;
+            int verified=active.Count(a=>a),col=coverage.ColumnDefinitions.Count;coverage.ColumnDefinitions.Add(new(){Width=new GridLength(width,GridUnitType.Star)});
+            if(verified>0){var shade=new Border{Opacity=verified==viewports.Length?1:.25+.5*verified/viewports.Length};shade.SetResourceReference(Border.BackgroundProperty,"AccentBrush");Grid.SetColumn(shade,col);coverage.Children.Add(shade);}
+        }
+        shownAlternateCount=sequence.VerifiedAlternateActionCount;
+    }
     public Task InitializeAsync()=>initialization??=InitializeCoreAsync();
     private async Task InitializeCoreAsync()
     {
@@ -93,8 +107,8 @@ public sealed class CutsceneSequencePreviewWindow : Window,IAsyncDisposable
     {
         using var linked=CancellationTokenSource.CreateLinkedTokenSource(token,lifetime.Token);token=linked.Token;
         pending=true;shield.Visibility=Visibility.Visible;shieldText.Text="Preparing actor frames…";status.Text="Updating synchronized preview…";camera.Text="Camera values pending.";
-        PublishedTimelineSeconds=null;PublishedSourceSeconds=[];PublishedActorSlots=new float?[viewports.Length];PublishedUnavailableReasons=new string?[viewports.Length];PublishedShot=null;
-        using var frame=await Task.Run(()=>sequence.SampleStoredClock(elapsed,token),token);
+        PublishedTimelineSeconds=null;PublishedSourceSeconds=[];PublishedActorSlots=new float?[viewports.Length];PublishedActorClips=new ResourceIdentity?[viewports.Length];PublishedActorActions=new int?[viewports.Length];PublishedUnavailableReasons=new string?[viewports.Length];PublishedShot=null;
+        using var frame=await Task.Run(()=>sequence.SampleStoredClockAsync(elapsed,token),token);
         token.ThrowIfCancellationRequested();ulong current=++serial;
         // Qualify only available slots; blank covers and all upload receipts are published as one state.
         var uploads=Enumerable.Range(0,viewports.Length).Where(i=>frame.Slots[i] is not null).Select(UploadAsync).ToArray();
@@ -105,14 +119,15 @@ public sealed class CutsceneSequencePreviewWindow : Window,IAsyncDisposable
             tileReasons[i].Text=frame.UnavailableReasons[i]??"Actor pose unavailable.";
             tileShields[i].Visibility=frame.Slots[i] is null?Visibility.Visible:Visibility.Collapsed;
         }
-        PublishedTimelineSeconds=frame.TimelineSeconds;PublishedSourceSeconds=frame.SourceSeconds.ToArray();PublishedActorSlots=frame.Slots.Select(s=>(float?)s?.SourceSeconds).ToArray();PublishedUnavailableReasons=frame.UnavailableReasons.ToArray();PublishedShot=frame.Stored?.Shot;PublishedSequence=current;
+        PublishedTimelineSeconds=frame.TimelineSeconds;PublishedSourceSeconds=frame.SourceSeconds.ToArray();PublishedActorSlots=frame.Slots.Select(s=>(float?)s?.SourceSeconds).ToArray();PublishedActorClips=frame.Slots.Select(s=>s?.Clip).ToArray();PublishedActorActions=frame.Slots.Select(s=>(int?)s?.ActionIndex).ToArray();PublishedUnavailableReasons=frame.UnavailableReasons.ToArray();PublishedShot=frame.Stored?.Shot;PublishedSequence=current;
         status.Text=$"Stored cutscene {frame.TimelineSeconds:0.###} / {sequence.KnownEnd:0.###} s | "+string.Join(" | ",Enumerable.Range(0,viewports.Length).Select(i=>$"{sequence.Actors[i].Label}: "+(frame.Slots[i] is {} slot?$"{slot.SourceSeconds:0.###} s":frame.UnavailableReasons[i]??"Unavailable")))+StoredStatus(frame.Stored);
         camera.Text=frame.Stored?.Camera?.Describe()??"Stored camera values unavailable for this shot/time.";
+        if(shownAlternateCount!=sequence.VerifiedAlternateActionCount)RefreshCoverage();
         LastFailure=null;pending=false;shield.Visibility=Visibility.Collapsed;
         async Task<bool> UploadAsync(int index){var slot=frame.Slots[index]!;return await upload(index,new(slot.Pose.Revision,current,slot.Pose.Primitives),token);}
     }
     private static string StoredStatus(CinematicTimelinePreview.StoredFrame? stored)=>stored is {} t?$"\n{t.Shot}"+(t.Markers.Length==0?"":$" | {t.Markers}"):"\nShared shot timing unavailable.";
-    private void ShowFailure(Exception e){if(disposed)return;LastFailure=e.Message;controller.Pause();pending=true;shield.Visibility=Visibility.Visible;shieldText.Text="Preview unavailable";status.Text=e.Message;camera.Text="Camera values unavailable.";PublishedTimelineSeconds=null;PublishedSourceSeconds=[];PublishedActorSlots=new float?[viewports.Length];PublishedUnavailableReasons=new string?[viewports.Length];PublishedShot=null;}
+    private void ShowFailure(Exception e){if(disposed)return;LastFailure=e.Message;controller.Pause();pending=true;shield.Visibility=Visibility.Visible;shieldText.Text="Preview unavailable";status.Text=e.Message;camera.Text="Camera values unavailable.";PublishedTimelineSeconds=null;PublishedSourceSeconds=[];PublishedActorSlots=new float?[viewports.Length];PublishedActorClips=new ResourceIdentity?[viewports.Length];PublishedActorActions=new int?[viewports.Length];PublishedUnavailableReasons=new string?[viewports.Length];PublishedShot=null;}
     public async ValueTask DisposeAsync()
     {
         if(disposed)return;disposed=true;lifetime.Cancel();

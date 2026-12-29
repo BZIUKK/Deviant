@@ -43,6 +43,25 @@ class Program
     var rankMemory=new AssetMemoryBudget(16L*1024*1024);var rank=CinematicSequenceDiscovery.Rank(Enumerable.Range(0,140).Select(i=>mixed with{ListStart=i}).ToArray(),GuidFor,rankMemory);
     if(rank.Ranked.Count!=128||rank.Qualified!=140||rank.Ranked[0].Entry.ListStart!=0||rank.Ranked[^1].Entry.ListStart!=127||rankMemory.UsedBytes!=0)throw new Exception("Bounded ranking order or ledger wrong.");
     try{_=CinematicSequenceDiscovery.Rank([mixed],GuidFor,rankMemory,new CancellationToken(true));throw new Exception("Ranking cancellation ignored.");}catch(OperationCanceledException){}
+    var cacheMemory=new AssetMemoryBudget(16L*1024*1024);using(var cache=new BoundedAlternateClipCache<ResourceIdentity,AssetMemoryBudget.Reservation>())
+    {
+      var a=new ResourceIdentity("source",123);var b=new ResourceIdentity("source",124);var foreign=new ResourceIdentity("foreign",123);
+      var first=await cache.AdmitAsync(a,_=>Task.FromResult(cacheMemory.Reserve(65536,"alternate fixture")));
+      if(cache.Count!=1||!ReferenceEquals(cache.Find(a),first)||cache.Find(foreign) is not null||cacheMemory.UsedBytes!=65536)throw new Exception("Alternate exact identity cache mismatch.");
+      var same=await cache.AdmitAsync(a,_=>throw new Exception("Already admitted exact clip reopened."));if(!ReferenceEquals(first,same))throw new Exception("Cached exact clip substituted.");
+      try{_=await cache.AdmitAsync(b,_=>{if(cacheMemory.UsedBytes!=0)throw new Exception("Old alternate retained during new admission.");throw new InvalidDataException("fixture refusal");});throw new Exception("Refused clip returned stale pose.");}catch(InvalidDataException){}
+      if(cache.Count!=0||cacheMemory.UsedBytes!=0||cache.Find(a) is not null)throw new Exception("Refused alternate retained old clip or budget.");
+      using(var cancel=new CancellationTokenSource())
+      {
+        try{_=await cache.AdmitAsync(b,_=>{var lease=cacheMemory.Reserve(32768,"alternate fixture");cancel.Cancel();return Task.FromResult(lease);},cancel.Token);throw new Exception("Cancelled alternate admitted.");}catch(OperationCanceledException){}
+      }
+      if(cache.Count!=0||cacheMemory.UsedBytes!=0)throw new Exception("Late cancelled alternate leaked.");
+      _=await cache.AdmitAsync(a,_=>Task.FromResult(cacheMemory.Reserve(16384,"alternate fixture")));
+      _=await cache.AdmitAsync(b,_=>{if(cacheMemory.UsedBytes!=0)throw new Exception("Cache exceeded single slot.");return Task.FromResult(cacheMemory.Reserve(32768,"alternate fixture"));});
+      if(cache.Count!=1||cache.Find(a) is not null||cacheMemory.UsedBytes!=32768)throw new Exception("Alternate eviction proof failed.");
+    }
+    if(cacheMemory.UsedBytes!=0)throw new Exception("Alternate cache disposal leaked.");
+    Console.WriteLine("PASS alternate cache exact identity, single slot eviction-before-load, refusal, late cancellation, budget cleanup.");
     Console.WriteLine("PASS rank metadata: full-width roles, distinct GUID, exact half-open overlap, conflicting unknown/ineligible action, cap and ledger.");
     Console.WriteLine("PASS pure exact role interval sweep: partial overlaps, half-open boundary, zero length, unknown role/end, capacity and cancellation; no archive opened.");exit=0;return;
    }
@@ -314,6 +333,12 @@ class Program
     Console.WriteLine($"Actual retained overlap discovery: {overlapRank.Qualified}/{overlapRank.WithActivity} lists with activity, {overlapRank.Visited} retained lists visited, {overlapRank.BoundedOmissions} bounded omissions, top {overlapRank.Ranked.Count}.");
     foreach(var rank in overlapRank.Ranked.Take(8))Console.WriteLine($"  candidate {rank.Entry.DisplayName} script={rank.Entry.Script.Ordinal} list={rank.Entry.ListStart} roles={rank.MaximumRoles} overlap={rank.OverlapSeconds:R}s roleSeconds={rank.RoleSeconds:R} previewRoleSeconds={rank.PreviewRoleSeconds:R}");
     var alternate=overlapRank.Ranked.FirstOrDefault(x=>x.OverlapSeconds>=1&&x.Entry.Script.Ordinal!=232613&&x.Entry.Script.Ordinal!=232195)??throw new Exception("No alternate role-overlap candidate.");Console.WriteLine($"Data-ranked alternate {alternate.Entry.DisplayName}: script={alternate.Entry.Script.Ordinal}, list={alternate.Entry.ListStart}");
+    if(alternate.Entry.Activity is {} alternateActivity)
+    {
+      var byAction=alternateActivity.Actions.ToDictionary(a=>a.ActionIndex);
+      var plan=CinematicIntervalSweep.Plan(alternateActivity.Actions.Select(a=>new CinematicIntervalSweep.Action(a.ActionIndex,a.RoleKey,a.Start,a.End)).ToArray(),alternateActivity.Start,alternateActivity.End);
+      foreach(var i in plan.Take(12))Console.WriteLine($"Alternate retained interval {i.Start:R}..{i.End:R}: "+string.Join(" | ",i.UniqueActions.Select(k=>{var c=byAction[k.Value];var row=c.ExactRow;var proof=row is null?null:cutCompatibility.ForAction(row,cutRegistry);return $"{row?.RoleName} key={k.Key:X16} action={k.Value} clip={row?.Clip?.Ordinal} rig={proof?.Pair.Container.Ordinal}:{proof?.Pair.RigId} eligible={row is not null&&c.DirectSegmentCandidate&&CinematicSequenceRequest.CandidateObjectGuid(row,cutRegistry,cutCompatibility) is not null}";})));
+    }
     if(cutIndex.CutsceneRetainedBytes>CinematicCutsceneCatalog.MaximumTotalRetainedBytes||cutIndex.CutsceneActivityBytes>CinematicCutsceneCatalog.MaximumActivityBytes||cutEntries.Count>CinematicCutsceneCatalog.MaximumLists)throw new Exception("Optional cutscene limits exceeded.");
     byCutscene.IsChecked=true;
     if(!library.IsCutsceneFirst||!cutsceneCoverage.Text.Contains("Not every game cutscene")||cutsceneList.Items.Count>128||preview.IsEnabled)throw new Exception("Cutscene mode initial coverage/paging failed.");
@@ -356,9 +381,44 @@ class Program
             using var direct=actor.Clip.CreateFrame(time,true,ct);foreach(var (key,p) in slot.Pose.Primitives){var q=direct.Primitives[key];if(p.Positions.Count!=q.Positions.Count||p.Positions.Zip(q.Positions).Any(v=>v.First!=v.Second||!float.IsFinite(v.First.X)||!float.IsFinite(v.First.Y)||!float.IsFinite(v.First.Z)))throw new Exception("Alternate actual source vertex mismatch.");}
           }
         }
-        await using var window=new CutsceneSequencePreviewWindow(seq,null,ct,(i,s,t)=>{t.ThrowIfCancellationRequested();if(!ReferenceEquals(s,seq.Actors[i].Model))throw new Exception("Wrong alternate displayed model.");return Task.CompletedTask;},(i,p,t)=>{t.ThrowIfCancellationRequested();return Task.FromResult(true);});
+        var initialModels=seq.Actors.Select(a=>a.Model).ToArray();double nextBoundary=13.5999990234375,nextEnd=24.266666015625;
+        if(args.Contains("--lazy-alternate"))
+        {
+          var retained=alternate.Entry.Activity!.Actions.Where(a=>a.ActionIndex is 13 or 45).OrderBy(a=>a.ActionIndex).ToArray();
+          if(retained.Length!=2||retained[0].ExactRow?.Clip?.Ordinal!=274051||retained[1].ExactRow?.Clip?.Ordinal!=274049||retained.Any(a=>a.Start!=nextBoundary||a.End!=nextEnd))throw new Exception("Exact observed alternate actions changed; do not substitute.");
+          if(seq.VerifiedAlternateCoverage.Count!=0||seq.Actors.Any(a=>a.RetainedAlternateClipCount!=0))throw new Exception("Alternate clips eagerly loaded before seek.");
+          try{using var cancelled=await seq.SampleStoredClockAsync(nextBoundary,new CancellationToken(true));throw new Exception("Precancelled lazy seek admitted.");}catch(OperationCanceledException){}
+          if(seq.Actors.Any(a=>a.RetainedAlternateClipCount!=0))throw new Exception("Precancelled seek retained alternate.");
+          foreach(double t in new[]{nextBoundary,(nextBoundary+nextEnd)*.5,Math.BitDecrement(nextEnd)})
+          {
+            using var frame=await seq.SampleStoredClockAsync(t-seq.KnownStart,ct);
+            if(!frame.HasQualifiedActors||frame.TimelineSeconds!=t)throw new Exception("Exact adjacent alternate interval refused.");
+            for(int i=0;i<seq.Actors.Count;i++)
+            {
+              var actor=seq.Actors[i];var slot=frame.Slots[i]??throw new Exception("Exact alternate slot absent.");var expected=retained.Single(a=>a.RoleKey==actor.Request.Action.Keys.Primary);
+              if(slot.ActionIndex!=expected.ActionIndex||slot.Clip!=expected.ExactRow!.Clip||!ReferenceEquals(initialModels[i],actor.Model)||actor.RetainedAlternateClipCount!=1)throw new Exception("Alternate source/model substitution.");
+              var admitted=actor.FindAdmittedAlternate(slot.ActionIndex,slot.Clip)??throw new Exception("Exact admitted alternate source unavailable.");
+              using var direct=admitted.CreateFrame(slot.SourceSeconds,true,ct);foreach(var (key,p) in slot.Pose.Primitives){var q=direct.Primitives[key];if(p.Positions.Count!=q.Positions.Count||p.Positions.Zip(q.Positions).Any(v=>v.First!=v.Second||!float.IsFinite(v.First.X)||!float.IsFinite(v.First.Y)||!float.IsFinite(v.First.Z)))throw new Exception("Alternate independent source vertices differ.");}
+            }
+          }
+          if(seq.VerifiedAlternateCoverage.Count!=2||seq.VerifiedAlternateCoverage.Any(i=>i.Start!=nextBoundary||i.End!=nextEnd))throw new Exception("Exact alternate source coverage not retained.");
+          using(var back=await seq.SampleStoredClockAsync(Math.BitDecrement(nextBoundary)-seq.KnownStart,ct))
+            if(!back.HasQualifiedActors||back.Slots.Where((s,i)=>s?.Clip!=seq.Actors[i].Request.Clip).Any())throw new Exception("Backward seek retained stale alternate source.");
+          Console.WriteLine($"PASS exact adjacent lazy mCyc_2 transition {nextBoundary:R}..{nextEnd:R}, clips274051/274049, exact finite vertices, same retained actor meshes and one alternate each.");
+        }
+        bool holdAlternate=false;var enteredAlternate=new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);var releaseAlternate=new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        await using var window=new CutsceneSequencePreviewWindow(seq,null,ct,(i,s,t)=>{t.ThrowIfCancellationRequested();if(!ReferenceEquals(s,seq.Actors[i].Model))throw new Exception("Wrong alternate displayed model.");return Task.CompletedTask;},async(i,p,t)=>{if(holdAlternate&&i==1){enteredAlternate.TrySetResult();await releaseAlternate.Task;}t.ThrowIfCancellationRequested();return true;});
         await window.InitializeAsync();await window.SeekAsync(seq.Start-seq.KnownStart+seq.Duration*.75);await window.SeekAsync(seq.Start-seq.KnownStart+seq.Duration*.25);
         if(window.IsVisible||window.PublicationPending||window.PublishedSourceSeconds.Count!=seq.Actors.Count)throw new Exception("Alternate hidden shared clock not published.");
+        if(args.Contains("--lazy-alternate")){await window.SeekAsync(nextBoundary-seq.KnownStart);if(window.PublicationPending||window.PublishedActorClips.Select(i=>i?.Ordinal).Order().SequenceEqual(new long?[]{274049,274051})==false)throw new Exception("Shared window did not publish alternate clip identities.");await window.SeekAsync(Math.BitDecrement(nextBoundary)-seq.KnownStart);if(window.PublicationPending||window.PublishedActorClips.Select(i=>i?.Ordinal).Order().SequenceEqual(new long?[]{274065,274067})==false)throw new Exception("Shared window retained stale alternate across backward seek.");holdAlternate=true;var pendingAlternate=window.SeekAsync(nextBoundary-seq.KnownStart);
+          try
+          {
+            await enteredAlternate.Task.WaitAsync(TimeSpan.FromSeconds(5));if(!window.PublicationPending||window.PublishedActorClips.Any(c=>c is not null))throw new Exception("Partial alternate frame published before all actors.");
+            holdAlternate=false;var backward=window.SeekAsync(Math.BitDecrement(nextBoundary)-seq.KnownStart);releaseAlternate.TrySetResult();await Task.WhenAll(pendingAlternate,backward);
+          }
+          finally{releaseAlternate.TrySetResult();}
+          if(window.PublicationPending||!window.PublishedActorClips.Select(i=>i?.Ordinal).Order().SequenceEqual(new long?[]{274065,274067})||!window.PublishedActorActions.Order().SequenceEqual(new int?[]{12,44}))throw new Exception("Late alternate upload overwrote backward primary frame.");
+          Console.WriteLine("PASS shared hidden preview adjacent clip boundary, delayed alternate cancellation and backward exact published clip/action identities.");}
         qualifiedAlternate=true;Console.WriteLine($"PASS data-derived alternate actual preview {seq.Name}, {seq.Start:R}..{seq.End:R}: {string.Join(" + ",seq.Actors.Select(a=>$"{a.Label} clip={a.Request.Clip.Ordinal} rig={a.Request.SourceRig.Ordinal}"))}, independently matched source vertices and backward clock.");
       };
       try{cutsceneList.SelectedItem=null;cutsceneList.SelectedItem=cutsceneList.Items.Cast<CinematicAnimationLibraryView.CutsceneChoice>().Single(r=>ReferenceEquals(r.Entry,alternate.Entry));var button=(Button)library.FindName("PreviewCutscene");if(!button.IsEnabled)throw new Exception("Ranked alternate button unavailable.");button.RaiseEvent(new RoutedEventArgs(Button.ClickEvent));while(library.IsProcessing)await Task.Delay(20);if(!qualifiedAlternate)throw new Exception("Ranked alternate actual admission refused: "+library.ActivityStatus);}
