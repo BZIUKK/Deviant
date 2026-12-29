@@ -8,6 +8,8 @@ public sealed record MovieTimelineLinkedAction(MovieTimelineAction Action,
     ReferenceResolution? AnimationResolution)
 {
     public ReferenceResolution? SoundResolution { get; init; }
+    public ReferenceResolution? ParameterRtpcResolution { get; init; }
+    public ReferenceResolution? ParameterEntityComponentResolution { get; init; }
     public MovieAliasResolution? PrimaryAlias { get; init; }
     public MovieAliasResolution? SecondaryAlias { get; init; }
 }
@@ -55,6 +57,8 @@ public sealed class MovieTimelineInspector
                 aliases=new(false,"Optional alias trailer unavailable: "+error.Message,[]);
             }
         }
+        ReferenceResolution? Typed(MovieTypedReference value)=>value.Type!=0&&value.Id!=0?
+            resolver.Resolve(new(IdentifierNamespace.Archive,value.Id.ToString(System.Globalization.CultureInfo.InvariantCulture),identity,value.Type)):null;
         var results=new List<MovieTimelineLinkedAction>(document.Actions.Count);
         foreach(var action in document.Actions)
         {
@@ -69,7 +73,9 @@ public sealed class MovieTimelineInspector
             }
             results.Add(new(action,resolution)
             {
-                SoundResolution=action.SoundControl is {} sound&&sound.SourceReference.Type!=0&&sound.SourceReference.Id!=0?resolver.Resolve(new(IdentifierNamespace.Archive,sound.SourceReference.Id.ToString(System.Globalization.CultureInfo.InvariantCulture),identity,sound.SourceReference.Type)):null,
+                SoundResolution=action.SoundControl is {} sound?Typed(sound.SourceReference):null,
+                ParameterRtpcResolution=action.ParameterControl is {} parameter?Typed(parameter.SoundRtpc):null,
+                ParameterEntityComponentResolution=action.ParameterControl is {} parameter2?Typed(parameter2.EntityAsSoundComponent):null,
                 PrimaryAlias=action.StoredAliasKeys is {} keys?aliases?.Resolve(keys.Primary):null,
                 SecondaryAlias=action.StoredAliasKeys is {} keys2?aliases?.Resolve(keys2.Secondary):null
             });

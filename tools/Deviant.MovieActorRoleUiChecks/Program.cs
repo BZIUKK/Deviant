@@ -25,10 +25,13 @@ class Program
     var status=(TextBlock)timeline.FindName("MovieStatus");var rows=(DataGrid)timeline.FindName("ActionRows");
     async Task Inspect(){inspect.RaiseEvent(new RoutedEventArgs(Button.ClickEvent));for(int i=0;!inspect.IsEnabled&&i<300;i++)await Task.Delay(20);if(!inspect.IsEnabled)throw new Exception("Timeline inspector timed out");}
     ordinal.Text="238101";start.Text="543";end.Text="3571";await Inspect();
-    if(rows.ItemsSource is not null||!status.Text.Contains("Unsupported movie action class"))throw new Exception("Strict timeline incorrectly accepted unknown action");
+    if(rows.ItemsSource is not null||!status.Text.Contains("Truncated movie record"))throw new Exception("Strict timeline incorrectly accepted truncated parameter action");
     partial.IsChecked=true;await Inspect();
     var actual=(rows.ItemsSource??throw new Exception("Timeline rows unavailable")).Cast<MovieTimelineInspectionView.ActionRow>().ToArray();
     if(actual.Length!=9||actual[0].ActionClass!="TIME_CONTROL_ACTION"||!actual[0].Parameters.Contains("RatioTarget 0.200000003")||actual[0].SourceExtent!="[614, 823)"||actual[1].SourceExtent!="[823, 1195)"||!actual[1].Reference.StartsWith("2033:38257")||actual[5].ActionClass!="MOVIE_PLAY_SOUND_ACTION"||!actual[5].Reference.Contains("1023:15137")||!actual[5].Parameters.Contains("BRICK_VOLUME")||actual[5].SourceExtent!="[2307, 2621)"||!status.Text.Contains("9/22")||!status.Text.Contains("3563")||!status.Text.Contains("Remaining declared actions are unknown"))throw new Exception("Actual bounded chase timeline row/status mismatch: "+status.Text+" first "+actual.FirstOrDefault());
+    end.Text="7725";partial.IsChecked=false;await Inspect();
+    var full=(rows.ItemsSource??throw new Exception("Full chase rows unavailable")).Cast<MovieTimelineInspectionView.ActionRow>().ToArray();
+    if(full.Length!=22||!status.Text.Contains("22/22")||status.Text.Contains("Stopped before")||full[9].ActionClass!="PLAY_PARAMETER_CONTROL_ACTION"||full[9].Reference!="1025:170 → archive ordinal 238105"||full[9].SourceExtent!="[3563, 3864)"||full[10].SourceExtent!="[3864, 4165)"||!full[9].Parameters.Contains("CURVE_RTPC Value, 3 keys")||!full[9].Parameters.Contains("Pos(0, 60)")||!full[9].Parameters.Contains("Entity 0x52A71CF706209D89")||!full[9].Parameters.Contains("EntityAsSoundComponent absent (0:0)"))throw new Exception("Actual full chase parameter curve UI mismatch: "+status.Text+" row "+full.ElementAtOrDefault(9));
     ordinal.Text="9187";start.Text="282";end.Text="1268";partial.IsChecked=false;await Inspect();
     if((rows.ItemsSource??throw new Exception("Timeline rows unavailable")).Cast<MovieTimelineInspectionView.ActionRow>().Count()!=3||!status.Text.Contains("3/3"))throw new Exception("Existing exact SWAT list regressed");
     ordinal.Text="232613";start.Text="513";end.Text="849";partial.IsChecked=false;await Inspect();

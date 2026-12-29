@@ -16,6 +16,8 @@ public sealed record MovieSoundParameter(byte StoredFlag,string? StoredParameter
 public sealed record MovieSoundControl(MovieTypedReference SourceReference,ReadOnlyMemory<byte> RawFixedFields,IReadOnlyList<MovieSoundParameter> Parameters,int PayloadOffset);
 public sealed record MovieScriptTop(string? StringId,int PayloadOffset);
 public sealed record MovieScriptCondition(ulong RawConditionKey1,ulong RawConditionKey2,int PayloadOffset);
+public sealed record MovieCurveKey(float PositionTime,float PositionValue,float TanInTime,float TanInValue,float TanOutTime,float TanOutValue);
+public sealed record MovieParameterControl(int StoredDurationRaw,uint UnknownWord,MovieTypedReference SoundRtpc,MovieTypedReference EntityAsSoundComponent,ulong EntityKey,byte UseCurrentValueRaw,byte UnknownByte,byte CurveFlagRaw,string? CurveName,IReadOnlyList<MovieCurveKey> CurveKeys,int PayloadOffset);
 public sealed record MovieTimelineBlock(int Index,int Offset,uint? ClassId,uint? Sections,string Diagnostic);
 public sealed record MovieTimelineAction(int Index,int StartOffset,int EndOffset,uint ClassId,string NativeClass,
     uint SectionCount,float StoredStart,float StoredMiddleUnknown,float StoredEnd,
@@ -26,6 +28,7 @@ public sealed record MovieTimelineAction(int Index,int StartOffset,int EndOffset
     public MovieSoundControl? SoundControl { get; init; }
     public MovieScriptTop? ScriptTop { get; init; }
     public MovieScriptCondition? ScriptCondition { get; init; }
+    public MovieParameterControl? ParameterControl { get; init; }
     // The role of the second alias varies; preserve both values without assuming scene or attachment semantics.
     public MovieAnimationAliasKeys? StoredAliasKeys { get; init; }
     // ANIM v15 runtime+0x118, named MotionGraphSource by the native property writer.
@@ -45,7 +48,7 @@ public sealed record MovieTimelineDocument(int MovieOffset,int ListOffset,int Li
 /// <summary>
 /// Exact contiguous MOV_MISC v7/MOV_ELEM v1 subset, no tag scans.
 /// Qualified native classes: MOVIE_PLAY_ANIM_ACTION, MOVIE_GO_TO_MOVIE_CONDITION, TIME_CONTROL_ACTION,
-/// PLAY_SCRIPT_TOP, MOVIE_SCRIPT_CONDITION and the qualified empty nested-curve subset of MOVIE_PLAY_SOUND_ACTION.
+/// PLAY_SCRIPT_TOP, MOVIE_SCRIPT_CONDITION, PLAY_PARAMETER_CONTROL_ACTION and the qualified empty nested-curve subset of MOVIE_PLAY_SOUND_ACTION.
 /// Serialized field widths proven by native callbacks; middle field/sentinels and
 /// time units are not asserted. No playback semantics or unknown-class skipping.
 /// </summary>
@@ -131,6 +134,7 @@ public sealed class MovieTimelineReader
                 0xfbd when sections==6=>"MOVIE_PLAY_SOUND_ACTION",
                 0x1195 when sections==6=>"PLAY_SCRIPT_TOP",
                 0x10f7 when sections==6=>"MOVIE_SCRIPT_CONDITION",
+                0x1250 when sections==6=>"PLAY_PARAMETER_CONTROL_ACTION",
                 _=>throw new InvalidDataException($"Unsupported movie action class 0x{cls:X} / {sections} sections at byte {start}.")
         };
         c.Tag("COM_CONT"u8,6);c.Zero(4,"nested COM_CONT references");
@@ -147,11 +151,12 @@ public sealed class MovieTimelineReader
         var soundControl=cls==0xfbd?ReadSoundControl(c,token):null;
         var scriptTop=cls==0x1195?ReadScriptTop(c):null;
         var scriptCondition=cls==0x10f7?ReadScriptCondition(c):null;
+        var parameterControl=cls==0x1250?ReadParameterControl(c,token):null;
         var dur=to-from;
         float? duration=from>=0&&to>=from&&float.IsFinite(dur)?dur:null;
         return new(index,start,c.Position,cls,label,sections,from,middle,to,duration,animation?.Reference,
                 data.AsMemory(start,c.Position-start))
-                {StoredScriptName=scriptName,StoredAliasKeys=animation?.Keys,MotionGraphSource=animation?.Graph,MotionGraphSourceOffset=animation?.GraphOffset,TimeControl=timeControl,SoundControl=soundControl,ScriptTop=scriptTop,ScriptCondition=scriptCondition};
+                {StoredScriptName=scriptName,StoredAliasKeys=animation?.Keys,MotionGraphSource=animation?.Graph,MotionGraphSourceOffset=animation?.GraphOffset,TimeControl=timeControl,SoundControl=soundControl,ScriptTop=scriptTop,ScriptCondition=scriptCondition,ParameterControl=parameterControl};
 
     }
     private static string? OptionalText(ReadOnlySpan<byte> bytes)
@@ -170,6 +175,29 @@ public sealed class MovieTimelineReader
         c.Tag("SCPTCOND"u8,2);var offset=c.Position;
         // Native v2 reader 0x140B94A30; the stored pair is not a typed archive reference.
         return new(BinaryPrimitives.ReadUInt64LittleEndian(c.Take(8)),BinaryPrimitives.ReadUInt64LittleEndian(c.Take(8)),offset);
+    }
+    private static MovieParameterControl ReadParameterControl(Cursor c,CancellationToken token)
+    {
+        c.Tag("PPCA_CHK"u8,6);var offset=c.Position;
+        // Native v6 reader 0x140AD83A0: fixed fields and two distinct typed holders.
+        var duration=unchecked((int)c.Word());var unknown=c.Word();
+        var rtpc=new MovieTypedReference(c.Word(),c.Word());var component=new MovieTypedReference(c.Word(),c.Word());
+        var entity=BinaryPrimitives.ReadUInt64LittleEndian(c.Take(8));
+        var current=c.Take(1)[0];var raw=c.Take(1)[0];var flag=c.Take(1)[0];
+        string? name=null;IReadOnlyList<MovieCurveKey> keys=[];
+        if(flag==1)
+        {
+            name=OptionalText(c.String());var count=c.Count("PPCA_CHK curve keys");
+            // Native counted collection 0x140601490 calls 0x1405E7030 for six floats per key.
+            // Native property writer 0x1405E6CD0 labels Pos, TanIn, TanOut (Time, Value).
+            var list=new List<MovieCurveKey>(count);
+            for(var i=0;i<count;i++)
+            {
+                token.ThrowIfCancellationRequested();list.Add(new(c.Finite(),c.Finite(),c.Finite(),c.Finite(),c.Finite(),c.Finite()));
+            }
+            keys=list.AsReadOnly();
+        }
+        return new(duration,unknown,rtpc,component,entity,current,raw,flag,name,keys,offset);
     }
     private static MovieTimeControl ReadTimeControl(Cursor c)
     {

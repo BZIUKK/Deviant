@@ -58,9 +58,9 @@ public partial class MovieTimelineInspectionView : UserControl
     private static string F(float value)=>value.ToString("G9",CultureInfo.InvariantCulture);
     private static string Link(MovieTimelineLinkedAction linked)
     {
-        var reference=linked.Action.AnimationReference??linked.Action.SoundControl?.SourceReference;
+        var reference=linked.Action.AnimationReference??linked.Action.SoundControl?.SourceReference??linked.Action.ParameterControl?.SoundRtpc;
         if(reference is not {} typed)return "-";
-        var resolved=linked.Action.SoundControl is not null?linked.SoundResolution:linked.AnimationResolution;
+        var resolved=linked.Action.ParameterControl is not null?linked.ParameterRtpcResolution:linked.Action.SoundControl is not null?linked.SoundResolution:linked.AnimationResolution;
         var prefix=$"{typed.Type}:{typed.Id}";
         return resolved is {Status:ReferenceStatus.Unique,Candidates.Count:1} resolution ?
             $"{prefix} → archive ordinal {resolution.Candidates[0].Ordinal}" :
@@ -89,12 +89,22 @@ public partial class MovieTimelineInspectionView : UserControl
         };
         return $"0x{nested.Key:X16} / Context: {contextLabel}";
     }
-    private static string Parameters(MovieTimelineAction a)=>a.TimeControl is {} t?
+    private static string Parameters(MovieTimelineLinkedAction linked)=>ParametersCore(linked.Action,linked);
+    private static string ParametersCore(MovieTimelineAction a,MovieTimelineLinkedAction linked)=>a.TimeControl is {} t?
         $"Duration {F(t.StoredDuration)}; FadeInTime {F(t.FadeInTime)}; FadeOutTime {F(t.FadeOutTime)}; RatioTarget {F(t.RatioTarget)}; UseSystemTime raw {t.UseSystemTimeRaw}; RatioVariable keys 0x{t.RatioVariableKey1:X16} / 0x{t.RatioVariableKey2:X16} (not archive identities)":
         a.SoundControl is {} sound?$"Raw fixed fields {sound.RawFixedFields.Length} bytes; parameters {sound.Parameters.Count}: "+string.Join("; ",sound.Parameters.Select(p=>$"{p.StoredParameterName??"unknown"}/{p.StoredLabel??"unknown"}, flag {p.StoredFlag}, raw 0x{p.RawValue:X8}, nested {p.NestedCurveCount?.ToString()??"absent"}")):
         a.ScriptTop is {} top?$"StringID: {top.StringId??"unknown text"} (stored marker, no execution)":
         a.ScriptCondition is {} condition?$"Condition keys 0x{condition.RawConditionKey1:X16} / 0x{condition.RawConditionKey2:X16} (raw stored identifiers; not evaluated)":
+        a.ParameterControl is {} parameter?ParameterSummary(parameter,linked):
         a.MotionGraphSource is {} g?$"MotionGraphSource {g.Type}:{g.Id}":"-";
+    private static string ParameterSummary(MovieParameterControl p,MovieTimelineLinkedAction linked)
+    {
+        var component=p.EntityAsSoundComponent;
+        string componentLabel=component.Type==0&&component.Id==0?"absent (0:0)":$"{component.Type}:{component.Id} / "+(linked.ParameterEntityComponentResolution is {Status:ReferenceStatus.Unique,Candidates.Count:1} r?$"archive ordinal {r.Candidates[0].Ordinal}":linked.ParameterEntityComponentResolution?.Status.ToString()??"unresolved");
+        string points=string.Join("; ",p.CurveKeys.Take(8).Select(k=>$"Pos({F(k.PositionTime)}, {F(k.PositionValue)}) TanIn({F(k.TanInTime)}, {F(k.TanInValue)}) TanOut({F(k.TanOutTime)}, {F(k.TanOutValue)})"));
+        if(p.CurveKeys.Count>8)points+=$"; {p.CurveKeys.Count-8} further stored keys";
+        return $"Stored duration raw {p.StoredDurationRaw}; unknown word 0x{p.UnknownWord:X8}; Entity 0x{p.EntityKey:X16} (stored key); EntityAsSoundComponent {componentLabel}; UseCurrentValue raw {p.UseCurrentValueRaw}; unknown byte {p.UnknownByte}; curve flag {p.CurveFlagRaw}; CURVE_RTPC {p.CurveName??"unavailable"}, {p.CurveKeys.Count} keys (raw units): {points}";
+    }
     private void Render(MovieTimelineInspection result)
     {
         var d=result.Document;
@@ -105,7 +115,7 @@ public partial class MovieTimelineInspectionView : UserControl
             item.Action.StoredDuration is {} duration?F(duration):"— (sentinel/invalid interval)",Link(item),item.Action.StoredScriptName??"",
             Alias(item.PrimaryAlias,item.Action.StoredAliasKeys?.Primary),Alias(item.SecondaryAlias,item.Action.StoredAliasKeys?.Secondary),
             AliasTarget(item.PrimaryAlias),AliasTarget(item.SecondaryAlias),
-            $"[{result.RangeStart+item.Action.StartOffset}, {result.RangeStart+item.Action.EndOffset})",Parameters(item.Action))).ToArray();
+            $"[{result.RangeStart+item.Action.StartOffset}, {result.RangeStart+item.Action.EndOffset})",Parameters(item))).ToArray();
         if(result.AliasEvidence is {} aliases)MovieStatus.Text+=" "+aliases.Diagnostic;
         var finite=result.Actions.Where(a=>a.Action.StoredDuration.HasValue).ToArray();
         if(finite.Length==0){TimelineStatus.Text="No qualified finite intervals to plot.";return;}

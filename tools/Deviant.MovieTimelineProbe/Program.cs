@@ -8,12 +8,12 @@ var reader=new MovieTimelineReader();
 var passed=0;
 void Check(bool v,string name){if(!v)throw new InvalidOperationException(name);Console.WriteLine($"PASS {name}");passed++;}
 void Reject(Action a,string name){try{a();}catch(InvalidDataException){Check(true,name);return;}throw new InvalidOperationException(name);}
-byte[] Fixture(uint cls=0x10bf,float end=3,bool optional=false,uint graphType=0,uint graphId=0,uint soundNestedCount=0,bool unknownTopName=false)
+byte[] Fixture(uint cls=0x10bf,float end=3,bool optional=false,uint graphType=0,uint graphId=0,uint soundNestedCount=0,bool unknownTopName=false,byte curveFlag=1,uint curveCount=2,bool curveNonfinite=false)
 {
  using var m=new MemoryStream();using var w=new BinaryWriter(m);
  void T(ReadOnlySpan<byte> t,uint v){w.Write(t);w.Write(v);}
  T("MOV_MISC"u8,7);w.Write(0u);w.Write(new byte[29]);
- T("MOV_ELEM"u8,1);w.Write(1u);w.Write(cls);w.Write(cls is 0xfba or 0xfd8 or 0xfbd or 0x1195 or 0x10f7?6u:5u);
+ T("MOV_ELEM"u8,1);w.Write(1u);w.Write(cls);w.Write(cls is 0xfba or 0xfd8 or 0xfbd or 0x1195 or 0x10f7 or 0x1250?6u:5u);
  T("COM_CONT"u8,6);w.Write(0u);T("LOADCONT"u8,2);
  T("SCRIPT  "u8,5);w.Write(1u);w.Write((byte)255);w.Write(new byte[5]);
  T("SC_FRM_W"u8,0);w.Write(new byte[12]);T("MOVIEABC"u8,6);
@@ -29,6 +29,7 @@ byte[] Fixture(uint cls=0x10bf,float end=3,bool optional=false,uint graphType=0,
  if(cls==0xfbd){T("MSA_CHK_"u8,19);w.Write(1023u);w.Write(15137u);w.Write(new byte[67]);w.Write(1u);w.Write((byte)1);w.Write(12u);w.Write("BRICK_VOLUME"u8);w.Write(soundNestedCount);w.Write(0xA388D5F5u);w.Write(12u);w.Write("BRICK_VOLUME"u8);}
  if(cls==0x1195){T("MPST_CHK"u8,2);if(unknownTopName){w.Write(2u);w.Write(new byte[]{0xff,0xfe});}else{w.Write(12u);w.Write("TopOverThere"u8);}}
  if(cls==0x10f7){T("SCPTCOND"u8,2);w.Write(0x20664C1F33DD2617ul);w.Write(0x8B274BDE352E90D5ul);}
+ if(cls==0x1250){T("PPCA_CHK"u8,6);w.Write(35133);w.Write(1u);w.Write(1025u);w.Write(170u);w.Write(0u);w.Write(0u);w.Write(0x52A71CF706209D89ul);w.Write((byte)0);w.Write((byte)1);w.Write(curveFlag);if(curveFlag==1){w.Write(5u);w.Write("Value"u8);w.Write(curveCount);for(var i=0;i<Math.Min(curveCount,3);i++){w.Write(i==0&&curveNonfinite?float.NaN:i*10f);w.Write(60f+i*20f);w.Write(-5f);w.Write(-6f);w.Write(5f);w.Write(6f);}}}
  w.Flush();return m.ToArray();
 }
 var sample=Fixture();var doc=reader.Decode(4288,sample,0);
@@ -75,6 +76,14 @@ Reject(()=>reader.Decode(4288,topFixture[..^1],0),"truncated top string rejected
 foreach(var (data,tag) in new[]{(topFixture,"MPST_CHK"),(conditionFixture,"SCPTCOND")})
 {var bad=(byte[])data.Clone();int at=bad.AsSpan().IndexOf(System.Text.Encoding.ASCII.GetBytes(tag));BinaryPrimitives.WriteUInt32LittleEndian(bad.AsSpan(at+8),1);Reject(()=>reader.Decode(4288,bad,0),"unqualified legacy "+tag+" version rejected");}
 var contiguous=topFixture.Concat(conditionFixture[61..]).Concat(Fixture(cls:0xfba)[61..]).Concat(Fixture(cls:0xdead)[61..]).ToArray();BinaryPrimitives.WriteUInt32LittleEndian(contiguous.AsSpan(57),4);var three=reader.DecodePrefix(4288,contiguous,0);Check(three.Actions.Count==3&&three.Actions[0].EndOffset==three.Actions[1].StartOffset&&three.Actions[1].EndOffset==three.Actions[2].StartOffset&&!three.Complete&&three.BlockedAction is {Index:3,ClassId:0xdead},"exact top+condition+animation contiguous prefix stops unknown without resync");
+var ppcaFixture=Fixture(cls:0x1250);Check(reader.Decode(4288,ppcaFixture,0).Actions.Single().NativeClass=="PLAY_PARAMETER_CONTROL_ACTION","native v6 parameter control action exact framed curve");
+var parameter=reader.Decode(4288,ppcaFixture,0).Actions.Single();
+Check(parameter.ParameterControl is {StoredDurationRaw:35133,UnknownWord:1,SoundRtpc:{Type:1025,Id:170},EntityAsSoundComponent:{Type:0,Id:0},EntityKey:0x52A71CF706209D89,UseCurrentValueRaw:0,UnknownByte:1,CurveFlagRaw:1,CurveName:"Value"}&&parameter.ParameterControl.CurveKeys.Count==2&&parameter.ParameterControl.CurveKeys[1]==new MovieCurveKey(10,80,-5,-6,5,6)&&parameter.EndOffset==ppcaFixture.Length&&parameter.AnimationReference is null,"exact full PPCA fixed fields, typed holders, raw key, six named curve floats and end extent");
+var absentCurve=reader.Decode(4288,Fixture(cls:0x1250,curveFlag:2),0).Actions.Single().ParameterControl;Check(absentCurve is {CurveFlagRaw:2,CurveName:null,CurveKeys.Count:0},"native non-one curve flag preserves raw byte without inventing data");
+Check(reader.Decode(4288,Fixture(cls:0x1250,curveCount:0),0).Actions.Single().ParameterControl is {CurveFlagRaw:1,CurveName:"Value",CurveKeys.Count:0},"explicit present empty curve distinct from absent");
+Reject(()=>reader.Decode(4288,ppcaFixture[..^1],0),"truncated PPCA curve rejected");Reject(()=>reader.Decode(4288,Fixture(cls:0x1250,curveCount:10001),0),"PPCA curve count cap enforced");Reject(()=>reader.Decode(4288,Fixture(cls:0x1250,curveNonfinite:true),0),"nonfinite PPCA curve field rejected");
+var oldPPCA=(byte[])ppcaFixture.Clone();int ptag=oldPPCA.AsSpan().IndexOf("PPCA_CHK"u8);BinaryPrimitives.WriteUInt32LittleEndian(oldPPCA.AsSpan(ptag+8),5);Reject(()=>reader.Decode(4288,oldPPCA,0),"unqualified legacy PPCA version rejected");
+var withNext=ppcaFixture.Concat(Fixture(cls:0x1195)[61..]).Concat(Fixture(cls:0xdead)[61..]).ToArray();BinaryPrimitives.WriteUInt32LittleEndian(withNext.AsSpan(57),3);var ppcaPrefix=reader.DecodePrefix(4288,withNext,0);Check(ppcaPrefix.Actions.Count==2&&ppcaPrefix.Actions[0].EndOffset==ppcaPrefix.Actions[1].StartOffset&&ppcaPrefix.BlockedAction is {Index:2,ClassId:0xdead},"exact PPCA end advances only to contiguous qualified next frame and stops unknown");
 var reference=action.AnimationReference!.Value;
 Check(MovieTimelineReader.ResolveAnimation(reference,"idx",[new("idx",1,2033,42),new("idx",2,2212,42),new("other",3,2033,42)]).Candidates.Single().Ordinal==1,"typed unique excludes wrong namespace/type");
 Check(MovieTimelineReader.ResolveAnimation(reference,"idx",[]).Status==MovieReferenceStatus.Missing,"missing typed candidate");
