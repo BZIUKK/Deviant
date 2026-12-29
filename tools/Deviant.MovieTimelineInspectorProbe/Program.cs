@@ -1,6 +1,8 @@
 using Deviant.Archives;
 using Deviant.Assets;
 using Deviant.Browser;
+using Deviant.Core;
+using System.Security.Cryptography;
 using Deviant.Formats.Narrative;
 using System.Text.Json;
 
@@ -101,8 +103,8 @@ Console.WriteLine(JsonSerializer.Serialize(new{Ordinal=232613,condition=conditio
 var funFairEvent=await inspector.ReadAsync(snapshot,funFair,16919,Math.Min(funFairRow.StoredSize,16919+1024*1024L),allowPrefix:true);
 var camera=funFairEvent.Actions.First().Action;
 Assert(funFairEvent.Document.StoredMovieName=="LookForFunFair"&&funFairEvent.Document.DeclaredActionCount==86&&
- funFairEvent.Actions.Count==21&&funFairEvent.Document.BlockedAction is {Index:21,ClassId:0x1045} block&&block.Offset+16919==25595,
- "actual LookForFunFair exact 21/86 contiguous; stops before class1045 at25595");
+ funFairEvent.Actions.Count==86&&funFairEvent.Document.Complete&&funFairEvent.Document.BlockedAction is null&&funFairEvent.Document.ListEnd+16919==60241,
+ "actual LookForFunFair all86/86 exact contiguous ends at60241");
 Assert(camera.StartOffset+16919==16994&&camera.EndOffset+16919==17220&&camera.StoredScriptName=="CamSys Event"&&
  camera.CameraSystemEvent is {TagExpressionText:"introparc",CamSysInterpolationRaw:0,UseZoningRaw:0,HelperVersion:3,Mode:0,AngleYaw:0,AnglePitch:0,SnapToQuarterRaw:0,QuarterAngleOffset:0} ev&&
  ev.PayloadOffset+16919==17171&&ev.GlobalPosComponents.Count==4&&ev.GlobalPosComponents.All(v=>v==0)&&ev.TagExpression.Span.SequenceEqual("introparc"u8)&&
@@ -140,7 +142,8 @@ Assert(marcheAction.StartOffset+16919==21594&&marcheAction.EndOffset+16919==2415
  marche.Secondary.Select(s=>s.CurveBlock.Name).SequenceEqual(new[]{"RIM","MOON","FILL"})&&marche.Secondary.All(s=>s.HelperVersion==11),
  "actual MARCHE2 exact stored shot UUID/name, ten channels/18 keys, sample positions/time values and three secondary groups");
 var signatures=new byte[]{0x40,0x12,0,0,6,0,0,0,0x43,0x4f,0x4d,0x5f,0x43,0x4f,0x4e,0x54};
-int quakeTotal=0;
+int quakeTotal=0,smoothTotal=0;
+int cutsceneLists=0,cutscenePartial=0,cutsceneExactRefs=0;
 int qualifiedCurves=0,constantCurves=0,emptyCurves=0,relativeShots=0;
 int fxTotal=0,shotTotal=0,shotEntries=0,primaryCurves=0,primaryKeys=0,secondaryGroups=0,secondaryCurves=0,secondaryKeys=0,shotAnchors=0,shotStandaloneZero=0;
 foreach(var (ordinal,expected,expectedSha) in new[]{(232613,7,"75e332e1cdffdc81d5a36cc1d48dde04626603a3c5c992fc456e8bec166ec71b"),
@@ -227,9 +230,71 @@ foreach(var (ordinal,expected,expectedSha) in new[]{(232613,7,"75e332e1cdffdc81d
   quakeCount++;
  }
  Assert(quakeCount==(ordinal==232613?69:ordinal==39431?10:185),"all independent exact camera quake envelopes "+ordinal+": "+quakeCount);quakeTotal+=quakeCount;
+ var smoothSig=new byte[]{0x45,0x10,0,0,6,0,0,0,0x43,0x4f,0x4d,0x5f,0x43,0x4f,0x4e,0x54};
+ int smoothCount=0;scan=0;
+ while(scan<=data.Length-smoothSig.Length)
+ {
+  int rel=data.AsSpan(scan).IndexOf(smoothSig);if(rel<0)break;
+  int at=scan+rel;scan=at+smoothSig.Length;var frame=timelineReader.DecodeActionFromSnapshot(4288,data,at);
+  if(frame.CameraSmoothing is not {ModifierPresent:1,BaseHelper:0,RawBaseFlag:0,RawSmoothFlags.Length:14,RawModifierFloats.Count:4,RawOuterFloats.Count:3}||frame.EndOffset+16>data.Length||!data.AsSpan(frame.EndOffset+8,8).SequenceEqual("COM_CONT"u8))throw new Exception("Exact smoothing envelope failed "+ordinal+":"+at);
+  smoothCount++;
+ }
+ Assert(smoothCount==(ordinal==232613?9:ordinal==39431?0:5),"all independent exact camera smoothing envelopes "+ordinal+": "+smoothCount);smoothTotal+=smoothCount;
+ if(ordinal==232613)Assert(data[60241]==0&&data.AsSpan(60242,16).SequenceEqual(new byte[]{0xbf,0x0f,0,0,6,0,0,0,0x43,0x4f,0x4d,0x5f,0x43,0x4f,0x4e,0x54}),"complete list exact end leaves separate zero before unrelated FBF frame");
+ // Production candidate locator filter and the same EOF trailer qualification, using the already-read script.
+ _=MovieCinematicBulkIndex.ParseOuterReferences(data,out int cutsceneBody);
+ int cutsceneTrailer=MovieCinematicBulkIndex.FindTrailer(data,cutsceneBody)??throw new Exception("Directed exact trailer unavailable");
+ string trailerHash=Convert.ToHexString(SHA256.HashData(data.AsSpan(cutsceneTrailer))).ToLowerInvariant();
+ var cutsceneScript=new ResourceIdentity(snapshot.IndexContentId,ordinal);var cutsceneRevision=new SourceRevision(snapshot.IndexContentId,snapshot.PhysicalSourceStamp);
+ var candidates=MovieCinematicBulkIndex.FindActions(timelineReader,data,cutsceneBody,cutsceneTrailer,CancellationToken.None,out _,out _);
+ var aliases=MovieAliasEvidenceReader.ReadTrailer(data.AsMemory(cutsceneTrailer),cutsceneScript,cutsceneRevision,cutsceneTrailer,[new SourceExtent(snapshot.Volumes.Single(v=>v.Package==src.Package).RelativeName,src.Offset,src.StoredSize,expectedSha)]);
+ // Fixture rows have real exact script/action/hash/clip/alias proof. No rig/preview admission is fabricated.
+ var exactRows=candidates.Select(a=>{
+  var alias=aliases.Resolve(a.StoredAliasKeys!.Value.Primary);
+  return new CinematicActionReference(cutsceneScript,expectedSha,a.StartOffset,a.EndOffset,Convert.ToHexString(SHA256.HashData(a.EncodedAction.Span)).ToLowerInvariant(),a.StoredScriptName,a.StoredAliasKeys.Value,a.AnimationReference!.Value,null,new(false,null,"fixture does not qualify rig or clip decoding"),alias.Status,alias.Status==MovieAliasResolutionStatus.Unique?alias.Candidates.Single():null,null,null,null,cutsceneTrailer,trailerHash);
+ }).ToArray();
+ var cutBudget=new AssetMemoryBudget(128L*1024*1024);
+ using(var catalog=new CinematicCutsceneCatalog(cutBudget))
+ {
+  catalog.CollectScript(cutsceneRevision,cutsceneScript,expectedSha,cutsceneBody,cutsceneTrailer,trailerHash,data,exactRows,0);
+  Assert(catalog.IndexedScripts==1&&catalog.OmittedScripts==0&&catalog.RetainedBytes==cutBudget.UsedBytes&&catalog.Rows.All(r=>r.Script==cutsceneScript&&r.Revision==cutsceneRevision&&r.ExactIndexedAnimations.All(a=>exactRows.Any(x=>ReferenceEquals(x,a)))),"directed compact cutscene catalog retains original exact row references "+ordinal);
+  var sameSceneLists=SceneLinkedTimelineReader.DiscoverFramedLists(data,cutsceneBody,cutsceneTrailer);
+  Assert(sameSceneLists.Rejected==catalog.RejectedHeaders&&sameSceneLists.Lists.Select(r=>(r.Offset,r.End,r.Sha256,r.DeclaredCount,Qualified:r.Actions.Count,r.Complete)).SequenceEqual(catalog.Rows.Select(r=>(r.ListStart,r.ListEnd,r.ListSha256,r.DeclaredActions,r.QualifiedActions,r.Complete))),"shared framed visitor preserves existing scene list projection exactly "+ordinal);
+  cutsceneLists+=catalog.Rows.Count;cutscenePartial+=catalog.Rows.Count(r=>!r.Complete);cutsceneExactRefs+=catalog.Rows.Sum(r=>r.ExactIndexedAnimations.Count);
+  Console.WriteLine($"Directed cutscenes {ordinal}: {catalog.Rows.Count} named list frames, {catalog.Rows.Count(r=>r.Complete)} complete, {catalog.Rows.Count(r=>!r.Complete)} partial; {catalog.Rows.Sum(r=>r.ExactIndexedAnimations.Count)} exact animation rows.");
+  if(ordinal==232613)
+  {
+   var ff=catalog.Rows.Single(r=>r.StoredName=="LookForFunFair");
+   Assert(ff.ListStart==16919&&ff.ListEnd==60241&&ff.Complete&&ff.DeclaredActions==86&&ff.QualifiedActions==86&&ff.QualifiedAnimationActions==22&&ff.UnmatchedAnimationActions==0&&ff.ExactIndexedAnimations.Select(a=>a.RoleName).Distinct().Count()==4,"full exact 86/86 cutscene joins all22 existing animation locator rows and four role labels, no rig claim");
+   var first=ff.ExactIndexedAnimations[0];
+   var negatives=exactRows.Select(r=>ReferenceEquals(r,first)?r with{ActionSha256=new string('0',64)}:r).ToArray();
+   using(var bad=new CinematicCutsceneCatalog(cutBudget))
+   {bad.CollectScript(cutsceneRevision,cutsceneScript,expectedSha,cutsceneBody,cutsceneTrailer,trailerHash,data,negatives,0);Assert(bad.Rows.Single(r=>r.StoredName=="LookForFunFair").UnmatchedAnimationActions==1,"stale exact action hash refuses only wrong join, completeness retained");}
+   using(var bad=new CinematicCutsceneCatalog(cutBudget))
+   {bad.CollectScript(cutsceneRevision,cutsceneScript,expectedSha,cutsceneBody,cutsceneTrailer,trailerHash,data,[..exactRows,first],0);Assert(bad.Rows.Single(r=>r.StoredName=="LookForFunFair").UnmatchedAnimationActions==1,"duplicate exact locator ambiguous, no arbitrary choice");}
+   foreach(var (changed,label) in new[]{(first with{Script=new(snapshot.IndexContentId,ordinal+1)},"foreign script"),(first with{ScriptSha256=new string('0',64)},"stale script hash"),(first with{ActionEnd=first.ActionEnd+1},"wrong action end"),(first with{TrailerSha256=new string('0',64)},"wrong trailer hash"),(first with{RawClip=new(2033,first.RawClip.Id+1)},"wrong typed clip"),(first with{Keys=first.Keys with{Primary=first.Keys.Primary+1}},"wrong full alias key")})
+   {
+    using var bad=new CinematicCutsceneCatalog(cutBudget);var modified=exactRows.Select(r=>ReferenceEquals(r,first)?changed:r).ToArray();bad.CollectScript(cutsceneRevision,cutsceneScript,expectedSha,cutsceneBody,cutsceneTrailer,trailerHash,data,modified,0);
+    Assert(bad.Rows.Single(r=>r.StoredName=="LookForFunFair").UnmatchedAnimationActions==1,label+" does not join");
+   }
+   using(var stale=new CinematicCutsceneCatalog(cutBudget)){stale.CollectScript(cutsceneRevision,cutsceneScript,new string('0',64),cutsceneBody,cutsceneTrailer,trailerHash,data,exactRows,0);Assert(stale.Rows.Count==0&&stale.OmittedScripts==1,"stale source bytes hash omitted without affecting exact animation rows");}
+   using(var stale=new CinematicCutsceneCatalog(cutBudget)){stale.CollectScript(new(new string('0',64),snapshot.PhysicalSourceStamp),cutsceneScript,expectedSha,cutsceneBody,cutsceneTrailer,trailerHash,data,exactRows,0);Assert(stale.Rows.Count==0&&stale.OmittedScripts==1,"foreign archive revision omitted");}
+   long held=cutBudget.UsedBytes;using(var capped=new CinematicCutsceneCatalog(cutBudget,0)){capped.CollectScript(cutsceneRevision,cutsceneScript,expectedSha,cutsceneBody,cutsceneTrailer,trailerHash,data,exactRows,0);Assert(capped.OmittedScripts==1&&capped.Rows.Count==0&&cutBudget.UsedBytes==held,"optional retained cap does not retain partial script or consume headroom");}
+   using(var denied=new CinematicCutsceneCatalog(cutBudget)){denied.CollectScript(cutsceneRevision,cutsceneScript,expectedSha,cutsceneBody,cutsceneTrailer,trailerHash,data,exactRows,cutBudget.MaximumBytes);Assert(denied.OmittedScripts==1&&denied.Rows.Count==0&&cutBudget.UsedBytes==held,"essential headroom denial leaves all animation rows and budget untouched");}
+   try{using var cancelled=new CinematicCutsceneCatalog(cutBudget);cancelled.CollectScript(cutsceneRevision,cutsceneScript,expectedSha,cutsceneBody,cutsceneTrailer,trailerHash,data,exactRows,0,new CancellationToken(true));throw new Exception("cancel ignored");}catch(OperationCanceledException){Assert(cutBudget.UsedBytes==held,"pre-cancel propagates without optional retained reservation");}
+  }
+ }
+ Assert(cutBudget.UsedBytes==0,"cutscene catalog disposal releases all optional leases "+ordinal);
  shotTotal+=shotFrames.Count;
  if(ordinal==232613)
  {
+  _=MovieCinematicBulkIndex.ParseOuterReferences(data,out int bodyStart);
+  int trailerStart=MovieCinematicBulkIndex.FindTrailer(data,bodyStart)??throw new Exception("exact alias trailer unavailable");
+  var existingAliases=MovieAliasEvidenceReader.ReadTrailer(data.AsMemory(trailerStart),new(snapshot.IndexContentId,ordinal),new(snapshot.IndexContentId,snapshot.PhysicalSourceStamp),trailerStart,[new SourceExtent(snapshot.Volumes.Single(v=>v.Package==src.Package).RelativeName,src.Offset,src.StoredSize,expectedSha)]);
+  Assert(existingAliases.Qualified,"exact existing EOF alias trailer qualified for stored role labels");
+  var roles=funFairEvent.Actions.Where(a=>a.Action.AnimationReference is not null).GroupBy(a=>a.Action.StoredAliasKeys!.Value.Primary).Select(g=>new{Key=g.Key,Label=existingAliases.Resolve(g.Key) is {Status:MovieAliasResolutionStatus.Unique,Candidates.Count:1} alias?alias.Candidates[0].StoredName:null,Count=g.Count(),Example=g.First().Action.StoredScriptName}).ToArray();
+  Assert(roles.Length==4&&roles.All(r=>r.Label is not null)&&roles.Sum(r=>r.Count)==22,"all22 stored animation action roles uniquely resolve in exact same-script alias group");
+  Console.WriteLine("Actual86 exact same-script role groups "+JsonSerializer.Serialize(roles));
   var full=directed.Single(a=>a.StartOffset==19841);
   Assert(full.EndOffset==20152&&full.InvokeFxEvent is {TargetKey:0xDF0192C5669018ED,FXEventName:"",FXFullPath:"_FUN_FAIR_OUTSIDE_:qdInstance1|_FXS_FUNFAIROUTSIDE_:qdInstance1|Evt_SNOWSTEP_FADE_ON_TO_OFF"},
    "independent exact OUTSIDE full-path event and raw target; no resolved NODE");
@@ -246,6 +311,12 @@ Assert(shotTotal==47&&shotEntries==43&&primaryCurves==449&&primaryKeys==1182&&se
  "47 exact directed shot actions,43 entries,449 primary channels/1182 keys,145 secondary groups/1450 channels/1470 keys,46 object anchors and one standalone zero");
 var firstQuake=funFairEvent.Actions[18].Action;
 Assert(firstQuake.StartOffset+16919==24152&&firstQuake.EndOffset+16919==24639&&firstQuake.StoredScriptName=="SOFT EPAULE EMOTIONNAL.pst"&&firstQuake.CameraQuake is {ModifierName:"DYNAMIC_OBJECT_54",RawBaseWord:100,Identifier:"{77b5e8df-3935-44c0-ba21-adb0e401c5ec}"}&&firstQuake.CameraQuake.NoiseRows[3] is {RawFirst:.186f,RawSecond:1.2f,RawMode:5,RawThird:.4f}&&firstQuake.CameraQuake.RawOuterFloats.SequenceEqual(new[]{72400f,0,0})&&funFairEvent.Actions[19].Action.EndOffset+16919==25117&&funFairEvent.Actions[20].Action.EndOffset+16919==25595&&quakeTotal==264,"exact three contiguous actual quakes and all264 independent envelopes");
+var firstSmooth=funFairEvent.Actions[21].Action;
+Assert(firstSmooth.StartOffset+16919==25595&&firstSmooth.EndOffset+16919==25976&&firstSmooth.StoredScriptName=="CamFx Smooth"&&firstSmooth.CameraSmoothing is {ModifierName:"DYNAMIC_OBJECT_10",RawBaseWord:99,RawSmoothValue:.01f,Identifier:"{734b8b88-3675-432a-b315-6bde45642889}"} smooth&&smooth.RawSmoothFlags.Span.SequenceEqual(new byte[]{1,1,1,1,1,1,1,0,0,0,0,0,0,0})&&smooth.RawModifierFloats.SequenceEqual(new[]{0f,0,0,1})&&smooth.RawOuterFloats.SequenceEqual(new[]{49600f,0,0})&&smoothTotal==14&&funFairEvent.Actions.Last().Action is {ClassId:0x10bf,StoredScriptName:"DYNAMIC_OBJECT_10"} terminal&&terminal.StartOffset+16919==60039&&terminal.EndOffset+16919==60241,"14 exact smoothing frames and actual full list terminates at declared86th condition");
+Assert(funFairEvent.Actions.Zip(funFairEvent.Actions.Skip(1)).All(p=>p.First.Action.EndOffset==p.Second.Action.StartOffset),"all86 ordered contiguous action boundaries, no gap or resync");
+Console.WriteLine("Actual86 action types "+JsonSerializer.Serialize(funFairEvent.Actions.GroupBy(a=>a.Action.NativeClass).ToDictionary(g=>g.Key,g=>g.Count())));
+Console.WriteLine("Actual86 named animation roles "+JsonSerializer.Serialize(funFairEvent.Actions.Where(a=>a.Action.AnimationReference is not null).Select(a=>new{a.Action.StoredScriptName,AliasKey=a.Action.StoredAliasKeys?.Primary,Alias=a.PrimaryAlias is {Status:MovieAliasResolutionStatus.Unique,Candidates.Count:1} alias?alias.Candidates[0].StoredName:null,Clip=a.Action.AnimationReference}).Distinct()));
+Assert(cutsceneLists>0&&cutscenePartial>0&&cutsceneExactRefs>=22,"directed actual complete and partial cutscene framing with exact animation links");
 Assert(qualifiedCurves==279&&constantCurves==127&&emptyCurves==43&&relativeShots==22,"all exact 279 monotone,127 constant,43 empty and22 target-relative primary shot profiles");
 var independentMidpoints=new[]{1.01464056968689,1.17136859893799,-259.48713684082,1.36209577322006,-129.558006286621,0.736375898122788,37.9999771118164,5.65354084968567,3.99999260902405};
 Assert(marche.Primary.Curves.Take(9).Select((c,i)=>Math.Abs(MovieShotCurveSampler.Create(c)!.Sample(2.0666675567627)-independentMidpoints[i])<1e-5).All(v=>v),"actual MARCHE2 nine raw midpoint channels match independent cubic solution");

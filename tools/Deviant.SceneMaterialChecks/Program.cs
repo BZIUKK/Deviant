@@ -41,6 +41,8 @@ internal static class Program
     }
     [STAThread] static int Main(string[] args)
     {
+        if(args.Length==3&&args[0]=="--subtree-transaction")return GallerySubtreeTransactionChecks.Run(args[1],args[2]);
+        if(args.Length==1&&args[0]=="--renderer-fence")return RendererFenceChecks.Run();
         if(args.Length==3&&args[0]=="--subtree-preview")return SubtreePreviewChecks.RunAsync(args[1],args[2]).GetAwaiter().GetResult();
         return RunExisting(args);
     }

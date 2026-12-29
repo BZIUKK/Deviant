@@ -32,7 +32,7 @@ public partial class CinematicAnimationLibraryView
     private void ResetBrowseMode()
     {
         bool old=updating;updating=true;
-        try{BrowseByModel.IsChecked=true;ClearGlobalResults(resetPage:true);}
+        try{BrowseByModel.IsChecked=true;ClearGlobalResults(resetPage:true);ClearCutsceneResults(resetPage:true);cutsceneModeActive=false;}
         finally{updating=old;}
         UpdateBrowseHeadings();
     }
@@ -51,7 +51,7 @@ public partial class CinematicAnimationLibraryView
     }
     private void RefreshBrowseProjection()
     {
-        if(IsAnimationFirst)RefreshGlobalAnimations();else RefreshModels();
+        if(IsCutsceneFirst)RefreshCutsceneList();else if(IsAnimationFirst)RefreshGlobalAnimations();else RefreshModels();
     }
     private void UpdateBrowseHeadings()
     {
@@ -62,12 +62,24 @@ public partial class CinematicAnimationLibraryView
         AnimationSearch.ToolTip=IsAnimationFirst?"Search all named preview-candidate clips in this library":"Filter animations for the selected model";
         Models.DisplayMemberPath=IsAnimationFirst?nameof(ModelChoice.AssociatedDisplayLabel):nameof(ModelChoice.DisplayLabel);
         GlobalAnimationPaging.Visibility=AssociatedModelCount.Visibility=IsAnimationFirst?Visibility.Visible:Visibility.Collapsed;
-        UpdateAnimationPaging();
+        UpdateAnimationPaging();UpdateCutsceneHeadings();
     }
     private void BrowseMode_Changed(object sender,RoutedEventArgs e)
     {
         // Checked fires while WPF constructs the view, before child controls exist.
         if(updating||globalSearchDebounce is null||Models is null||Animations is null)return;
+        if(IsCutsceneFirst||cutsceneModeActive)
+        {
+            bool priorUpdating=updating;updating=true;
+            try
+            {
+                ClearGlobalResults(resetPage:true);ClearCutsceneResults(resetPage:true);
+                Models.ItemsSource=null;Animations.ItemsSource=null;ModelSearch.Text="";AnimationSearch.Text="";
+                IncludeAliases.IsChecked=false;cutsceneModeActive=IsCutsceneFirst;
+            }
+            finally{updating=priorUpdating;}
+            UpdateBrowseHeadings();RefreshBrowseProjection();UpdateButtons();return;
+        }
         var previousModel=Models.SelectedItem as ModelChoice;
         var previousClip=previousModel is null?null:
             Animations.SelectedItem as ClipChoice??ResolveGlobalClip(previousModel,Animations.SelectedItem as GlobalClipChoice);
@@ -215,6 +227,7 @@ public partial class CinematicAnimationLibraryView
     }
     private ClipChoice? SelectedModelClip(ModelChoice model)
     {
+        if(IsCutsceneFirst)return SelectedCutsceneClip(model);
         if(!IsAnimationFirst)return Animations.SelectedItem as ClipChoice;
         return Animations.SelectedItem is GlobalClipChoice selected&&globalPage.Contains(selected)?ResolveGlobalClip(model,selected):null;
     }

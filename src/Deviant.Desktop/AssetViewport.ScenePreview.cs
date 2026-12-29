@@ -15,7 +15,7 @@ public partial class AssetViewport
         if (!ReferenceEquals(snapshot, source) || !ReferenceEquals(materialResidencySource, source) || disposed || renderException is not null ||
             service is null || materialDeviceGeneration != service.DeviceGeneration ||
             !ReferenceEquals(SceneOccurrencePreview.FindLeaf(source, original.Key), original) || !SceneOccurrencePreview.ValidReplacement(original, replacement) ||
-            previewOccurrenceKey is { } active && active != original.Key)
+            activeSubtreePreview is not null || previewOccurrenceKey is { } active && active != original.Key)
             throw new InvalidOperationException("The selected rendered occurrence or scene is no longer eligible. Reset the previous preview first.");
         if (!await loadGate.WaitAsync(0, token)) throw new InvalidOperationException("Wait for scene processing to finish, then retry the preview.");
         var current = generation;

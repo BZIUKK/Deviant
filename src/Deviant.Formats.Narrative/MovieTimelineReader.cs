@@ -43,6 +43,10 @@ public sealed record MovieCameraQuake(ReadOnlyMemory<byte> ModifierNameBytes,str
     ReadOnlyMemory<byte> NoiseTextBytes,string? NoiseText,byte NoiseHelper,ulong NoiseKey,ReadOnlyMemory<byte> NoiseReferenceBytes,string? NoiseReference,
     IReadOnlyList<float> RawNoiseVectors,IReadOnlyList<float> RawNoiseTail,byte RawNoiseFlag,IReadOnlyList<float> RawOuterFloats,
     byte RawOuterFlag,ReadOnlyMemory<byte> IdentifierBytes,string? Identifier,int PayloadOffset);
+public sealed record MovieCameraSmoothing(uint RawScriptWord1,uint RawScriptWord2,byte ModifierPresent,
+    ReadOnlyMemory<byte> ModifierNameBytes,string? ModifierName,uint RawBaseWord,byte RawBaseFlag,byte BaseHelper,ulong BaseKey1,ulong BaseKey2,
+    float RawSmoothValue,ReadOnlyMemory<byte> RawSmoothFlags,IReadOnlyList<float> RawModifierFloats,IReadOnlyList<float> RawOuterFloats,
+    ReadOnlyMemory<byte> IdentifierBytes,string? Identifier,int PayloadOffset);
 public sealed record MovieTimelineBlock(int Index,int Offset,uint? ClassId,uint? Sections,string Diagnostic);
 public sealed record MovieTimelineAction(int Index,int StartOffset,int EndOffset,uint ClassId,string NativeClass,
     uint SectionCount,float StoredStart,float StoredMiddleUnknown,float StoredEnd,
@@ -59,6 +63,7 @@ public sealed record MovieTimelineAction(int Index,int StartOffset,int EndOffset
     public MovieClothState? ClothState { get; init; }
     public MovieShotAction? Shot { get; init; }
     public MovieCameraQuake? CameraQuake { get; init; }
+    public MovieCameraSmoothing? CameraSmoothing { get; init; }
     // The role of the second alias varies; preserve both values without assuming scene or attachment semantics.
     public MovieAnimationAliasKeys? StoredAliasKeys { get; init; }
     // ANIM v15 runtime+0x118, named MotionGraphSource by the native property writer.
@@ -170,6 +175,7 @@ public sealed class MovieTimelineReader
                 0x1030 when sections==6=>"CLOTH_STATE_ACTION",
                 0xfbc when sections==6=>"MOVIE_PLAY_SHOT_ACTION",
                 0x1034 when sections==6=>"MOVIE_CAMERA_QUAKE_FX_ACTION",
+                0x1045 when sections==6=>"CAMERA_MODIFIER_FX_SMOOTH",
                 _=>throw new InvalidDataException($"Unsupported movie action class 0x{cls:X} / {sections} sections at byte {start}.")
         };
         c.Tag("COM_CONT"u8,6);c.Zero(4,"nested COM_CONT references");
@@ -192,12 +198,30 @@ public sealed class MovieTimelineReader
         var clothState=cls==0x1030?ReadClothState(c):null;
         var shot=cls==0xfbc?ReadShot(c,token):null;
         var quake=cls==0x1034?ReadCameraQuake(c,token):null;
+        var smoothing=cls==0x1045?ReadCameraSmoothing(c,token):null;
         var dur=to-from;
         float? duration=from>=0&&to>=from&&float.IsFinite(dur)?dur:null;
         return new(index,start,c.Position,cls,label,sections,from,middle,to,duration,animation?.Reference,
                 data.AsMemory(start,c.Position-start))
-                {StoredScriptName=scriptName,StoredAliasKeys=animation?.Keys,MotionGraphSource=animation?.Graph,MotionGraphSourceOffset=animation?.GraphOffset,TimeControl=timeControl,SoundControl=soundControl,ScriptTop=scriptTop,ScriptCondition=scriptCondition,ParameterControl=parameterControl,CameraSystemEvent=cameraEvent,InvokeFxEvent=fxEvent,ClothState=clothState,Shot=shot,CameraQuake=quake};
+                {StoredScriptName=scriptName,StoredAliasKeys=animation?.Keys,MotionGraphSource=animation?.Graph,MotionGraphSourceOffset=animation?.GraphOffset,TimeControl=timeControl,SoundControl=soundControl,ScriptTop=scriptTop,ScriptCondition=scriptCondition,ParameterControl=parameterControl,CameraSystemEvent=cameraEvent,InvokeFxEvent=fxEvent,ClothState=clothState,Shot=shot,CameraQuake=quake,CameraSmoothing=smoothing};
 
+    }
+    private static MovieCameraSmoothing ReadCameraSmoothing(Cursor c,CancellationToken token)
+    {
+        // CMODFXCK v4 reader/writer 0x140B96410/0x140B964D0. Exact observed
+        // camera modifier FX object and smooth subclass only; no polymorphic guessing.
+        c.Tag("CMODFXCK"u8,4);int offset=c.Position;
+        if(c.Word()!=0x10a5||c.Word()!=2)throw new InvalidDataException("Unsupported camera smoothing FX class/sections.");
+        c.Tag("SCPT_FX_"u8,2);uint script1=c.Word(),script2=c.Word(); // 0x1406FCFF0 / 0x1406FD020
+        c.Tag("CAMMODFX"u8,7);byte present=c.Take(1)[0];
+        if(present!=1||c.Word()!=0x103d||c.Word()!=2)throw new InvalidDataException("Unsupported camera smoothing modifier presence/class/sections.");
+        c.Tag("CMABC___"u8,3);var name=c.String().ToArray();uint baseWord=c.Word();byte baseFlag=c.Take(1)[0],baseHelper=c.Take(1)[0];
+        if(baseHelper!=0)throw new InvalidDataException("Unsupported camera smoothing base helper marker.");
+        ulong k1=BinaryPrimitives.ReadUInt64LittleEndian(c.Take(8)),k2=BinaryPrimitives.ReadUInt64LittleEndian(c.Take(8));
+        c.Tag("CMST_CK_"u8,2);float value=c.Finite();var flags=c.Take(14).ToArray(); // 0x140B0CE30 / 0x140B0CF50
+        IReadOnlyList<float> Floats(int n){var values=new float[n];for(int i=0;i<n;i++){token.ThrowIfCancellationRequested();values[i]=c.Finite();}return Array.AsReadOnly(values);}
+        var modifier=Floats(4);var outer=Floats(3);var identifier=c.String().ToArray();
+        return new(script1,script2,present,name,OptionalText(name),baseWord,baseFlag,baseHelper,k1,k2,value,flags,modifier,outer,identifier,OptionalText(identifier),offset);
     }
     private static MovieCameraQuake ReadCameraQuake(Cursor c,CancellationToken token)
     {

@@ -38,11 +38,20 @@ public sealed partial class MovieCinematicBulkIndex : IDisposable
     private readonly List<CinematicScriptDiagnostic> diagnostics=[];
     private readonly HashSet<uint> packages=[];
     private bool disposed;
+    private CinematicCutsceneCatalog? cutsceneCatalog;
     private MovieCinematicBulkIndex(ArchiveSnapshot source,CinematicCandidateScope scope)
     {this.source=source;Scope=scope;Revision=new(source.IndexContentId,source.PhysicalSourceStamp);}
     public SourceRevision Revision{get;}
     public CinematicCandidateScope Scope{get;}
     public IReadOnlyList<CinematicActionReference> Rows=>rows;
+    public IReadOnlyList<CinematicCutsceneEntry> Cutscenes=>cutsceneCatalog?.Rows??[];
+    public int CutsceneScriptsIndexed=>cutsceneCatalog?.IndexedScripts??0;
+    public int CutsceneScriptsOmitted=>Math.Max(0,VisitedScripts-CutsceneScriptsIndexed);
+    public int CutsceneRejectedHeaders=>cutsceneCatalog?.RejectedHeaders??0;
+    public long CutsceneRetainedBytes=>cutsceneCatalog?.RetainedBytes??0;
+    public string? CutsceneCoverageDiagnostic=>cutsceneCatalog?.CoverageDiagnostic;
+    /// <summary>All animation-dependent candidate scripts visited by the optional list collector, not all game cutscenes or all actions decoded.</summary>
+    public bool CompleteCutsceneCandidateCoverage=>cutsceneCatalog is not null&&CompleteCandidateScope&&CutsceneScriptsOmitted==0&&CutsceneRejectedHeaders==0&&CutsceneCoverageDiagnostic is null;
     public IReadOnlyList<CinematicScriptDiagnostic> Diagnostics=>diagnostics;
     public int VisitedScripts{get;private set;}
     public int QualifiedScripts{get;private set;}
@@ -100,7 +109,7 @@ public sealed partial class MovieCinematicBulkIndex : IDisposable
     {
         ArgumentNullException.ThrowIfNull(source);ArgumentNullException.ThrowIfNull(budget);token.ThrowIfCancellationRequested();
         var scope=await DiscoverAsync(source,budget,token).ConfigureAwait(false);var index=new MovieCinematicBulkIndex(source,scope);
-        var watch=Stopwatch.StartNew();
+        var watch=Stopwatch.StartNew();index.cutsceneCatalog=new CinematicCutsceneCatalog(budget);
         foreach(var ordinal in scope.Candidates)index.packages.Add(source.Records[(int)ordinal].Package);
         try
         {
@@ -113,7 +122,7 @@ public sealed partial class MovieCinematicBulkIndex : IDisposable
             foreach(var ordinal in scope.Candidates)
             {
                 token.ThrowIfCancellationRequested();
-                if(watch.Elapsed>TimeSpan.FromMinutes(5)){index.LimitDiagnostic="Five-minute cinematic indexing bound reached.";break;}
+                if(watch.Elapsed-index.cutsceneCatalog.Elapsed>TimeSpan.FromMinutes(5)){index.LimitDiagnostic="Five-minute cinematic indexing bound reached.";break;}
                 if(index.ActionCandidates>=MaximumActions||index.RetainedBytes>=MaximumRetainedBytes){index.LimitDiagnostic="Cinematic action/metadata budget reached.";break;}
                 var r=source.Records[(int)ordinal];index.packages.Add(r.Package);
                 if(r.Ordinal!=ordinal||r.Type!=4288||r.Validity!=ResourceValidity.Valid||r.StoredSize<20||r.StoredSize>MovieTimelineReader.MaximumBulkInputBytes)
@@ -180,6 +189,13 @@ public sealed partial class MovieCinematicBulkIndex : IDisposable
                     var keep=budget.Reserve(retained,"compact cinematic action metadata");
                     try{index.rows.AddRange(compact);index.held.Add(keep);index.RetainedBytes+=retained;}
                     catch{keep.Dispose();throw;}
+                    // Optional side metadata uses only the already-owned immutable script and
+                    // rows just admitted to the essential index. Preserve all future essential
+                    // 128 MiB retained allowance plus conservative ordinary later indexing
+                    // headroom (registry retention/decode, role and rig metadata). The current
+                    // essential scratch lease is released before the next stage; do not double charge it.
+                    index.cutsceneCatalog.CollectScript(index.Revision,id,scriptHash,bodyStart,trailer.Value,trailerHash,bytes,compact,
+                        checked(MaximumRetainedBytes-index.RetainedBytes+416L*1024*1024-scratch.Bytes),token);
                     if(compact.Count>0)index.QualifiedScripts++;
                     index.KnownRoleRows+=compact.Count(a=>a.PrimaryRole is not null);
                     index.ExactClipRows+=compact.Count(a=>a.Clip is not null);
@@ -289,7 +305,7 @@ public sealed partial class MovieCinematicBulkIndex : IDisposable
         if(rp.Capture(source.IndexPath)!=source.IndexStamp||rp.Capture(Path.ChangeExtension(source.IndexPath,".dep"))!=Scope.DependencyStamp)throw new ArchiveException("SourceChanged","Cinematic source index/dependency changed.");
         foreach(var v in source.Volumes.Where(v=>packages.Contains(v.Package)))if(rp.Capture(v.FilePath)!=v.Stamp)throw new ArchiveException("SourceChanged","Cinematic source volume changed.");
     }
-    public void Dispose(){if(disposed)return;disposed=true;foreach(var lease in held)lease.Dispose();held.Clear();rows.Clear();diagnostics.Clear();}
+    public void Dispose(){if(disposed)return;disposed=true;cutsceneCatalog?.Dispose();cutsceneCatalog=null;foreach(var lease in held)lease.Dispose();held.Clear();rows.Clear();diagnostics.Clear();}
     private static long TextBytes(string? s)=>2L*(s?.Length??0);
     private static uint U32(byte[] b,int at)=>BinaryPrimitives.ReadUInt32LittleEndian(b.AsSpan(at,4));
     private static uint BE(byte[] b,int at)=>BinaryPrimitives.ReadUInt32BigEndian(b.AsSpan(at,4));

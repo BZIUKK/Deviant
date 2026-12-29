@@ -166,7 +166,14 @@ public partial class MovieTimelineInspectionView : UserControl
         a.ClothState is {} cloth?ClothStateSummary(cloth):
         a.Shot is {} shot?ShotSummary(shot):
         a.CameraQuake is {} quake?CameraQuakeSummary(quake):
+        a.CameraSmoothing is {} smoothing?CameraSmoothingSummary(smoothing):
         a.MotionGraphSource is {} g?$"MotionGraphSource {g.Type}:{g.Id}":"-";
+    private static string CameraSmoothingSummary(MovieCameraSmoothing s)
+    {
+        return $"Stored smoothing modifier {DisplayCurveName(s.ModifierName,"unavailable")}; script words {s.RawScriptWord1}/{s.RawScriptWord2}, presence {s.ModifierPresent}; "+
+            $"base word {s.RawBaseWord}, flag {s.RawBaseFlag}, helper {s.BaseHelper}, keys 0x{s.BaseKey1:X16}/0x{s.BaseKey2:X16}; raw smooth value {F(s.RawSmoothValue)}, flags {Convert.ToHexString(s.RawSmoothFlags.Span)}; "+
+            $"modifier ({string.Join(", ",s.RawModifierFloats.Select(F))}), outer ({string.Join(", ",s.RawOuterFloats.Select(F))}), identifier {DisplayCurveName(s.Identifier,"(empty/unavailable)")}. Stored camera smoothing settings only; units, scene target and runtime effect unqualified.";
+    }
     private static string CameraQuakeSummary(MovieCameraQuake q)
     {
         string V(IEnumerable<float> values)=>string.Join(", ",values.Select(F));

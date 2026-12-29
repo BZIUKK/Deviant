@@ -71,10 +71,23 @@ public static class SceneLinkedTimelineReader
     public static (IReadOnlyList<SceneLinkedTimelineEntry> Lists,int Rejected) DiscoverFramedLists(
         byte[] bytes,int body,int end,CancellationToken token=default)
     {
+        var lists=new List<SceneLinkedTimelineEntry>();
+        int rejected=VisitFramedLists(bytes,body,end,document=>{
+            int p=document.MovieOffset;
+            var summaries=document.Actions.Select(a=>new SceneLinkedTimelineAction(FriendlyKind(a.ClassId),
+                ShotDisplay(a.Shot)??ClothDisplay(a.ClothState)??SafeText(a.InvokeFxEvent?.FXEventName,512)??SafeText(a.InvokeFxEvent?.FXFullPath,512)??SafeText(a.CameraSystemEvent?.TagExpressionText??a.ScriptTop?.StringId??a.StoredScriptName,512),a.StoredStart,a.StoredEnd)).ToArray();
+            lists.Add(new(p,document.ListEnd,SafeText(document.StoredMovieName,65536),document.ListSha256,
+                document.DeclaredActionCount,summaries,document.Complete));
+        },token);
+        return(lists.AsReadOnly(),rejected);
+    }
+    // Same exact framing and caps, visitor consumes one qualified prefix before next parse.
+    internal static int VisitFramedLists(byte[] bytes,int body,int end,Action<MovieTimelineDocument> visit,CancellationToken token)
+    {
         ArgumentNullException.ThrowIfNull(bytes);token.ThrowIfCancellationRequested();
         if(bytes.Length>MaximumInputBytes||body<0||end<body||end>bytes.Length)throw new InvalidDataException("Invalid script body extent.");
         int scan=body,rejected=0,qualifiedHeaders=0,actions=0;
-        var lists=new List<SceneLinkedTimelineEntry>();var reader=new MovieTimelineReader();
+        var reader=new MovieTimelineReader();
         while(scan<=end-16)
         {
             token.ThrowIfCancellationRequested();
@@ -100,12 +113,9 @@ public static class SceneLinkedTimelineReader
             scan=Math.Max(scan,document.ListEnd);
             actions=checked(actions+document.Actions.Count);
             if(actions>MaximumActions)throw new InvalidDataException("Selected script exceeds the timeline action summary cap.");
-            var summaries=document.Actions.Select(a=>new SceneLinkedTimelineAction(FriendlyKind(a.ClassId),
-                ShotDisplay(a.Shot)??ClothDisplay(a.ClothState)??SafeText(a.InvokeFxEvent?.FXEventName,512)??SafeText(a.InvokeFxEvent?.FXFullPath,512)??SafeText(a.CameraSystemEvent?.TagExpressionText??a.ScriptTop?.StringId??a.StoredScriptName,512),a.StoredStart,a.StoredEnd)).ToArray();
-            lists.Add(new(p,document.ListEnd,SafeText(document.StoredMovieName,65536),document.ListSha256,
-                document.DeclaredActionCount,summaries,document.Complete));
+            visit(document);
         }
-        token.ThrowIfCancellationRequested();return(lists.AsReadOnly(),rejected);
+        token.ThrowIfCancellationRequested();return rejected;
     }
     private static string? ShotDisplay(MovieShotAction? value)
     {
@@ -130,7 +140,7 @@ public static class SceneLinkedTimelineReader
     private static string FriendlyKind(uint id)=>id switch
     {
         0xfba=>"Animation",0x10bf=>"Go to movie condition",0xfd8=>"Time control",
-        0xfbd=>"Sound",0x1195=>"Script marker",0x10f7=>"Script condition",0x1250=>"Parameter control",0xff7=>"Camera system event",0x1240=>"FX event",0x1030=>"Cloth state",0xfbc=>"Shot",0x1034=>"Camera shake",
+        0xfbd=>"Sound",0x1195=>"Script marker",0x10f7=>"Script condition",0x1250=>"Parameter control",0xff7=>"Camera system event",0x1240=>"FX event",0x1030=>"Cloth state",0xfbc=>"Shot",0x1034=>"Camera shake",0x1045=>"Camera smoothing",
         _=>"Stored action"
     };
 }

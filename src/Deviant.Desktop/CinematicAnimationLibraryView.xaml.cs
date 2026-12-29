@@ -30,7 +30,7 @@ public partial class CinematicAnimationLibraryView : UserControl
     private CancellationTokenSource? operation;
     private long generation;
     private bool updating;
-    public CinematicAnimationLibraryView(){InitializeComponent();InitializeReverseBrowse();}
+    public CinematicAnimationLibraryView(){InitializeComponent();InitializeReverseBrowse();InitializeCutsceneBrowse();}
     public IReadOnlyList<ModelChoice> ModelChoices=>models;
     public bool IsProcessing=>operation is not null;
     public string ActivityStatus=>LibraryStatus.Text;
@@ -44,20 +44,20 @@ public partial class CinematicAnimationLibraryView : UserControl
     }
     private void ClearProjection()
     {
-        ClearGlobalResults(resetPage:true);
+        ClearGlobalResults(resetPage:true);ClearCutsceneResults(resetPage:true);
         retained?.Dispose();retained=null;retainedNames?.Dispose();retainedNames=null;nameStatus="";ModelNameReadBytes=0;projectedCinematic=null;projectedRegistry=null;projectedCompatibility=null;models=[];
         updating=true;
         try{ModelSearch.Text="";IncludeAliases.IsChecked=false;AnimationSearch.Text="";Models.ItemsSource=null;Animations.ItemsSource=null;AnimationCount.Text=IsAnimationFirst?"Find animations for this open archive first.":"Select a model to see its animations.";AssociatedModelCount.Text="Select an animation to see its associated models.";SelectedAnimationStatus.Text="Choose a model and an animation.";}
         finally{updating=false;}
         UpdateAnimationPaging();
     }
-    public void Cancel(){StopGlobalDebounce();operation?.Cancel();}
+    public void Cancel(){StopGlobalDebounce();StopCutsceneSearch();if(IsCutsceneFirst)ClearCutsceneSelection();operation?.Cancel();}
     public void RefreshIfIndexed()
     {
         if(operation is not null||research is not {} r)return;
         if(r.CurrentCinematicIndex is not {} c||r.CurrentRegistryRoleIndex is not {} g||r.CurrentRigCompatibilityIndex is not {} k)
         {if(models.Length!=0){ClearProjection();FindAnimations.Content="Find animations";LibraryStatus.Text="Find animations for this open archive.";}UpdateButtons();return;}
-        if(ReferenceEquals(c,projectedCinematic)&&ReferenceEquals(g,projectedRegistry)&&ReferenceEquals(k,projectedCompatibility)){RefreshPendingGlobalSearch();return;}
+        if(ReferenceEquals(c,projectedCinematic)&&ReferenceEquals(g,projectedRegistry)&&ReferenceEquals(k,projectedCompatibility)){RefreshPendingGlobalSearch();RefreshPendingCutsceneSearch();return;}
         try{BuildProjection(c,g,k,CancellationToken.None);LibraryStatus.Text=ReadyStatus();}
         catch(Exception ex){ClearProjection();LibraryStatus.Text="Animation library unavailable: "+ex.Message;}
         UpdateButtons();
@@ -192,6 +192,7 @@ public partial class CinematicAnimationLibraryView : UserControl
     private void RefreshModels()
     {
         if(updating)return;
+        if(IsCutsceneFirst)return;
         if(IsAnimationFirst){RefreshAssociatedModels();return;}
         var prior=Models.SelectedItem as ModelChoice;
         var filtered=FilterModels(models);
@@ -202,7 +203,7 @@ public partial class CinematicAnimationLibraryView : UserControl
     private void RefreshAnimations()
     {
         if(updating)return;
-        if(IsAnimationFirst){UpdateButtons();return;}
+        if(IsCutsceneFirst||IsAnimationFirst){UpdateButtons();return;}
         var model=Models.SelectedItem as ModelChoice;var term=AnimationSearch.Text.Trim();var prior=Animations.SelectedItem as ClipChoice;
         var filtered=model?.Clips.Where(c=>term.Length==0||c.Name.Contains(term,StringComparison.OrdinalIgnoreCase)).ToArray()??[];
         updating=true;try{Animations.ItemsSource=filtered;Animations.SelectedItem=prior is not null&&filtered.Contains(prior)?prior:null;}
@@ -214,14 +215,14 @@ public partial class CinematicAnimationLibraryView : UserControl
     {
         if(FindAnimations is null)return;bool busy=operation is not null;
         FindAnimations.IsEnabled=!busy&&research is not null;CancelOperation.IsEnabled=busy;LibraryProgress.Visibility=busy?Visibility.Visible:Visibility.Collapsed;LibraryPickers.IsEnabled=!busy;BrowseModes.IsEnabled=!busy&&research is not null;
-        bool ready=!busy&&research is not null&&Models.SelectedItem is ModelChoice model&&models.Contains(model)&&SelectedModelClip(model) is {} clip&&model.Clips.Contains(clip)&&
+        bool ready=!busy&&research is not null&&SelectedLibraryModel() is {} model&&models.Contains(model)&&SelectedModelClip(model) is {} clip&&(IsCutsceneFirst||model.Clips.Contains(clip))&&
             (model.IsRigid?clip.Item is not null&&NativeRigidItemAnimationSession.CanAttempt(clip.Item):clip.Item is null&&research.AuthoredClipProvider is not null);
         PreviewAnimation.IsEnabled=ExportAnimation.IsEnabled=ready;
-        if(!busy)SelectedAnimationStatus.Text=Models.SelectedItem is ModelChoice activeModel&&SelectedModelClip(activeModel) is {} selected?"Selected: "+selected.Name+" — the model and motion are validated before preview or export.":Models.SelectedItem is ModelChoice chosen&&chosen.HeadContext is not null?"Model name from stored head context. Choose an animation.":IsAnimationFirst&&Animations.SelectedItem is GlobalClipChoice?"Choose one of the associated models to preview or export.":"Choose a model and an animation.";
+        if(!busy)SelectedAnimationStatus.Text=SelectedLibraryModel() is {} activeModel&&SelectedModelClip(activeModel) is {} selected?"Selected: "+selected.Name+" — the model and motion are validated before preview or export.":IsCutsceneFirst?"Choose a stored animation and an eligible associated model.":Models.SelectedItem is ModelChoice chosen&&chosen.HeadContext is not null?"Model name from stored head context. Choose an animation.":IsAnimationFirst&&Animations.SelectedItem is GlobalClipChoice?"Choose one of the associated models to preview or export.":"Choose a model and an animation.";
     }
     private async Task RunAsync(bool export)
     {
-        if(operation is not null||research is not {} r||Models.SelectedItem is not ModelChoice model||!models.Contains(model)||SelectedModelClip(model) is not {} clip||!model.Clips.Contains(clip))return;
+        if(operation is not null||research is not {} r||SelectedLibraryModel() is not {} model||!models.Contains(model)||SelectedModelClip(model) is not {} clip||(!IsCutsceneFirst&&!model.Clips.Contains(clip)))return;
         if(!ReferenceEquals(r.CurrentCinematicIndex,projectedCinematic)||!ReferenceEquals(r.CurrentRegistryRoleIndex,projectedRegistry)||!ReferenceEquals(r.CurrentRigCompatibilityIndex,projectedCompatibility)){RefreshIfIndexed();return;}
         var current=++generation;using var own=new CancellationTokenSource();operation=own;UpdateButtons();
         LibraryStatus.Text=export?"Preparing animated FBX…":"Preparing animation preview…";
@@ -238,9 +239,9 @@ public partial class CinematicAnimationLibraryView : UserControl
     private void CancelOperation_Click(object sender,RoutedEventArgs e)=>Cancel();
     private void ModelSearch_Changed(object sender,TextChangedEventArgs e){if(Models is not null)RefreshModels();}
     private void Aliases_Changed(object sender,RoutedEventArgs e){if(Models is not null)RefreshModels();}
-    private void AnimationSearch_Changed(object sender,TextChangedEventArgs e){if(Animations is null||updating)return;if(IsAnimationFirst)QueueGlobalSearch();else RefreshAnimations();}
+    private void AnimationSearch_Changed(object sender,TextChangedEventArgs e){if(Animations is null||updating)return;if(IsCutsceneFirst)RefreshCutsceneActions(true);else if(IsAnimationFirst)QueueGlobalSearch();else RefreshAnimations();}
     private void ModelChanged(object sender,SelectionChangedEventArgs e){if(!updating)RefreshAnimations();}
-    private void AnimationChanged(object sender,SelectionChangedEventArgs e){if(updating)return;if(IsAnimationFirst)RefreshAssociatedModels();else UpdateButtons();}
+    private void AnimationChanged(object sender,SelectionChangedEventArgs e){if(updating)return;if(IsCutsceneFirst)RefreshCutsceneCandidates();else if(IsAnimationFirst)RefreshAssociatedModels();else UpdateButtons();}
     private async void PreviewAnimation_Click(object sender,RoutedEventArgs e)=>await RunAsync(false);
     private async void ExportAnimation_Click(object sender,RoutedEventArgs e)=>await RunAsync(true);
 }

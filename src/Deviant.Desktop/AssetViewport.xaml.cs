@@ -787,7 +787,7 @@ public partial class AssetViewport : UserControl, IAsyncDisposable
     {
         Dispatcher.VerifyAccess();
         ClearReferenceArrows();
-        ClearEventTargetOrigins(); previewOccurrenceKey = null;
+        ClearEventTargetOrigins(); previewOccurrenceKey = null; activeSubtreePreview = null;
         StopFlight();
         StopMaterialResidency();
         ClearPoseGeometry();

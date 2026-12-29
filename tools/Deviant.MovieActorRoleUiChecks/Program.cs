@@ -16,7 +16,7 @@ class Program
   var app=new Application();int exit=1;var dispatcher=Dispatcher.CurrentDispatcher;
   app.Resources.MergedDictionaries.Add(new ResourceDictionary{Source=new Uri("pack://application:,,,/Deviant;component/ControlStyles.xaml",UriKind.Absolute)});
   dispatcher.BeginInvoke(async()=>{try{
-   var snapshot=await new ArchiveReader().OpenAsync(args[0]);var budget=new AssetMemoryBudget();var view=new AnimationRecordView();await view.LoadAsync(snapshot,default,budget);
+   var snapshot=await new ArchiveReader().OpenAsync(args[0]);var budget=new AssetMemoryBudget(args.Length>1&&args[1]=="--library"?2L*1024*1024*1024:AssetMemoryBudget.DefaultMaximumBytes);var view=new AnimationRecordView();await view.LoadAsync(snapshot,default,budget);
    if(args.Length>1&&args[1]=="--owner-motion")
    {
     await using var playback=new AnimationPlaybackView();
@@ -65,6 +65,10 @@ class Program
     var modelSearch=(TextBox)library.FindName("ModelSearch");var animSearch=(TextBox)library.FindName("AnimationSearch");
     var preview=(Button)library.FindName("PreviewAnimation");var export=(Button)library.FindName("ExportAnimation");
     if(preview.IsEnabled||export.IsEnabled||library.ModelChoices.Count!=0)throw new Exception("Empty browser enabled action.");await Capture("-Default");
+    var byCutscene=(RadioButton)library.FindName("BrowseByCutscene");var cutsceneList=(ListBox)library.FindName("CutsceneList");var cutsceneSearch=(TextBox)library.FindName("CutsceneSearch");var cutsceneCount=(TextBlock)library.FindName("CutsceneCount");var cutsceneCoverage=(TextBlock)library.FindName("CutsceneCoverage");var cutsceneModels=(ComboBox)library.FindName("CutsceneModels");var cutsceneCandidateStatus=(TextBlock)library.FindName("CutsceneCandidateStatus");var cutsceneNext=(Button)library.FindName("NextCutscenePage");var cutscenePrev=(Button)library.FindName("PreviousCutscenePage");
+    byCutscene.IsChecked=true;if(!library.IsCutsceneFirst||cutsceneList.Items.Count!=0||preview.IsEnabled||!cutsceneCoverage.Text.Contains("Find animations")||view.ScriptRoles.CurrentCinematicIndex is not null)throw new Exception("Unbuilt cutscene mode triggered index work or stale selection.");
+    ((RadioButton)library.FindName("BrowseByModel")).IsChecked=true;
+
     using(var canceled=new CancellationTokenSource()){canceled.Cancel();await library.FindAsync(canceled.Token);}
     if(library.ModelChoices.Count!=0||library.IsProcessing)throw new Exception("Cancelled library published rows.");
     await library.FindAsync();
@@ -228,6 +232,57 @@ class Program
         throw new Exception("Return to model-first lost exact selection, changed projection, reread names or leaked global search data.");
     view.ScriptRoles.AuthoredClipProvider=null;
     Console.WriteLine("PASS animation-first exact model/object search, stable bounded paging, no-match, cancellation/navigation, model-first round trip and budget release.");
+    // A single ordinary already-completed library build also produced bounded optional cutscene metadata.
+    var cutIndex=view.ScriptRoles.CurrentCinematicIndex!;var cutRegistry=view.ScriptRoles.CurrentRegistryRoleIndex!;var cutCompatibility=view.ScriptRoles.CurrentRigCompatibilityIndex!;
+    var cutEntries=cutIndex.Cutscenes;long originalScriptBytes=cutIndex.ScriptBytesRead,originalClipBytes=cutIndex.ClipHeaderBytesRead;
+    Console.WriteLine($"Actual cutscene coverage: {cutIndex.CutsceneScriptsIndexed}/{cutIndex.Scope.Candidates.Count} scripts, {cutIndex.CutsceneScriptsOmitted} omitted, {cutEntries.Count} lists ({cutEntries.Count(x=>x.Complete)} complete/{cutEntries.Count(x=>!x.Complete)} partial), retained {cutIndex.CutsceneRetainedBytes} bytes, diagnostic {cutIndex.CutsceneCoverageDiagnostic??"none"}.");
+    if(cutEntries.Count==0)throw new Exception("Optional cutscene corpus unavailable after one authorized library pass; report coverage before changing limits.");
+    if(cutIndex.CutsceneRetainedBytes>CinematicCutsceneCatalog.MaximumRetainedBytes||cutEntries.Count>CinematicCutsceneCatalog.MaximumLists)throw new Exception("Optional cutscene limits exceeded.");
+    byCutscene.IsChecked=true;
+    if(!library.IsCutsceneFirst||!cutsceneCoverage.Text.Contains("Not every game cutscene")||cutsceneList.Items.Count>128||preview.IsEnabled)throw new Exception("Cutscene mode initial coverage/paging failed.");
+    var firstCutscenePage=cutsceneList.Items.Cast<CinematicAnimationLibraryView.CutsceneChoice>().Select(x=>(x.Entry.Script,x.Entry.ListStart)).ToHashSet();
+    if(cutsceneNext.IsEnabled){cutsceneNext.RaiseEvent(new RoutedEventArgs(Button.ClickEvent));if(cutsceneList.Items.Count>128||cutsceneList.Items.Cast<CinematicAnimationLibraryView.CutsceneChoice>().Any(x=>firstCutscenePage.Contains((x.Entry.Script,x.Entry.ListStart))))throw new Exception("Cutscene page overlap or bound failed.");cutscenePrev.RaiseEvent(new RoutedEventArgs(Button.ClickEvent));}
+    async Task WaitCutsceneSearch(){for(int i=0;i<100&&cutsceneCount.Text.StartsWith("Searching",StringComparison.Ordinal);i++)await Task.Delay(20);if(cutsceneCount.Text.StartsWith("Searching",StringComparison.Ordinal))throw new Exception("Cutscene search did not settle.");}
+    async Task<CinematicAnimationLibraryView.CutsceneChoice> FindCutscene(CinematicCutsceneEntry e)
+    {
+      cutsceneSearch.Text=e.DisplayName;await WaitCutsceneSearch();while(cutscenePrev.IsEnabled)cutscenePrev.RaiseEvent(new RoutedEventArgs(Button.ClickEvent));
+      for(int p=0;p<256;p++)
+      {
+       var choice=cutsceneList.Items.Cast<CinematicAnimationLibraryView.CutsceneChoice>().SingleOrDefault(x=>ReferenceEquals(x.Entry,e));if(choice is not null)return choice;
+       if(!cutsceneNext.IsEnabled)break;cutsceneNext.RaiseEvent(new RoutedEventArgs(Button.ClickEvent));
+      }
+      throw new Exception("Exact cutscene selection missing: "+e.DisplayName);
+    }
+    var selectedCut=cutEntries.Where(e=>e.Complete&&e.StoredName is {Length:>0}).SelectMany(e=>e.ExactIndexedAnimations.Select(a=>(Entry:e,Action:a)))
+      .Where(x=>!string.IsNullOrWhiteSpace(x.Action.StoredActionName)&&x.Action.ClipFrame.Qualified&&x.Action.Clip is not null&&AuthoredCinematicClipRequest.CanAttempt(cutRegistry.ForAction(x.Action),cutCompatibility.ForAction(x.Action,cutRegistry)))
+      .Select(x=>(x.Entry,x.Action,Pair:cutCompatibility.ForAction(x.Action,cutRegistry)!))
+      .Select(x=>(x.Entry,x.Action,Model:library.ModelChoices.SingleOrDefault(m=>!m.IsRigid&&m.Catalog==x.Pair.Pair.Catalog&&m.Container==x.Pair.Pair.Container&&m.RigId==x.Pair.Pair.RigId)))
+      .FirstOrDefault(x=>x.Model is not null&&x.Model.Clips.Any(c=>c.Action.Clip==x.Action.Clip&&c.Name==x.Action.StoredActionName&&!ReferenceEquals(c.Action,x.Action)));
+    if(selectedCut.Model is null)throw new Exception("No exact cutscene occurrence with a different model-first representative survived optional cap; do not infer a route.");
+    var listChoice=await FindCutscene(selectedCut.Entry);cutsceneList.SelectedItem=listChoice;
+    if(!listChoice.DisplayLabel.Contains("complete")||!((TextBlock)library.FindName("AnimationCount")).Text.Contains($"{selectedCut.Entry.QualifiedActions}/{selectedCut.Entry.DeclaredActions}"))throw new Exception("Exact cutscene coverage not visible.");
+    animSearch.Text=selectedCut.Action.StoredActionName!;var occurrence=animationBox.Items.Cast<CinematicAnimationLibraryView.CutsceneActionChoice>().Single(x=>ReferenceEquals(x.Action,selectedCut.Action));animationBox.SelectedItem=occurrence;
+    var candidateChoice=cutsceneModels.Items.Cast<CinematicAnimationLibraryView.CutsceneModelChoice>().Single(x=>ReferenceEquals(x.Model,selectedCut.Model));
+    int cutCalls=0;view.ScriptRoles.AuthoredClipProvider=(request,isExport,token)=>{
+      token.ThrowIfCancellationRequested();if(!ReferenceEquals(request.Action,selectedCut.Action)||request.Catalog!=selectedCut.Model.Catalog||request.SourceRig.Ordinal!=selectedCut.Model.Container.Ordinal||request.Clip!=selectedCut.Action.Clip)throw new Exception("Cutscene preview substituted deduplicated model-first representative.");cutCalls++;return Task.CompletedTask;};
+    cutsceneModels.SelectedItem=candidateChoice;
+    if(!preview.IsEnabled||!export.IsEnabled)throw new Exception("Exact cutscene/model candidate disabled.");
+    preview.RaiseEvent(new RoutedEventArgs(Button.ClickEvent));while(library.IsProcessing)await Task.Delay(20);
+    export.RaiseEvent(new RoutedEventArgs(Button.ClickEvent));while(library.IsProcessing)await Task.Delay(20);
+    if(cutCalls!=2)throw new Exception("Cutscene exact original occurrence provider handoff failed: "+library.ActivityStatus);
+    Console.WriteLine($"PASS actual cutscene {selectedCut.Entry.DisplayName} {selectedCut.Entry.QualifiedActions}/{selectedCut.Entry.DeclaredActions}, {occurrence.DisplayName}, exact model {candidateChoice.DisplayLabel}; preview/export preserved original action, not model-first dedup representative.");
+    var partialEntry=cutEntries.FirstOrDefault(e=>!e.Complete&&e.StoredName is {Length:>0});if(partialEntry is null)throw new Exception("Optional corpus did not expose any partial list for safety fixture.");
+    animSearch.Text="";cutsceneList.SelectedItem=await FindCutscene(partialEntry);if(!((TextBlock)library.FindName("AnimationCount")).Text.Contains("remaining actions unknown")||preview.IsEnabled)throw new Exception("Partial cutscene coverage or stale model invalid.");
+    // A real indexed occurrence without an eligible model remains visible, never actionable.
+    var unavailable=cutEntries.SelectMany(e=>e.ExactIndexedAnimations.Select(a=>(Entry:e,Action:a))).FirstOrDefault(x=>x.Entry.StoredName is {Length:>0}&&!string.IsNullOrWhiteSpace(x.Action.StoredActionName)&&!AuthoredCinematicClipRequest.CanAttempt(cutRegistry.ForAction(x.Action),cutCompatibility.ForAction(x.Action,cutRegistry))&&!x.Action.StoredItems.Any(NativeRigidItemAnimationSession.CanAttempt));
+    if(unavailable.Action is not null){cutsceneList.SelectedItem=await FindCutscene(unavailable.Entry);animSearch.Text=unavailable.Action.StoredActionName!;animationBox.SelectedItem=animationBox.Items.Cast<CinematicAnimationLibraryView.CutsceneActionChoice>().First(x=>ReferenceEquals(x.Action,unavailable.Action));if(cutsceneModels.Items.Count!=0||preview.IsEnabled||!cutsceneCandidateStatus.Text.Contains("preview is unavailable"))throw new Exception("Unqualified stored action exposed guessed model.");}
+    cutsceneSearch.Text="no-such-cutscene-qa";if(preview.IsEnabled||export.IsEnabled||cutsceneModels.Items.Count!=0)throw new Exception("Pending cutscene search retained stale candidate.");await WaitCutsceneSearch();if(cutsceneList.Items.Count!=0||!cutsceneCount.Text.Contains("No cutscenes"))throw new Exception("Cutscene no-match failed.");
+    cutsceneSearch.Text=selectedCut.Entry.DisplayName;tabs.SelectedItem=view.FindName("NamedGameplayTab");await Task.Delay(300);if(cutsceneList.Items.Count!=0||preview.IsEnabled)throw new Exception("Hidden cutscene search executed after navigation cancel.");
+    tabs.SelectedItem=view.FindName("CinematicTab");await WaitCutsceneSearch();if(!library.IsCutsceneFirst||!ReferenceEquals(view.ScriptRoles.CurrentCinematicIndex,cutIndex)||cutIndex.ScriptBytesRead!=originalScriptBytes||cutIndex.ClipHeaderBytesRead!=originalClipBytes)throw new Exception("Cutscene navigation silently rebuilt or reread index.");
+    byModel.IsChecked=true;view.ScriptRoles.AuthoredClipProvider=null;
+    if(library.IsCutsceneFirst||library.IsAnimationFirst||budget.CategoryUsage.Keys.Any(k=>k.StartsWith("cutscene ",StringComparison.Ordinal))||!library.ModelChoices.SequenceEqual(baselineModels))throw new Exception("Leaving cutscene mode leaked query leases or perturbed ordinary model choices.");
+    Console.WriteLine("PASS cutscene partial, unavailable, search/no-match, navigation cancellation, no archive reread and existing model choice preservation.");
+
     tabs.SelectedItem=view.FindName("NamedGameplayTab");var graph=view.GameplayGraph;
     if(((Expander)graph.FindName("AssignmentExpander")).IsExpanded||((DataGridTextColumn)graph.FindName("GraphColumn")).Visibility!=Visibility.Collapsed)
         throw new Exception("Gameplay research exposed by default.");

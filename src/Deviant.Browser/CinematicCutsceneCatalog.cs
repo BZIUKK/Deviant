@@ -1,0 +1,105 @@
+using System.Diagnostics;
+using System.Security.Cryptography;
+using Deviant.Assets;
+using Deviant.Core;
+using Deviant.Formats.Narrative;
+
+namespace Deviant.Browser;
+
+/// <summary>One exact independently framed named stored list and its already-indexed animation references.
+/// Completeness is decoder/declared-list coverage, not runtime reachability, rig compatibility or playback.</summary>
+public sealed record CinematicCutsceneEntry(SourceRevision Revision,ResourceIdentity Script,string ScriptSha256,
+    int TrailerStart,string TrailerSha256,int ListStart,int ListEnd,string ListSha256,string? StoredName,
+    int DeclaredActions,int QualifiedActions,bool Complete,int QualifiedAnimationActions,
+    IReadOnlyList<CinematicActionReference> ExactIndexedAnimations)
+{
+    public string DisplayName=>string.IsNullOrWhiteSpace(StoredName)||StoredName.Any(char.IsControl)?"Unnamed cutscene":StoredName.Length<=512?StoredName:StoredName[..512]+"…";
+    public int UnmatchedAnimationActions=>QualifiedAnimationActions-ExactIndexedAnimations.Count;
+}
+
+/// <summary>Optional compact side projection of scripts already read for the animation index. No I/O.
+/// A skipped script or cap does not revoke essential animation rows.</summary>
+public sealed class CinematicCutsceneCatalog:IDisposable
+{
+    public const long MaximumRetainedBytes=16L*1024*1024;
+    public const int MaximumLists=32768;
+    private static readonly TimeSpan MaximumWork=TimeSpan.FromSeconds(20),MaximumScriptWork=TimeSpan.FromMilliseconds(250);
+    private readonly List<CinematicCutsceneEntry> rows=[];
+    private readonly List<IDisposable> reservations=[];
+    private readonly AssetMemoryBudget budget;
+    private readonly long retainedLimit;
+    private bool disposed,stopped;
+    public CinematicCutsceneCatalog(AssetMemoryBudget budget,long retainedLimit=MaximumRetainedBytes)
+    {this.budget=budget??throw new ArgumentNullException(nameof(budget));if(retainedLimit<0||retainedLimit>MaximumRetainedBytes)throw new ArgumentOutOfRangeException(nameof(retainedLimit));this.retainedLimit=retainedLimit;}
+    public IReadOnlyList<CinematicCutsceneEntry> Rows=>rows.AsReadOnly();
+    public int IndexedScripts{get;private set;}
+    public int OmittedScripts{get;private set;}
+    public int RejectedHeaders{get;private set;}
+    public long RetainedBytes{get;private set;}
+    public TimeSpan Elapsed{get;private set;}
+    public string? CoverageDiagnostic{get;private set;}
+    private void Omit(string reason,bool stop=false){OmittedScripts++;CoverageDiagnostic??=reason;stopped|=stop;}
+    private static string Hash(ReadOnlySpan<byte> bytes)=>Convert.ToHexString(SHA256.HashData(bytes)).ToLowerInvariant();
+    public void CollectScript(SourceRevision revision,ResourceIdentity script,string scriptHash,int body,int trailer,string trailerHash,
+        byte[] bytes,IReadOnlyList<CinematicActionReference> exactAnimationRows,long essentialHeadroom,CancellationToken token=default)
+    {
+        ObjectDisposedException.ThrowIf(disposed,this);token.ThrowIfCancellationRequested();
+        if(stopped){Omit("Optional cutscene indexing stopped at its independent bound.");return;}
+        if(Elapsed>=MaximumWork){Omit("Optional cutscene time bound reached.",true);return;}
+        if(essentialHeadroom<0)throw new ArgumentOutOfRangeException(nameof(essentialHeadroom));
+        var watch=Stopwatch.StartNew();
+        try
+        {
+            if(script.IndexContentId!=revision.IndexContentId||script.MemberPath is not null||body<0||trailer<body||trailer>bytes.Length||bytes.Length>MovieTimelineReader.MaximumBulkInputBytes||exactAnimationRows.Count>MovieCinematicBulkIndex.MaximumActionsPerScript||Hash(bytes)!=scriptHash||Hash(bytes.AsSpan(trailer))!=trailerHash)
+            {Omit("Optional cutscene script identity or extent unavailable.");return;}
+            long work=checked(16L*1024*1024+4L*bytes.Length+128L*exactAnimationRows.Count);
+            // Reserve only from surplus over the maximum remaining essential index retention
+            // and future working headroom supplied by the owner. No optional budget increase.
+            if(work>budget.MaximumBytes-budget.UsedBytes-essentialHeadroom){Omit("Insufficient spare memory for optional cutscene metadata.");return;}
+            using var scratch=budget.Reserve(work,"optional cinematic cutscene script metadata");
+            using var own=CancellationTokenSource.CreateLinkedTokenSource(token);
+            TimeSpan left=MaximumWork-Elapsed-watch.Elapsed;
+            if(left<=TimeSpan.Zero){Omit("Optional cutscene time bound reached.",true);return;}
+            own.CancelAfter(left<MaximumScriptWork?left:MaximumScriptWork);
+            var byOffset=exactAnimationRows.ToLookup(r=>r.ActionStart);
+            var pending=new List<CinematicCutsceneEntry>();long retained=0;
+            int rejected=SceneLinkedTimelineReader.VisitFramedLists(bytes,body,trailer,document=>{
+                own.Token.ThrowIfCancellationRequested();int count=0;var matched=new List<CinematicActionReference>();
+                foreach(var action in document.Actions)
+                {
+                    own.Token.ThrowIfCancellationRequested();if(action.AnimationReference is null)continue;count++;
+                    var row=MatchExact(script,scriptHash,trailer,trailerHash,action,byOffset[action.StartOffset]);
+                    if(row is not null)matched.Add(row);
+                }
+                // Charge conservative record/string/reference/list overhead; the action rows themselves are shared.
+                long charge=checked(512L+2L*(document.StoredMovieName?.Length??0)+16L*matched.Count);
+                retained=checked(retained+charge);
+                if(rows.Count+pending.Count>=MaximumLists||retained>retainedLimit-RetainedBytes)throw new CutsceneLimitException();
+                pending.Add(new(revision,script,scriptHash,trailer,trailerHash,document.MovieOffset,document.ListEnd,document.ListSha256,
+                    document.StoredMovieName,document.DeclaredActionCount,document.Actions.Count,document.Complete,count,matched.AsReadOnly()));
+            },own.Token);
+            own.Token.ThrowIfCancellationRequested();
+            if(retained>budget.MaximumBytes-budget.UsedBytes-essentialHeadroom){Omit("Insufficient spare memory to retain optional cutscenes.");return;}
+            var keep=budget.Reserve(retained,"optional compact cinematic cutscene metadata");
+            try{own.Token.ThrowIfCancellationRequested();rows.AddRange(pending);reservations.Add(keep);RetainedBytes+=retained;IndexedScripts++;RejectedHeaders+=rejected;}
+            catch{keep.Dispose();throw;}
+        }
+        catch(OperationCanceledException){token.ThrowIfCancellationRequested();Omit("Optional cutscene script time bound reached.");}
+        catch(CutsceneLimitException){Omit("Optional cutscene retained metadata/list bound reached.",true);}
+        catch(Exception error) when(error is InvalidDataException or OverflowException||error is ArchiveException {Code:"AssetMemoryLimit"})
+        {Omit("Optional cutscene metadata unavailable: "+error.Message);}
+        finally{Elapsed+=watch.Elapsed;}
+    }
+    // The only admissible bridge is a unique exact row owned by the same script/index/source proof.
+    // Names, clip ID alone and containing ranges are deliberately insufficient.
+    private static CinematicActionReference? MatchExact(ResourceIdentity script,string scriptHash,int trailer,string trailerHash,
+        MovieTimelineAction action,IEnumerable<CinematicActionReference> candidates)
+    {
+        var rows=candidates.Take(2).ToArray();if(rows.Length!=1)return null;var r=rows[0];
+        return r.Script==script&&r.ScriptSha256==scriptHash&&r.TrailerStart==trailer&&r.TrailerSha256==trailerHash&&
+            r.ActionStart==action.StartOffset&&r.ActionEnd==action.EndOffset&&r.ActionSha256==Hash(action.EncodedAction.Span)&&
+            r.RawClip==action.AnimationReference&&r.Keys==action.StoredAliasKeys?r:null;
+    }
+    public void Dispose(){if(disposed)return;disposed=true;foreach(var reservation in reservations)reservation.Dispose();reservations.Clear();rows.Clear();RetainedBytes=0;}
+    private sealed class CutsceneLimitException:Exception {}
+}

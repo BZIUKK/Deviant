@@ -18,7 +18,7 @@ public partial class SceneView
 
     internal SceneExportSource CaptureExport(bool entire, bool allRegions)
     {
-        if (transformPreviewBusy || SceneViewport.PreviewOccurrenceKey is not null) throw new InvalidOperationException("Reset the temporary transform preview before queueing an export.");
+        if (transformPreviewBusy || SceneViewport.HasTemporaryPreview) throw new InvalidOperationException("Reset the temporary transform preview before queueing an export.");
         if (renderLoadingActive || sectionLoadingActive || scenePipelineActive || renderSnapshot is not { } source ||
             lastSuccessfulSceneRenderRequest is not { } request || !ReferenceEquals(request.Section, section) ||
             source.Revision != session?.Revision || request.Section.Result.Revision != source.Revision)
@@ -91,7 +91,7 @@ public partial class SceneView
         bool allRegions = false, bool merge = false, SceneExportPlacement placement = SceneExportPlacement.Scene,
         bool includeHidden = false, CancellationToken token = default)
     {
-        if (transformPreviewBusy || SceneViewport.PreviewOccurrenceKey is not null) throw new InvalidOperationException("Reset the temporary transform preview before exporting.");
+        if (transformPreviewBusy || SceneViewport.HasTemporaryPreview) throw new InvalidOperationException("Reset the temporary transform preview before exporting.");
         if (!exportTask.IsCompleted) throw new InvalidOperationException("An export is already running.");
         var provider = GeometryExportProvider ?? throw new InvalidOperationException("FBX export is unavailable.");
         var current = renderSnapshot ?? throw new InvalidOperationException("Load a scene first.");
@@ -200,7 +200,7 @@ public partial class SceneView
     {
         try
         {
-            if (transformPreviewBusy || SceneViewport.PreviewOccurrenceKey is not null) throw new InvalidOperationException("Reset the temporary transform preview before exporting.");
+            if (transformPreviewBusy || SceneViewport.HasTemporaryPreview) throw new InvalidOperationException("Reset the temporary transform preview before exporting.");
             if (!exportTask.IsCompleted) throw new InvalidOperationException("An export is already running.");
             if (GeometryExportProvider is null) throw new InvalidOperationException("FBX export is unavailable.");
             var source = renderSnapshot ?? throw new InvalidOperationException("Load a scene first.");
