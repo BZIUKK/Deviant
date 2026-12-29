@@ -76,6 +76,7 @@ internal static class Program
                     // Detached actual control, not a mock: lay out only after exact rows are filtered.
                     var capture=new AnimationRecordView();var captureBudget=new AssetMemoryBudget();
                     await capture.LoadAsync(window.CurrentSession!.Snapshot,token,captureBudget);
+                    ((TabControl)capture.FindName("WorkspaceTabs")).SelectedItem=capture.FindName("NamedGameplayTab");
                     var cg=capture.GameplayGraph;cg.AssignedClipProvider=graph.AssignedClipProvider;
                     await cg.LoadVerifiedAssignmentsAsync(token);var kara=cg.VerifiedAssignments.First(a=>a.CatalogId==982).SourceRig;
                     cg.SelectAssignedModels([kara]);((Expander)cg.FindName("AssignmentExpander")).IsExpanded=true;

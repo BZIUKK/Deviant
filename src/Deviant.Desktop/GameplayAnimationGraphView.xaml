@@ -1,46 +1,68 @@
 <UserControl x:Class="Deviant.Desktop.GameplayAnimationGraphView" xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation" xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml">
- <DockPanel Margin="10">
-  <StackPanel DockPanel.Dock="Top" Margin="0,0,0,10">
-   <TextBlock Text="Named gameplay clips" FontWeight="SemiBold" FontSize="18"/>
-   <TextBlock Text="Names are stored gameplay graph-node labels, not original filenames. Verified graph availability distinguishes observed active state from primary archetype declarations; neither claims every clip played." TextWrapping="Wrap" Margin="0,4,0,8"/>
-   <Expander x:Name="AssignmentExpander" Header="Verified character assignments (optional)" Margin="0,0,0,6">
+ <DockPanel Margin="12">
+  <StackPanel DockPanel.Dock="Top" Margin="0,0,0,12">
+   <TextBlock Text="Gameplay animations" FontWeight="SemiBold" FontSize="22"/>
+   <TextBlock Text="Find gameplay animations once, pick a character or model, then choose a named animation to preview or export. Some games share animation sets across models." TextWrapping="Wrap" Margin="0,4,0,10"/>
+   <WrapPanel>
+    <Button x:Name="LoadAllGraphs" Content="Find animations" Click="LoadAllGraphs_Click" IsEnabled="False" Margin="0,0,8,0"/>
+    <Button Content="Cancel" Click="Cancel_Click"/>
+   </WrapPanel>
+   <TextBlock x:Name="GraphStatus" TextWrapping="Wrap" Margin="0,7,0,0"/>
+   <Expander x:Name="AssignmentExpander" Header="Advanced / Research" Margin="0,8,0,0">
     <StackPanel>
-     <WrapPanel><Button x:Name="LoadAssignments" Content="Load verified assignments" Click="LoadAssignments_Click" Margin="0,0,8,0"/><Button Content="Clear selection" Click="ClearAssignments_Click" Margin="0,0,8,0"/>
+     <WrapPanel><Button x:Name="LoadAssignments" Content="Load verified assignments" Click="LoadAssignments_Click" Margin="0,0,8,0"/>
       <TextBlock Text="Evidence:" VerticalAlignment="Center" Margin="0,0,4,0"/>
       <ComboBox x:Name="AssignmentEvidenceFilter" Width="165" SelectedIndex="0" SelectionChanged="AssignmentEvidenceChanged" AutomationProperties.Name="Assignment evidence filter">
        <ComboBoxItem Content="All evidence"/><ComboBoxItem Content="Observed active"/><ComboBoxItem Content="Archetype declared"/>
       </ComboBox></WrapPanel>
-     <TextBlock x:Name="AssignmentStatus" Text="Select one or more source models to filter available graphs. Unverified associations remain unknown." TextWrapping="Wrap" Margin="0,4,0,3"/>
-     <ListBox x:Name="AssignmentModels" SelectionMode="Multiple" DisplayMemberPath="Label" SelectionChanged="AssignmentSelectionChanged" MaxHeight="102" AutomationProperties.Name="Verified character source model filter"/>
+     <TextBlock x:Name="AssignmentStatus" TextWrapping="Wrap" Margin="0,4,0,3"/>
+     <WrapPanel Margin="0,5,0,0"><ComboBox x:Name="GraphSelect" Width="230" Margin="0,0,8,0" DisplayMemberPath="Label" SelectionChanged="GraphChanged" AutomationProperties.Name="Gameplay animation graph"/><Button x:Name="LoadGraph" Content="Load clip names" IsEnabled="False" Click="Load_Click" Margin="0,0,8,0"/><Button x:Name="OpenSelectedGraph" Content="Open selected graph" Click="OpenSelectedGraph_Click" IsEnabled="False" Margin="0,0,8,0"/></WrapPanel>
+     <CheckBox x:Name="TechnicalColumns" Content="Show technical clip columns" Checked="TechnicalColumns_Changed" Unchecked="TechnicalColumns_Changed" Margin="0,6,0,0"/>
+     <Expander x:Name="BulkDiagnosticsExpander" Header="Unavailable graphs" Visibility="Collapsed" Margin="0,3,0,0"><TextBox x:Name="BulkDiagnostics" IsReadOnly="True" TextWrapping="Wrap" VerticalScrollBarVisibility="Auto" MaxHeight="100"/></Expander>
+     <Expander Header="Selected clip provenance" Margin="0,6,0,0"><TextBox x:Name="Provenance" IsReadOnly="True" TextWrapping="Wrap" VerticalScrollBarVisibility="Auto" MaxHeight="160"/></Expander>
     </StackPanel>
    </Expander>
-   <WrapPanel><ComboBox x:Name="GraphSelect" Width="230" Margin="0,0,8,0" DisplayMemberPath="Label" SelectionChanged="GraphChanged" AutomationProperties.Name="Gameplay animation graph"/><Button x:Name="LoadGraph" Content="Load clip names" IsEnabled="False" Click="Load_Click" Margin="0,0,8,0"/><Button x:Name="LoadAllGraphs" Content="Search all clip names" Click="LoadAllGraphs_Click" IsEnabled="False" Margin="0,0,8,0"/><Button x:Name="OpenSelectedGraph" Content="Open selected graph" Click="OpenSelectedGraph_Click" IsEnabled="False" Margin="0,0,8,0"/><Button Content="Cancel" Click="Cancel_Click"/></WrapPanel>
-   <TextBlock Text="Filter by graph label, clip ID or source model" Margin="0,10,0,3"/><TextBox x:Name="FilterBox" TextChanged="FilterChanged" AutomationProperties.Name="Filter named gameplay clips"/>
   </StackPanel>
-  <StackPanel DockPanel.Dock="Bottom" Margin="0,8,0,0">
-   <TextBlock x:Name="GraphStatus" TextWrapping="Wrap"/>
-   <Expander x:Name="BulkDiagnosticsExpander" Header="Unavailable graphs" Visibility="Collapsed" Margin="0,3,0,0"><TextBox x:Name="BulkDiagnostics" IsReadOnly="True" TextWrapping="Wrap" VerticalScrollBarVisibility="Auto" MaxHeight="100"/></Expander>
-   <WrapPanel Margin="0,8,0,0">
-    <TextBlock Text="Preview / export on source model:" VerticalAlignment="Center" Margin="0,0,8,0"/>
-    <ComboBox x:Name="ClipActionModel" MinWidth="230" MaxWidth="380" DisplayMemberPath="ActionAssignmentLabel" SelectionChanged="ClipActionModelChanged" AutomationProperties.Name="Choose verified source model for selected named clip" Margin="0,0,8,0"/>
-    <Button x:Name="PreviewAssignedClip" Content="Preview selected clip" Click="PreviewAssignedClip_Click" IsEnabled="False" Margin="0,0,8,0"/>
+  <StackPanel DockPanel.Dock="Bottom" Margin="0,10,0,0">
+   <WrapPanel Margin="0,0,0,5">
+    <TextBlock Text="Selected model:" VerticalAlignment="Center" Margin="0,0,8,0"/>
+    <ComboBox x:Name="ClipActionModel" MinWidth="200" MaxWidth="380" DisplayMemberPath="FriendlySelectionLabel" SelectionChanged="ClipActionModelChanged" AutomationProperties.Name="Choose source model for selected animation" Margin="0,0,8,0"/>
+    <Button x:Name="PreviewAssignedClip" Content="Preview" Click="PreviewAssignedClip_Click" IsEnabled="False" Margin="0,0,8,0" MinWidth="100"/>
     <Button x:Name="ExportAssignedClip" Content="Export animated FBX" Click="ExportAssignedClip_Click" IsEnabled="False" Margin="0,0,8,0"/>
     <Button x:Name="CancelAssignedClip" Content="Cancel" Click="CancelAssignedClip_Click" IsEnabled="False"/>
    </WrapPanel>
-   <TextBlock x:Name="ClipActionStatus" Text="Select a named graph clip and its verified source model." TextWrapping="Wrap" Margin="0,4,0,0"/>
-   <Expander Header="Selected clip provenance" Margin="0,6,0,0"><TextBox x:Name="Provenance" IsReadOnly="True" TextWrapping="Wrap" VerticalScrollBarVisibility="Auto" MaxHeight="160"/></Expander>
+   <TextBlock x:Name="ClipActionStatus" Text="Choose a model and an animation." TextWrapping="Wrap" Margin="0,4,0,0"/>
   </StackPanel>
-  <DataGrid x:Name="GraphRows" AutoGenerateColumns="False" IsReadOnly="True" CanUserAddRows="False" CanUserSortColumns="True" SelectionMode="Single" SelectionChanged="RowChanged" EnableRowVirtualization="True" ScrollViewer.CanContentScroll="True">
-   <DataGrid.Columns>
-    <DataGridTextColumn Header="Graph" Binding="{Binding GraphOrdinal}" Width="80"/><DataGridTextColumn Header="Stored graph label" Binding="{Binding Name}" Width="2*" MinWidth="150"/>
-    <DataGridTextColumn Header="Clip ID" Binding="{Binding ClipId}" Width="75"/>
-    <DataGridTextColumn Header="Duration (s)" Binding="{Binding DurationSeconds,StringFormat=F3}" Width="95"/>
-    <DataGridTextColumn Header="Frames" Binding="{Binding Frames}" Width="68"/>
-    <DataGridTextColumn Header="Primary track rows" Binding="{Binding TrackRows}" Width="125"/>
-    <DataGridTextColumn Header="Uses in graph" Binding="{Binding Uses}" Width="100"/>
-    <DataGridTextColumn Header="Assigned source models" Binding="{Binding AssignedModelSummary}" Width="230"><DataGridTextColumn.ElementStyle><Style TargetType="TextBlock"><Setter Property="TextWrapping" Value="Wrap"/><Setter Property="VerticalAlignment" Value="Center"/><Setter Property="ToolTip" Value="{Binding Character}"/></Style></DataGridTextColumn.ElementStyle></DataGridTextColumn>
-    <DataGridTextColumn Header="Evidence" Binding="{Binding Status}" Width="180"/>
-   </DataGrid.Columns>
-  </DataGrid>
+  <Grid>
+   <Grid.ColumnDefinitions><ColumnDefinition Width="290" MinWidth="180" MaxWidth="500"/><ColumnDefinition Width="8"/><ColumnDefinition Width="*"/></Grid.ColumnDefinitions>
+   <DockPanel>
+    <StackPanel DockPanel.Dock="Top" Margin="0,0,0,6">
+     <TextBlock Text="1. Character / model" FontWeight="SemiBold" FontSize="15"/>
+     <TextBlock Text="Search model name" Margin="0,4,0,0"/><TextBox x:Name="ModelFilter" Margin="0,6,0,4" TextChanged="ModelFilter_Changed" AutomationProperties.Name="Search character or model"/>
+     <Button Content="Show all models" Click="ClearAssignments_Click" HorizontalAlignment="Left"/>
+    </StackPanel>
+    <ListBox x:Name="AssignmentModels" SelectionMode="Multiple" DisplayMemberPath="Label" SelectionChanged="AssignmentSelectionChanged" ScrollViewer.CanContentScroll="True" VirtualizingPanel.IsVirtualizing="True" AutomationProperties.Name="Character or model"/>
+   </DockPanel>
+   <GridSplitter Grid.Column="1" Width="8" HorizontalAlignment="Stretch" VerticalAlignment="Stretch" ResizeDirection="Columns" ResizeBehavior="PreviousAndNext"/>
+   <DockPanel Grid.Column="2">
+    <StackPanel DockPanel.Dock="Top" Margin="0,0,0,6">
+     <TextBlock Text="2. Animation" FontWeight="SemiBold" FontSize="15"/>
+     <TextBlock Text="Search animation name" Margin="0,4,0,0"/><TextBox x:Name="FilterBox" TextChanged="FilterChanged" Margin="0,6,0,0" AutomationProperties.Name="Search animation names"/>
+    </StackPanel>
+    <DataGrid x:Name="GraphRows" AutoGenerateColumns="False" IsReadOnly="True" CanUserAddRows="False" CanUserSortColumns="True" SelectionMode="Single" SelectionChanged="RowChanged" EnableRowVirtualization="True" ScrollViewer.CanContentScroll="True">
+     <DataGrid.Columns>
+      <DataGridTextColumn Header="Animation name" Binding="{Binding Name}" Width="2*" MinWidth="150"/>
+      <DataGridTextColumn x:Name="GraphColumn" Header="Graph" Binding="{Binding GraphOrdinal}" Width="80" Visibility="Collapsed"/>
+      <DataGridTextColumn x:Name="ClipIdColumn" Header="Clip ID" Binding="{Binding ClipId}" Width="75" Visibility="Collapsed"/>
+      <DataGridTextColumn x:Name="DurationColumn" Header="Duration (s)" Binding="{Binding DurationSeconds,StringFormat=F3}" Width="95" Visibility="Collapsed"/>
+      <DataGridTextColumn x:Name="FramesColumn" Header="Frames" Binding="{Binding Frames}" Width="68" Visibility="Collapsed"/>
+      <DataGridTextColumn x:Name="TrackColumn" Header="Primary track rows" Binding="{Binding TrackRows}" Width="125" Visibility="Collapsed"/>
+      <DataGridTextColumn x:Name="UsesColumn" Header="Uses in graph" Binding="{Binding Uses}" Width="100" Visibility="Collapsed"/>
+      <DataGridTextColumn x:Name="AssignedColumn" Header="Assigned models" Binding="{Binding AssignedModelSummary}" Width="230" Visibility="Collapsed"/>
+      <DataGridTextColumn x:Name="EvidenceColumn" Header="Evidence" Binding="{Binding Status}" Width="180" Visibility="Collapsed"/>
+     </DataGrid.Columns>
+    </DataGrid>
+   </DockPanel>
+  </Grid>
  </DockPanel>
 </UserControl>

@@ -33,7 +33,7 @@ public partial class GameplayAnimationGraphView
         if(ClipActionModel is null)return;
         CancelAssignedAction();
         var previous=ClipActionModel.SelectedItem as GameplayAssignedModel;
-        var choices=inspection is {} graph&&GraphRows.SelectedItem is Row
+        var choices=GraphRows.SelectedItem is Row row&&GetRowGraph(row) is {} graph
             ? FilteredAssignments.Where(a=>a.Graph==graph.Source&&
                 string.Equals(a.GraphSha256,graph.GraphSha256,StringComparison.OrdinalIgnoreCase)).DistinctBy(a=>(a.Catalog,a.SourceRig,a.Database)).ToArray()
             : [];
@@ -49,18 +49,19 @@ public partial class GameplayAnimationGraphView
     }
     private AssignedGameplayClipRequest? BuildAssignedRequest(out string reason)
     {
-        reason="Select a named graph clip.";
-        if(bulkMode){reason="Open the selected graph to load timing and enable exact preview/export.";return null;}
-        if(inspection is not {} graph||GraphRows.SelectedItem is not Row row||!rows.Any(r=>ReferenceEquals(r,row)))return null;
-        if(!AssignedGameplayClipRequest.CanAttemptPlayback(row.Evidence)||row.Evidence.ClipIdentity is not {} clip||row.Evidence.Selector is not {} selector)
+        reason="Choose an animation.";
+        // Bulk list contains exact named/member identities but defers timing. The
+        // existing provider revalidates the exact graph row and full timing before loading.
+        if(GraphRows.SelectedItem is not Row row||GetRowGraph(row) is not {} graph||!rows.Any(r=>ReferenceEquals(r,row)))return null;
+        if((!bulkMode&&!AssignedGameplayClipRequest.CanAttemptPlayback(row.Evidence))||row.Evidence.ClipIdentity is not {} clip||row.Evidence.Selector is not {ExactMemberPath:not null} selector)
         {reason="This clip has missing, ambiguous or unsupported timing/track evidence.";return null;}
         if(ClipActionModel.ItemsSource is not GameplayAssignedModel[] choices||choices.Length==0)
-        {reason="No verified source model assignment for this graph. Use the manual compatibility preview in Characters if desired.";return null;}
+        {reason="No verified source model is associated with this animation. Try another animation, or use the Characters compatibility preview.";return null;}
         if(ClipActionModel.SelectedItem is not GameplayAssignedModel selected||!choices.Any(a=>ReferenceEquals(a,selected)))
-        {reason="Choose a verified source model explicitly; this graph is shared.";return null;}
+        {reason="Choose the model to use for this animation.";return null;}
         if(unsupportedActions.TryGetValue((selected.Catalog,selected.SourceRig,clip),out var failure))
         {reason=failure;return null;}
-        reason="The exact chosen clip and source model will be validated on load. Assignment is not proof of original performer or in-game clip playback.";
+        reason="The selected model and animation are checked before preview or export.";
         return new(graph.Revision,selected,row.Evidence.Label.GraphRowIndex,row.Evidence.Label.StoredName,clip,selector);
     }
     private void RefreshAssignedActionState(string? overrideStatus=null)

@@ -25,6 +25,7 @@ public sealed record GameplayAssignedModel(ResourceIdentity Catalog, ResourceIde
     };
     public string AssignmentLabel => $"{ModelLabel} [{EvidenceLabel}]";
     public string ActionAssignmentLabel => $"{AssignmentLabel} (DB {DatabaseId})";
+    public string FriendlySelectionLabel => StoredHeadContext?.DisplayName??$"Unnamed model · {CatalogId}";
     public string ModelLabel => StoredHeadContext is {} name ? $"{name.DisplayName} (stored head context, catalog {CatalogId})" : $"Character {SkeletonId} (catalog {CatalogId})";
 }
 

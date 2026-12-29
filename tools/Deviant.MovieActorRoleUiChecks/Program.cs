@@ -17,6 +17,70 @@ class Program
   app.Resources.MergedDictionaries.Add(new ResourceDictionary{Source=new Uri("pack://application:,,,/Deviant;component/ControlStyles.xaml",UriKind.Absolute)});
   dispatcher.BeginInvoke(async()=>{try{
    var snapshot=await new ArchiveReader().OpenAsync(args[0]);var budget=new AssetMemoryBudget();var view=new AnimationRecordView();await view.LoadAsync(snapshot,default,budget);
+   if(args.Length>1&&args[1]=="--library")
+   {
+    var tabs=(TabControl)view.FindName("WorkspaceTabs");
+    async Task Capture(string suffix)
+    {
+        if(args.Length<3)return;
+        var theme=typeof(AnimationRecordView).Assembly.GetType("Deviant.Desktop.ThemePalette")!;
+        theme.GetMethod("Dispose",System.Reflection.BindingFlags.Public|System.Reflection.BindingFlags.Static)!.Invoke(null,null);theme.GetMethod("Initialize",System.Reflection.BindingFlags.Public|System.Reflection.BindingFlags.Static)!.Invoke(null,new object?[]{app,true});
+        view.SetResourceReference(Control.BackgroundProperty,"WindowBackground");
+        view.Measure(new Size(1440,800));view.Arrange(new Rect(0,0,1440,800));view.UpdateLayout();
+        await dispatcher.InvokeAsync(()=>{},DispatcherPriority.Render);
+        var bitmap=new RenderTargetBitmap(1440,800,96,96,PixelFormats.Pbgra32);bitmap.Render(view);
+        var encoder=new PngBitmapEncoder();encoder.Frames.Add(BitmapFrame.Create(bitmap));using var image=new FileStream(args[2]+suffix+".png",FileMode.CreateNew);encoder.Save(image);
+    }
+    if(tabs.SelectedItem!=view.FindName("CinematicTab")||tabs.Items.Count!=3||view.ScriptRoles.CurrentCinematicIndex is not null)
+      throw new Exception("Default workspace should expose ordinary browsing, not launch research/index work.");
+    var library=(CinematicAnimationLibraryView)view.FindName("CinematicLibrary");
+    var modelBox=(ListBox)library.FindName("Models");var animationBox=(ListBox)library.FindName("Animations");
+    var modelSearch=(TextBox)library.FindName("ModelSearch");var animSearch=(TextBox)library.FindName("AnimationSearch");
+    var preview=(Button)library.FindName("PreviewAnimation");var export=(Button)library.FindName("ExportAnimation");
+    if(preview.IsEnabled||export.IsEnabled||library.ModelChoices.Count!=0)throw new Exception("Empty browser enabled action.");await Capture("-Default");
+    using(var canceled=new CancellationTokenSource()){canceled.Cancel();await library.FindAsync(canceled.Token);}
+    if(library.ModelChoices.Count!=0||library.IsProcessing)throw new Exception("Cancelled library published rows.");
+    await library.FindAsync();
+    if(library.ModelChoices.Count<100||library.ModelChoices.Select(x=>(x.Catalog,x.Container,x.RigId)).Distinct().Count()!=library.ModelChoices.Count)
+      throw new Exception("Library did not retain distinct actual exact models: "+library.ActivityStatus);
+    var model=library.ModelChoices.Single(x=>x.Catalog.Ordinal==229093&&x.Container.Ordinal==229094&&x.RigId==688);
+    var chosenLibraryClip=model.Clips.First(x=>x.Action.Clip!.Ordinal==146112);
+    if(!chosenLibraryClip.Name.Contains("KARA",StringComparison.OrdinalIgnoreCase))throw new Exception("Exact Kara animation label lost.");
+    modelSearch.Text="Kara";if(!modelBox.Items.Contains(model)||modelBox.Items.Cast<CinematicAnimationLibraryView.ModelChoice>().Take(3).Any(m=>!m.Label.StartsWith("Kara",StringComparison.OrdinalIgnoreCase)))throw new Exception("Character name search missed or buried exact authored variant.");
+    modelBox.SelectedItem=model;animSearch.Text=chosenLibraryClip.Name;animationBox.SelectedItem=chosenLibraryClip;
+    var calls=0;view.ScriptRoles.AuthoredClipProvider=(request,isExport,token)=>{
+       token.ThrowIfCancellationRequested();if(request.Catalog!=model.Catalog||request.SourceRig.Ordinal!=model.Container.Ordinal||request.Clip!=chosenLibraryClip.Action.Clip||request.ExportClipName!=chosenLibraryClip.Name)throw new Exception("Simple action changed exact identity.");
+       calls++;return Task.CompletedTask;};
+    // Re-select to evaluate newly connected provider.
+    animationBox.SelectedItem=null;animationBox.SelectedItem=chosenLibraryClip;
+    if(!preview.IsEnabled||!export.IsEnabled)throw new Exception("Exact simple clip actions not available.");await Capture("-Kara");
+    preview.RaiseEvent(new RoutedEventArgs(Button.ClickEvent));while(library.IsProcessing)await Task.Delay(20);
+    export.RaiseEvent(new RoutedEventArgs(Button.ClickEvent));while(library.IsProcessing)await Task.Delay(20);
+    if(calls!=2)throw new Exception("Simple action handoff did not run twice.");
+    view.ScriptRoles.AuthoredClipProvider=(request,isExport,token)=>throw new InvalidOperationException("QA unsupported motion profile");
+    preview.RaiseEvent(new RoutedEventArgs(Button.ClickEvent));while(library.IsProcessing)await Task.Delay(20);
+    if(!library.ActivityStatus.Contains("QA unsupported motion profile"))throw new Exception("Simple preview failure hidden.");
+    view.ScriptRoles.AuthoredClipProvider=null;
+    animSearch.Text="no-such-animation-qa";if(animationBox.Items.Count!=0||preview.IsEnabled||export.IsEnabled)throw new Exception("No-match selection remained actionable.");
+    tabs.SelectedItem=view.FindName("NamedGameplayTab");var graph=view.GameplayGraph;
+    if(((Expander)graph.FindName("AssignmentExpander")).IsExpanded||((DataGridTextColumn)graph.FindName("GraphColumn")).Visibility!=Visibility.Collapsed)
+        throw new Exception("Gameplay research exposed by default.");
+    await graph.LoadAllGraphsAsync();
+    var kara=graph.VerifiedAssignments.Single(a=>a.CatalogId==982&&a.Graph.Ordinal==158299);
+    graph.SelectAssignedModels([kara.SourceRig]);graph.Filter="TOWALK135R";
+    var row=graph.VisibleRows.Single(r=>r.ClipId==8928&&r.Name=="TOWALK135R");
+    ((DataGrid)graph.FindName("GraphRows")).SelectedItem=row;
+    graph.AssignedClipProvider=async(request,isExport,token)=>{var actual=await request.RevalidateAsync(snapshot,budget,token);if(actual.Model.CatalogId!=982||actual.RowIndex!=row.RowIndex||actual.Clip!=row.Evidence.ClipIdentity)throw new Exception("Exact gameplay revalidation changed identity.");calls++;};
+    if(!graph.IsBulkMode||graph.CurrentAssignedClipRequest is not {Model.CatalogId:982,StoredGraphLabel:"TOWALK135R"}||!((Button)graph.FindName("PreviewAssignedClip")).IsEnabled)
+        throw new Exception("Gameplay model/name choice still requires research graph selection.");
+    await graph.RunAssignedClipAsync(false);if(calls!=3)throw new Exception("Direct gameplay clip did not revalidate.");
+    await view.SelectResourceAsync(new(snapshot.IndexContentId,9161));
+    if(tabs.SelectedItem!=view.FindName("ResearchTab")||((TabControl)view.FindName("InspectorTabs")).SelectedItem!=view.FindName("RawRecordsTab")||view.CurrentDocument?.Value is null)
+        throw new Exception("Explicit exact record navigation no longer reveals research.");
+    Console.WriteLine($"PASS default browse; {library.ModelChoices.Count} actual exact cinematic variants; model/name search, direct preview/export identities, direct gameplay revalidation, cancelled/no-match and retained research.");
+    await view.ClearAsync();if(budget.UsedBytes!=0||library.ModelChoices.Count!=0)throw new Exception("Library clear leaked retained metadata.");
+    await view.DisposeAsync();exit=0;return;
+   }
    if(args.Length>1&&args[1]=="--timeline")
    {
     var timeline=(MovieTimelineInspectionView)view.FindName("MovieTimelineInspector");
@@ -42,7 +106,7 @@ class Program
     if(markerRows.Length!=3||markerRows[0].ActionClass!="PLAY_SCRIPT_TOP"||!markerRows[0].Parameters.Contains("StringID: TopStopLutherDial")||!markerRows[1].Parameters.Contains("StringID: TopOverThere")||markerRows[0].SourceExtent!="[4954, 5157)"||markerRows[1].SourceExtent!="[5157, 5350)"||!status.Text.Contains("3/21")||!status.Text.Contains("5671")||!status.Text.Contains("0x1288"))throw new Exception("Actual marker prefix UI mismatch: "+status.Text);
     if(args.Length>2)
     {
-        var tabs=(TabControl)view.FindName("InspectorTabs");tabs.SelectedItem=tabs.Items.OfType<TabItem>().Single(t=>ReferenceEquals(t.Content,timeline));
+        ((TabControl)view.FindName("WorkspaceTabs")).SelectedItem=view.FindName("ResearchTab");var tabs=(TabControl)view.FindName("InspectorTabs");tabs.SelectedItem=tabs.Items.OfType<TabItem>().Single(t=>ReferenceEquals(t.Content,timeline));
         timeline.SetResourceReference(Control.BackgroundProperty,"WindowBackground");timeline.Measure(new Size(1500,720));timeline.Arrange(new Rect(0,0,1500,720));timeline.UpdateLayout();await dispatcher.InvokeAsync(()=>{},DispatcherPriority.Render);
         var bmp=new RenderTargetBitmap(1500,720,96,96,PixelFormats.Pbgra32);bmp.Render(timeline);var encoder=new PngBitmapEncoder();encoder.Frames.Add(BitmapFrame.Create(bmp));using var file=File.Create(args[2]);encoder.Save(file);
     }
@@ -57,7 +121,7 @@ class Program
    var grid=(DataGrid)roles.FindName("RoleRows");var collection=CollectionViewSource.GetDefaultView(grid.ItemsSource);collection.SortDescriptions.Add(new SortDescription(nameof(MovieActorRoleView.Row.RoleName),ListSortDirection.Descending));
    var chosen=roles.VisibleRows.Single(r=>r.RoleName.Contains("WomAnd05"));grid.SelectedItem=chosen;
    if(args.Length>1){
-    ((TabControl)view.FindName("InspectorTabs")).SelectedItem=view.FindName("ScriptRoleTab");
+    ((TabControl)view.FindName("WorkspaceTabs")).SelectedItem=view.FindName("ResearchTab");((TabControl)view.FindName("InspectorTabs")).SelectedItem=view.FindName("ScriptRoleTab");
     ((Expander)roles.FindName("RoleProvenanceExpander")).IsExpanded=true;
     view.SetResourceReference(Control.BackgroundProperty,"WindowBackground");view.Measure(new Size(1600,900));view.Arrange(new Rect(0,0,1600,900));view.UpdateLayout();await dispatcher.InvokeAsync(()=>{},DispatcherPriority.Render);
     var bmp=new RenderTargetBitmap(1600,900,96,96,PixelFormats.Pbgra32);bmp.Render(view);var encoder=new PngBitmapEncoder();encoder.Frames.Add(BitmapFrame.Create(bmp));using var file=File.Create(args[1]);encoder.Save(file);

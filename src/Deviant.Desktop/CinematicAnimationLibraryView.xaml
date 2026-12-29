@@ -1,0 +1,40 @@
+<UserControl x:Class="Deviant.Desktop.CinematicAnimationLibraryView" xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation" xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml">
+ <DockPanel Margin="12">
+  <StackPanel DockPanel.Dock="Top" Margin="0,0,0,14">
+   <TextBlock Text="Cinematic animations" FontSize="22" FontWeight="SemiBold"/>
+   <TextBlock Text="Choose a character or model, find an animation by its stored name, then preview it or export animated FBX." TextWrapping="Wrap" Margin="0,4,0,10"/>
+   <WrapPanel>
+    <Button x:Name="FindAnimations" Content="Find animations" IsEnabled="False" Click="FindAnimations_Click" Margin="0,0,8,0"/>
+    <Button x:Name="CancelOperation" Content="Cancel" IsEnabled="False" Click="CancelOperation_Click"/>
+    <ProgressBar x:Name="LibraryProgress" IsIndeterminate="True" Visibility="Collapsed" Width="110" Height="5" VerticalAlignment="Center" Margin="12,0,0,0"/>
+   </WrapPanel>
+   <TextBlock x:Name="LibraryStatus" Text="Open the game archive first." TextWrapping="Wrap" Margin="0,8,0,0"/>
+  </StackPanel>
+  <StackPanel DockPanel.Dock="Bottom" Margin="0,12,0,0">
+   <TextBlock x:Name="SelectedAnimationStatus" Text="Choose a model and an animation." TextWrapping="Wrap" Margin="0,0,0,8"/>
+   <WrapPanel>
+    <Button x:Name="PreviewAnimation" Content="Preview" IsEnabled="False" Click="PreviewAnimation_Click" MinWidth="100" Margin="0,0,8,0"/>
+    <Button x:Name="ExportAnimation" Content="Export animated FBX" IsEnabled="False" Click="ExportAnimation_Click"/>
+   </WrapPanel>
+  </StackPanel>
+  <Grid x:Name="LibraryPickers">
+   <Grid.ColumnDefinitions><ColumnDefinition Width="290" MinWidth="180" MaxWidth="500"/><ColumnDefinition Width="8"/><ColumnDefinition Width="*"/></Grid.ColumnDefinitions>
+   <DockPanel>
+    <StackPanel DockPanel.Dock="Top" Margin="0,0,0,6">
+     <TextBlock Text="1. Character / model" FontWeight="SemiBold" FontSize="15"/>
+     <TextBlock Text="Search model name" Margin="0,4,0,0"/><TextBox x:Name="ModelSearch" TextChanged="ModelSearch_Changed" Margin="0,6,0,0" AutomationProperties.Name="Search character or model" ToolTip="Search the stored character and model names"/><CheckBox x:Name="IncludeAliases" Content="Include other role names" Checked="Aliases_Changed" Unchecked="Aliases_Changed" Margin="0,5,0,0"/>
+    </StackPanel>
+    <ListBox x:Name="Models" DisplayMemberPath="DisplayLabel" SelectionChanged="ModelChanged" ScrollViewer.CanContentScroll="True" VirtualizingPanel.IsVirtualizing="True" VirtualizingPanel.VirtualizationMode="Recycling" AutomationProperties.Name="Character or model"/>
+   </DockPanel>
+   <GridSplitter Grid.Column="1" Width="8" HorizontalAlignment="Stretch" VerticalAlignment="Stretch" ResizeDirection="Columns" ResizeBehavior="PreviousAndNext"/>
+   <DockPanel Grid.Column="2">
+    <StackPanel DockPanel.Dock="Top" Margin="0,0,0,6">
+     <TextBlock Text="2. Animation" FontWeight="SemiBold" FontSize="15"/>
+     <TextBlock Text="Search animation name" Margin="0,4,0,0"/><TextBox x:Name="AnimationSearch" TextChanged="AnimationSearch_Changed" Margin="0,6,0,0" AutomationProperties.Name="Search animation names" ToolTip="Filter animations for the selected model"/>
+     <TextBlock x:Name="AnimationCount" Text="Select a model to see its animations." Margin="0,7,0,0" TextWrapping="Wrap"/>
+    </StackPanel>
+    <ListBox x:Name="Animations" DisplayMemberPath="DisplayName" SelectionChanged="AnimationChanged" ScrollViewer.CanContentScroll="True" VirtualizingPanel.IsVirtualizing="True" VirtualizingPanel.VirtualizationMode="Recycling" AutomationProperties.Name="Named animations"/>
+   </DockPanel>
+  </Grid>
+ </DockPanel>
+</UserControl>

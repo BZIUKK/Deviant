@@ -39,14 +39,21 @@ public partial class AnimationRecordView : UserControl, IAsyncDisposable
     private int tablePageOffset;
     private string advancedBase = "";
 
-    public AnimationRecordView() { InitializeComponent(); ScriptRoleView.OpenClipProvider=async identity=>{InspectorTabs.SelectedItem=RawRecordsTab;await SelectResourceAsync(identity);}; }
+    public AnimationRecordView() { InitializeComponent(); ScriptRoleView.OpenClipProvider=async identity=>await SelectResourceAsync(identity); }
+    private void ShowResearch(TabItem tab){WorkspaceTabs.SelectedItem=ResearchTab;InspectorTabs.SelectedItem=tab;}
+    private void WorkspaceTabChanged(object sender,SelectionChangedEventArgs e)
+    {
+        if(e.Source!=WorkspaceTabs||CinematicLibrary is null)return;
+        if(WorkspaceTabs.SelectedItem==CinematicTab)CinematicLibrary.RefreshIfIndexed();
+        else CinematicLibrary.Cancel();
+    }
     public GameplayAnimationGraphView GameplayGraph => GameplayGraphView;
     public MovieActorRoleView ScriptRoles => ScriptRoleView;
     public async Task OpenScriptRolesAsync(ResourceIdentity script,SourceRevision revision,CancellationToken token)
     {
         token.ThrowIfCancellationRequested();
         if(snapshot is not {} source||LoadedRevision!=revision||script.IndexContentId!=source.IndexContentId||script.MemberPath is not null||script.Ordinal<0||script.Ordinal>=source.Records.Count||source.Records[(int)script.Ordinal].Type!=4288)throw new InvalidOperationException("Script source identity is unavailable.");
-        InspectorTabs.SelectedItem=ScriptRoleTab;await ScriptRoleView.LoadScriptsAsync([script.Ordinal],token);
+        ShowResearch(ScriptRoleTab);await ScriptRoleView.LoadScriptsAsync([script.Ordinal],token);
     }
     public event EventHandler? SelectedResourceChanged;
     public ResourceIdentity? SelectedIdentity => (Rows.SelectedItem as AnimationResourceChoice)?.Identity;
@@ -65,7 +72,7 @@ public partial class AnimationRecordView : UserControl, IAsyncDisposable
         workspaceCancellation.Cancel(); workspaceCancellation.Dispose(); workspaceCancellation = new();
         loadCancellation?.Cancel(); selectionCancellation?.Cancel(); queryCancellation?.Cancel(); jobCancellation?.Cancel();
         ++selectionGeneration; ++queryGeneration;
-        snapshot = null; CameraActionInspector.Bind(null); MovieTimelineInspector.Bind(null); GameplayGraphView.Bind(null); ScriptRoleView.Bind(null); resources = matches = []; pageOffset = 0;
+        snapshot = null; CinematicLibrary.Bind(null,null); CameraActionInspector.Bind(null); MovieTimelineInspector.Bind(null); GameplayGraphView.Bind(null); ScriptRoleView.Bind(null); resources = matches = []; pageOffset = 0;
         updating = true;
         try { Rows.ItemsSource = null; Search.Text = ""; ClearDetails(); }
         finally { updating = false; }
@@ -88,7 +95,7 @@ public partial class AnimationRecordView : UserControl, IAsyncDisposable
             }, own.Token);
             own.Token.ThrowIfCancellationRequested();
             if (generation != loadGeneration) return;
-            snapshot = source; CameraActionInspector.Bind(source); MovieTimelineInspector.Bind(source); resources = matches = choices; RenderPage(); GameplayGraphView.Bind(source,budget); ScriptRoleView.Bind(source,budget); InspectorTabs.SelectedItem=NamedGameplayTab;
+            snapshot = source; CameraActionInspector.Bind(source); MovieTimelineInspector.Bind(source); resources = matches = choices; RenderPage(); GameplayGraphView.Bind(source,budget); ScriptRoleView.Bind(source,budget); CinematicLibrary.Bind(ScriptRoleView,budget); WorkspaceTabs.SelectedItem=CinematicTab;
             Status.Text = $"{resources.Length:N0} animations";
         }
         catch (OperationCanceledException) { if (generation == loadGeneration) Status.Text = "Cancelled"; }
@@ -101,6 +108,7 @@ public partial class AnimationRecordView : UserControl, IAsyncDisposable
         token.ThrowIfCancellationRequested();
         var index = Array.FindIndex(resources, item => item.Identity == identity);
         if (index < 0) throw new InvalidOperationException("The animation is unavailable.");
+        ShowResearch(RawRecordsTab);
         queryCancellation?.Cancel(); ++queryGeneration;
         updating = true;
         try { Search.Text = ""; }
@@ -155,7 +163,7 @@ public partial class AnimationRecordView : UserControl, IAsyncDisposable
         ClearDetails(); ScriptRoleView.SetSelectedClip(choice?.Identity); SelectedName.Text = choice?.Label ?? "Select an animation";
         SelectedResourceChanged?.Invoke(this, EventArgs.Empty);
         if (source is null || choice is null) { selectionCancellation = null; own.Dispose(); return; }
-        if (ReferenceEquals(InspectorTabs.SelectedItem, NamedGameplayTab)) InspectorTabs.SelectedItem = RawRecordsTab;
+
         Status.Text = "Reading animation…"; var entered = false;
         try
         {
@@ -336,13 +344,13 @@ public partial class AnimationRecordView : UserControl, IAsyncDisposable
     }
 
     private void Cancel_Click(object sender, RoutedEventArgs e)
-    { EventInspector.Cancel(); CameraActionInspector.Cancel(); MovieTimelineInspector.Cancel(); GameplayGraphView.Cancel(); ScriptRoleView.Cancel(); loadCancellation?.Cancel(); selectionCancellation?.Cancel(); queryCancellation?.Cancel(); jobCancellation?.Cancel(); }
+    { CinematicLibrary.Cancel(); EventInspector.Cancel(); CameraActionInspector.Cancel(); MovieTimelineInspector.Cancel(); GameplayGraphView.Cancel(); ScriptRoleView.Cancel(); loadCancellation?.Cancel(); selectionCancellation?.Cancel(); queryCancellation?.Cancel(); jobCancellation?.Cancel(); }
     public async Task ClearAsync()
     {
         ++loadGeneration; ++selectionGeneration; ++queryGeneration;
         workspaceCancellation.Cancel();
         loadCancellation?.Cancel(); selectionCancellation?.Cancel(); queryCancellation?.Cancel(); jobCancellation?.Cancel();
-        snapshot = null; CameraActionInspector.Bind(null); MovieTimelineInspector.Bind(null); GameplayGraphView.Bind(null); ScriptRoleView.Bind(null); resources = matches = []; pageOffset = 0;
+        snapshot = null; CinematicLibrary.Bind(null,null); CameraActionInspector.Bind(null); MovieTimelineInspector.Bind(null); GameplayGraphView.Bind(null); ScriptRoleView.Bind(null); resources = matches = []; pageOffset = 0;
         updating = true;
         try { Rows.ItemsSource = null; Search.Text = ""; ClearDetails(); Page.Text = ""; Status.Text = ""; Previous.IsEnabled = Next.IsEnabled = false; }
         finally { updating = false; }

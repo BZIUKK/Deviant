@@ -21,7 +21,7 @@ public partial class GameplayAnimationGraphView
         Cancel();ClearRows();var source=snapshot;var memory=budget;
         if(source is null||memory is null)return;
         if(token.IsCancellationRequested){GraphStatus.Text="Bulk graph indexing cancelled.";return;}
-        if(!assignmentsLoaded){await LoadVerifiedAssignmentsAsync(token);if(token.IsCancellationRequested||!ReferenceEquals(source,snapshot))return;}
+        if(!assignmentsLoaded){GraphStatus.Text="Finding character and model assignments…";await LoadVerifiedAssignmentsAsync(token);if(token.IsCancellationRequested||!ReferenceEquals(source,snapshot))return;if(!assignmentsLoaded){GraphStatus.Text="Could not find character and model assignments. "+AssignmentStatus.Text;return;}}
         if(bulkIndex is not null)
         {
             try{bulkIndex.EnsureCurrent(source);ShowBulkRows();return;}
@@ -29,16 +29,16 @@ public partial class GameplayAnimationGraphView
         }
         var own=cancellation=CancellationTokenSource.CreateLinkedTokenSource(token);var current=generation;
         LoadGraph.IsEnabled=LoadAssignments.IsEnabled=LoadAllGraphs.IsEnabled=false;
-        GraphStatus.Text="Indexing all gameplay graph labels and exact clip references; no pose or model geometry load.";
+        GraphStatus.Text="Finding named gameplay animations…";
         var progress=new Progress<GameplayGraphIndexProgress>(p=>{
-            if(current==generation&&!own.IsCancellationRequested)GraphStatus.Text=$"Indexing graphs {p.Visited}/{p.Total}: {p.NamedRows:N0} stored label rows, {p.ExactRows:N0} exact references.";
+            if(current==generation&&!own.IsCancellationRequested)GraphStatus.Text=$"Finding gameplay animations… {p.Visited}/{p.Total} animation sets, {p.NamedRows:N0} names found.";
         });
         var work=Task.Run(()=>GameplayAnimationBulkIndex.ReadAsync(source,memory,progress,own.Token),own.Token);activeReads.Add(work);
         GameplayAnimationBulkIndex? candidate=null;
         try
         {
             candidate=await work;own.Token.ThrowIfCancellationRequested();if(current!=generation||!ReferenceEquals(source,snapshot))return;
-            bulkIndex=candidate;candidate=null;ShowBulkRows();
+            bulkIndex=candidate;candidate=null;ShowBulkRows();LoadAllGraphs.Content="Refresh animations";
         }
         catch(OperationCanceledException){if(current==generation)GraphStatus.Text="Bulk graph indexing cancelled.";}
         catch(Exception error){if(current==generation)GraphStatus.Text=error.Message;}

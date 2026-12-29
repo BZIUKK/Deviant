@@ -22,13 +22,19 @@ public partial class MovieActorRoleView
     private async void ExportAuthoredClip_Click(object sender,RoutedEventArgs e)=>await RunAuthoredAsync(true);
     public async Task RunAuthoredAsync(bool export,CancellationToken token=default)
     {
-        if(authoredActionActive||cancellation is not null||!bulkMode||snapshot is not {} source||bulkIndex is not {} cinematic||registryRoleIndex is not {} registry||rigCompatibilityIndex is not {} compatibility||
-            AuthoredClipProvider is not {} provider||RoleRows.SelectedItem is not BulkRow row||!AuthoredCinematicClipRequest.CanAttempt(row.Registry,row.RigCompatibility))return;
+        if(RoleRows.SelectedItem is not BulkRow row)return;
+        try{await RunLibraryAuthoredAsync(row.Evidence,export,token);}
+        catch(Exception ex){RoleStatus.Text="Animation unavailable: "+ex.Message;}
+    }
+    public async Task RunLibraryAuthoredAsync(CinematicActionReference action,bool export,CancellationToken token=default)
+    {
+        if(authoredActionActive||cancellation is not null||snapshot is not {} source||bulkIndex is not {} cinematic||registryRoleIndex is not {} registry||rigCompatibilityIndex is not {} compatibility||
+            AuthoredClipProvider is not {} provider||!AuthoredCinematicClipRequest.CanAttempt(registry.ForAction(action),compatibility.ForAction(action,registry)))throw new InvalidOperationException("Selected animation is no longer available; refresh animations.");
         long current=generation;using var own=CancellationTokenSource.CreateLinkedTokenSource(token);authoredActionCancellation=own;
         authoredActionActive=true;UpdateButtons();RoleStatus.Text="Validating the exact authored clip and model source before preview.";
         try
         {
-            var request=AuthoredCinematicClipRequest.Create(source,cinematic,registry,compatibility,row.Evidence);
+            var request=AuthoredCinematicClipRequest.Create(source,cinematic,registry,compatibility,action);
             await provider(request,export,own.Token);own.Token.ThrowIfCancellationRequested();
             if(current==generation)RoleStatus.Text=export?"Animated FBX export complete.":"Exact authored variant opened in Characters.";
         }

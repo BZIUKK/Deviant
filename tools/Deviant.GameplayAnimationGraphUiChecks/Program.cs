@@ -25,7 +25,7 @@ class Program
     var graph=view.GameplayGraph;
     await view.SelectResourceAsync(new(snapshot.IndexContentId,9161));
     if(view.CurrentDocument?.Value is null||((TabControl)view.FindName("InspectorTabs")).SelectedItem!=view.FindName("RawRecordsTab"))throw new Exception("Raw archive selection did not retain original record view.");
-    ((TabControl)view.FindName("InspectorTabs")).SelectedItem=view.FindName("NamedGameplayTab");
+    ((TabControl)view.FindName("WorkspaceTabs")).SelectedItem=view.FindName("NamedGameplayTab");
     if(graph.GraphChoices.Count<40)throw new Exception("Graph chooser did not enumerate actual type15000 records.");
     await graph.LoadGraphAsync(4299);
     if(graph.VisibleRows.Count!=21||graph.VisibleRows.First(x=>x.RowIndex==0).Name!="STD_CYC"||graph.VisibleRows.First(x=>x.RowIndex==0).ClipId!=11510)throw new Exception("Actual Animations graph tab failed native name projection.");
@@ -218,7 +218,7 @@ class Program
         ApplyTheme(light);
         // New detached control after theme application, not a stale cached visual.
         var capture=new AnimationRecordView();await capture.LoadAsync(snapshot,default,budget);
-        ((TabControl)capture.FindName("InspectorTabs")).SelectedItem=capture.FindName("NamedGameplayTab");
+        ((TabControl)capture.FindName("WorkspaceTabs")).SelectedItem=capture.FindName("NamedGameplayTab");
         await capture.GameplayGraph.LoadVerifiedAssignmentsAsync();
         ((Expander)capture.GameplayGraph.FindName("AssignmentExpander")).IsExpanded=true;
         var models=capture.GameplayGraph.VerifiedAssignments.Where(a=>a.CatalogId is 982 or 1551 or 1050).Select(a=>a.SourceRig).Distinct().ToArray();
