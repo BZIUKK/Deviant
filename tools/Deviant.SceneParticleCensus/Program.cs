@@ -1,7 +1,7 @@
 using Deviant.Archives;
 using Deviant.Browser;
 var snapshot=await new ArchiveReader().OpenAsync(args[0]);using var stop=new CancellationTokenSource(TimeSpan.FromMinutes(3));var budget=new AssetMemoryBudget(512L*1024*1024);
-using var index=await SceneNativeSchemaIndex.ReadParticleIndexAsync(snapshot,budget,stop.Token);
+using var index=await SceneNativeSchemaIndex.ReadComponentIndexAsync(snapshot,budget,stop.Token);
 var result=index.ParticleCoverage??throw new InvalidOperationException("Particle coverage unavailable.");
 Console.WriteLine(System.Text.Json.JsonSerializer.Serialize(result,new System.Text.Json.JsonSerializerOptions{WriteIndented=true}));
 if(index.ParticleRows.Count!=240||index.ParticleRows.Select(r=>r.Emitter.Identity).Distinct().Count()!=240||
@@ -10,6 +10,16 @@ if(index.ParticleRows.Count!=240||index.ParticleRows.Select(r=>r.Emitter.Identit
 if(index.ParticleInstancePrefixCount!=23331||index.ParticleRows.Any(r=>r.Shape?.Relation is not {Type:2133,Status:Deviant.Assets.ReferenceStatus.Unique,Target:not null}))
     throw new InvalidOperationException("Prefix count or unique shader join differs.");
 Console.WriteLine($"INDEX rows={index.ParticleRows.Count} uniqueShapes={index.ParticleRows.Select(r=>r.Shape?.Identity).Distinct().Count()} roots={index.ParticleRows.Select(r=>r.SceneOrdinal).Distinct().Count()} navigablePairs={index.ParticleRows.Count(r=>r.CanNavigate)} instancePrefixes={index.ParticleInstancePrefixCount} retained={budget.UsedBytes}");
+var light=index.LightCoverage??throw new InvalidOperationException("Light coverage unavailable.");
+var camera=index.CameraCoverage??throw new InvalidOperationException("Camera coverage unavailable.");
+var expected=new Dictionary<uint,int>{{2007,217},{2048,3567},{2049,1364},{2050,54},{2178,2606}};
+if(index.LightCameraRows.Count!=7808||index.LightCameraRows.Select(r=>r.Identity).Distinct().Count()!=7808||
+    index.LightCameraRows.Any(r=>!r.Qualified)||!index.LightCameraRows.GroupBy(r=>r.NativeType).ToDictionary(g=>g.Key,g=>g.Count()).OrderBy(p=>p.Key).SequenceEqual(expected.OrderBy(p=>p.Key))||
+    camera.Qualified!=217||camera.UniqueNodes!=217||light.Rows.Sum(r=>r.Qualified)!=7591||light.Diagnostics.Count!=0||camera.Diagnostics.Count!=0)
+    throw new InvalidOperationException("Combined exact camera/light rows differ from qualified census.");
+foreach(var g in index.LightCameraRows.GroupBy(r=>r.NativeType).OrderBy(g=>g.Key))
+    Console.WriteLine($"COMPONENT type={g.Key} rows={g.Count()} qualified={g.Count(r=>r.Qualified)} uniqueNode={g.Count(r=>r.CanNavigate)} roots={g.Select(r=>r.SceneOrdinal).Distinct().Count()}");
+Console.WriteLine($"COMBINED visibleRows={index.ParticleRows.Count+index.LightCameraRows.Count} physical={index.PhysicalBytesRead} retained={budget.UsedBytes} peak={budget.PeakBytes}");
 index.EnsureCurrent(snapshot);index.Dispose();
 if(budget.UsedBytes!=0)throw new InvalidOperationException("Particle census leaked memory budget.");
 if(result.Sections!=42||result.Emitters!=240||result.Shapes!=112)throw new InvalidOperationException("Particle census scope differs from independently verified root inventory.");
@@ -22,7 +32,7 @@ using(var cancel=new CancellationTokenSource())
     var progress=new CancelAfterRoots(cancel);
     try
     {
-        using var unexpected=await SceneNativeSchemaIndex.ReadParticleIndexAsync(snapshot,budget,cancel.Token,progress);
+        using var unexpected=await SceneNativeSchemaIndex.ReadComponentIndexAsync(snapshot,budget,cancel.Token,progress);
         throw new InvalidOperationException("Mid-cancel published an index.");
     }
     catch(OperationCanceledException) when(cancel.IsCancellationRequested&&progress.Visited>=4)

@@ -53,10 +53,10 @@ internal static class Program
                 var open=Control<Button>("OpenParticleEmitterButton");var next=Control<Button>("ParticleNextButton");
                 Check(view.CurrentParticleIndex is null&&globalRows.Items.Count==0&&!open.IsEnabled,"global browser starts empty on demand");
                 using(var stopped=new CancellationTokenSource()){stopped.Cancel();await view.ReadGlobalParticleIndexAsync(stopped.Token);Check(view.CurrentParticleIndex is null&&globalBudget.UsedBytes==0,"pre-cancel does not retain partial index");}
-                bool active=false;view.ActivityProgressChanged+=(_,p)=>active|=p.IsActive&&p.Stage=="Finding particle emitters";
+                bool active=false;view.ActivityProgressChanged+=(_,p)=>active|=p.IsActive&&p.Stage=="Finding scene components";
                 await view.ReadGlobalParticleIndexAsync(token);
                 var index=view.CurrentParticleIndex??throw new InvalidOperationException("Global particle index unavailable: "+globalStatus.Text);
-                Check(active&&!view.ActivityProgress.IsActive&&index.ParticleRows.Count==240&&index.ParticleCoverage?.QualifiedShapes==112&&index.ParticleCoverage.Sections==42,"actual bounded global discovery of all exact emitter/shape definitions");
+                Check(active&&!view.ActivityProgress.IsActive&&index.ParticleRows.Count==240&&index.ParticleCoverage?.QualifiedShapes==112&&index.ParticleCoverage.Sections==42&&index.CameraCoverage?.Qualified==217&&index.LightCoverage?.Rows.Sum(r=>r.Qualified)==7591&&index.LightCameraRows.Count==7808,"one actual bounded global discovery of all exact emitter, camera and light definitions");
                 Check(globalRows.Items.Count==32&&range.Text=="1-32 / 240"&&globalStatus.Text.Contains("23,331")&&globalStatus.Text.Contains("not verified instance links"),"paged list and separate class-prefix count");
                 next.RaiseEvent(new RoutedEventArgs(Button.ClickEvent));Check(range.Text=="33-64 / 240","next page changes list without scanning");
                 search.Text="#64905";Check(globalRows.Items.Count==4&&range.Text=="1-4 / 4","filter exact scene scope");
@@ -78,7 +78,41 @@ internal static class Program
                 var shapeSummary=indexed.Shape!;var foreign=shapeSummary with{Identity=shapeSummary.Identity with{Ordinal=61016}};
                 Check(SceneParticleIndex.Join([indexed.Emitter,foreign]).Single().Shape is null,"foreign shape remains unavailable");
                 Reject(()=>SceneParticleIndex.Join(Enumerable.Repeat(indexed.Emitter,SceneParticleIndex.MaximumFrames+1).ToArray()),"compact frame cap refuses silent truncation");
-                search.Text="definitely-no-match";Check(globalRows.Items.Count==0&&!open.IsEnabled&&range.Text=="0-0 / 0","empty filter not truncated or stale");
+                await view.ReadGlobalParticleIndexAsync(token);
+                Check(ReferenceEquals(index,view.CurrentComponentIndex),"explicit repeat request reuses same revision index");
+                var classChoice=Control<ComboBox>("ComponentClassFilter");
+                var expectedCounts=new[]{8048,240,217,3567,1364,54,2606};
+                search.Text="";
+                for(int classIndex=0;classIndex<expectedCounts.Length;classIndex++)
+                {
+                    classChoice.SelectedIndex=classIndex;
+                    Check(range.Text==$"1-32 / {expectedCounts[classIndex]}"&&ReferenceEquals(index,view.CurrentComponentIndex),
+                        $"class filter {classIndex} exact count without second scan");
+                }
+                classChoice.SelectedIndex=2;search.Text="#64905";
+                var indexedCamera=index.LightCameraRows.First(r=>r.NativeType==2007&&r.SceneOrdinal==64905&&r.CanNavigate);
+                globalRows.SelectedItem=globalRows.Items.Cast<object>().Single(r=>r.GetType().GetProperty("Label")!.GetValue(r)!.ToString()!.Contains($"Camera {indexedCamera.NativeId}"));
+                Check(open.IsEnabled&&globalDetails.Text.Contains("FieldOfView")&&globalDetails.Text.Contains("raw 0x")&&globalDetails.Text.Contains("camera motion not inferred"),"real stored camera optics and raw units");
+                await view.OpenSelectedParticleEmitterAsync(token);
+                Check(view.SelectedIdentity==indexedCamera.Node!.Target&&details.Text.Contains("Stored CAMERA v20")&&view.CurrentRenderSnapshot is null,"camera opens exact local node without geometry");
+                classChoice.SelectedIndex=3;search.Text="#61016";
+                var indexedLight=index.LightCameraRows.First(r=>r.NativeType==2048&&r.SceneOrdinal==61016&&r.CanNavigate);
+                // A filtered scene can have more than one page. Select an exact indexed ID via search within the class.
+                search.Text=$"Spot light {indexedLight.NativeId}";
+                globalRows.SelectedItem=globalRows.Items.Cast<object>().Single(r=>r.GetType().GetProperty("Label")!.GetValue(r)!.ToString()!.Contains($"(#61016) | Spot light {indexedLight.NativeId}"));
+                Check(open.IsEnabled&&globalDetails.Text.Contains("Intensity")&&globalDetails.Text.Contains("Radius")&&globalDetails.Text.Contains("Stored associated reference"),"real stored light name, field values and conditional reference");
+                await view.OpenSelectedParticleEmitterAsync(token);
+                Check(view.SelectedIdentity==indexedLight.Node!.Target&&details.Text.Contains("Stored light")&&ReferenceEquals(index,view.CurrentComponentIndex)&&view.CurrentRenderSnapshot is null,"independent actual light opens exact component without geometry or rescan");
+                Check(SceneStoredComponentIndex.CanOpen(indexedCamera,scenes[0],cyclo.Revision)&&!SceneStoredComponentIndex.CanOpen(indexedCamera,scenes[1],cyclo.Revision)&&
+                    !SceneStoredComponentIndex.CanOpen(indexedCamera,scenes[0],new("foreign","stamp")),"camera exact source and stale/foreign rejection");
+                Check(!SceneStoredComponentIndex.CanOpen(indexedLight with{UniqueSource=false},scenes[1],cyclo.Revision)&&
+                    !SceneStoredComponentIndex.CanOpen(indexedLight with{Node=indexedLight.Node! with{Status=ReferenceStatus.Ambiguous,Target=null}},scenes[1],cyclo.Revision),"light duplicate/ambiguous node blocks navigation");
+                Check(!SceneStoredComponentIndex.CanOpen(indexedLight with{Fields=[]},scenes[1],cyclo.Revision),"modified stored-field metadata cannot open as exact row");
+                Reject(()=>SceneStoredComponentIndex.CheckCaps(1,SceneStoredComponentIndex.MaximumLights+1,1,0),"light family cap refuses silent truncation");
+                Reject(()=>SceneStoredComponentIndex.CheckCaps(1,1,SceneStoredComponentIndex.MaximumCameras+1,0),"camera family cap refuses silent truncation");
+                Reject(()=>SceneStoredComponentIndex.CheckCaps(4096,8192,1,0),"combined frame cap refuses silent truncation");
+                Reject(()=>SceneStoredComponentIndex.CheckCaps(1,1,1,SceneStoredComponentIndex.MaximumNameCharacters+1),"combined name cap refuses silent truncation");
+                classChoice.SelectedIndex=1;search.Text="definitely-no-match";Check(globalRows.Items.Count==0&&!open.IsEnabled&&range.Text=="0-0 / 0","empty particle filter not truncated or stale");
                 await view.UnloadAsync();Check(details.Text==""&&view.CurrentParticleIndex is null&&globalRows.Items.Count==0&&globalBudget.UsedBytes==0,"unload clears particle details and releases compact index");Console.WriteLine($"Particle schema checks: {passed}");exit=0;
             }catch(Exception e){Console.Error.WriteLine(e);}finally{if(view is not null)await view.DisposeAsync();app.Shutdown(exit);}
         });app.Run();return exit;

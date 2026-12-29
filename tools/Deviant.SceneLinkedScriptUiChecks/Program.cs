@@ -104,12 +104,12 @@ internal static class Program
                 var condition=view.LinkedTimelineRows.Single(t=>t.Name=="CONDITION_2"&&t.Offset==513);
                 var funfair=view.LinkedTimelineRows.Single(t=>t.Name=="LookForFunFair");
                 Check(condition.Complete&&condition.Actions.Count==1&&condition.Actions[0].Kind=="Script condition"&&
-                    !funfair.Complete&&funfair.DeclaredCount==86&&funfair.Actions.Count==18&&funfair.Actions[0] is {Kind:"Camera system event",Name:"introparc"}&&funfair.Actions[7] is {Kind:"FX event",Name:"HOOD_OFF"}&&funfair.Actions[8] is {Kind:"FX event",Name:"HOOD_ON"}&&funfair.Actions[9] is {Kind:"Cloth state",Name:"BAG / dynamic"}&&funfair.Actions[10] is {Kind:"Cloth state",Name:"BAG / skin"}&&funfair.Actions[17] is {Kind:"Shot",Name:"MARCHE2 (10 channels, 18 keys; 3 secondary groups)"},
+                    !funfair.Complete&&funfair.DeclaredCount==86&&funfair.Actions.Count==21&&funfair.Actions[0] is {Kind:"Camera system event",Name:"introparc"}&&funfair.Actions[7] is {Kind:"FX event",Name:"HOOD_OFF"}&&funfair.Actions[8] is {Kind:"FX event",Name:"HOOD_ON"}&&funfair.Actions[9] is {Kind:"Cloth state",Name:"BAG / dynamic"}&&funfair.Actions[10] is {Kind:"Cloth state",Name:"BAG / skin"}&&funfair.Actions[17] is {Kind:"Shot",Name:"MARCHE2 (10 channels, 18 keys; 3 secondary groups)"}&&funfair.Actions[18] is {Kind:"Camera shake",Name:"SOFT EPAULE EMOTIONNAL.pst"},
                     "OUTSIDE actual complete condition and blocked LookForFunFair remain distinct and honest");
                 Console.WriteLine($"OUTSIDE actual {view.LinkedTimelineRows.Count} lists; {funfair.Name} {funfair.Actions.Count}/{funfair.DeclaredCount}, {condition.Name} {condition.Actions.Count}/{condition.DeclaredCount}");
                 int fidx=Array.FindIndex(view.LinkedTimelineRows.ToArray(),t=>t==funfair);timelines.SelectedIndex=fidx;
-                Check(actions.Text.Contains("Camera system event: introparc")&&actions.Text.Contains("FX event: HOOD_OFF")&&actions.Text.Contains("FX event: HOOD_ON")&&actions.Text.Contains("Cloth state: BAG / dynamic")&&actions.Text.Contains("Cloth state: BAG / skin")&&actions.Text.Contains("Shot: MARCHE2 (10 channels, 18 keys; 3 secondary groups)")&&actions.Text.Contains("Remaining actions unavailable")&&!actions.Text.Contains("0x"),"partial list names camera event and visibly explains unsupported suffix");
-                var eventDocument=await new MovieTimelineInspector().ReadAsync(snapshot,new(snapshot.IndexContentId,232613),16919,24152,token,true);
+                Check(actions.Text.Contains("Camera system event: introparc")&&actions.Text.Contains("FX event: HOOD_OFF")&&actions.Text.Contains("FX event: HOOD_ON")&&actions.Text.Contains("Cloth state: BAG / dynamic")&&actions.Text.Contains("Cloth state: BAG / skin")&&actions.Text.Contains("Shot: MARCHE2 (10 channels, 18 keys; 3 secondary groups)")&&actions.Text.Contains("Camera shake: SOFT EPAULE EMOTIONNAL.pst")&&actions.Text.Contains("Remaining actions unavailable")&&!actions.Text.Contains("0x"),"partial list names camera event and visibly explains unsupported suffix");
+                var eventDocument=await new MovieTimelineInspector().ReadAsync(snapshot,new(snapshot.IndexContentId,232613),16919,25595,token,true);
                 var exactCamera=eventDocument.Actions.First().Action.CameraSystemEvent!;
                 var summaryMethod=typeof(MovieTimelineInspectionView).GetMethod("CameraEventSummary",BindingFlags.Static|BindingFlags.NonPublic)!;
                 string advanced=(string)summaryMethod.Invoke(null,[exactCamera])!;
@@ -128,6 +128,30 @@ internal static class Program
                 Check(shotAdvanced.Contains("MARCHE2")&&shotAdvanced.Contains("Pos Z: 2 keys")&&shotAdvanced.Contains("TanIn")&&
                     shotAdvanced.Contains("3 secondary groups")&&shotAdvanced.Contains("units, basis, scene camera target and playback remain unqualified"),
                     "Advanced stored shot curve samples/secondary counts without camera playback/basis claim");
+                var quakeSummary=typeof(MovieTimelineInspectionView).GetMethod("CameraQuakeSummary",BindingFlags.Static|BindingFlags.NonPublic)!;
+                string quakeAdvanced=(string)quakeSummary.Invoke(null,[eventDocument.Actions[18].Action.CameraQuake!])!;
+                Check(quakeAdvanced.Contains("DYNAMIC_OBJECT_54")&&quakeAdvanced.Contains("Six raw noise rows")&&quakeAdvanced.Contains("Stored camera shake settings only; units, scene target and runtime effect unqualified"),"Advanced exact quake raw values and no runtime effect or target promise");
+                var shotView=new MovieTimelineInspectionView();shotView.Bind(snapshot);
+                var render=typeof(MovieTimelineInspectionView).GetMethod("Render",BindingFlags.Instance|BindingFlags.NonPublic,null,[typeof(MovieTimelineInspection)],null)!;
+                render.Invoke(shotView,[eventDocument]);
+                var shotRows=(DataGrid)shotView.FindName("ActionRows");var viewCurves=(Button)shotView.FindName("ViewShotCurvesButton");
+                var curvePanel=(StackPanel)shotView.FindName("ShotCurvePanel");var channels=(ComboBox)shotView.FindName("ShotChannels");
+                var sample=(TextBlock)shotView.FindName("ShotSample");var curveStatus=(TextBlock)shotView.FindName("ShotCurveStatus");
+                Check(curvePanel.Visibility==Visibility.Collapsed&&!viewCurves.IsEnabled,"shot graph initially collapsed, selected shot required");
+                shotRows.SelectedIndex=17;Check(viewCurves.IsEnabled,"exact selected shot enables graph");
+                viewCurves.RaiseEvent(new RoutedEventArgs(Button.ClickEvent));
+                Check(curvePanel.Visibility==Visibility.Visible&&channels.Items.Count==10&&curveStatus.Text.Contains("not seconds")&&curveStatus.Text.Contains("scene basis unqualified"),"actual named shot primary graph and raw time warning");
+                channels.SelectedIndex=6;Check(sample.Text.Contains("37.999")&&sample.Text.Contains("°"),"actual raw FOV midpoint in degrees");
+                channels.SelectedIndex=9;Check(sample.Text.Contains("unavailable"),"empty channel unavailable");
+                shotRows.SelectedIndex=0;Check(curvePanel.Visibility==Visibility.Collapsed&&!viewCurves.IsEnabled,"nonshot selection clears graph");
+                shotRows.SelectedIndex=17;viewCurves.RaiseEvent(new RoutedEventArgs(Button.ClickEvent));shotView.Cancel();
+                Check(curvePanel.Visibility==Visibility.Collapsed&&!viewCurves.IsEnabled,"cancel clears selected curve state");
+                shotView.Bind(null);render.Invoke(shotView,[eventDocument]);Check(shotRows.Items.Count==0,"foreign or absent source rejects stale inspection");
+                shotView.Bind(snapshot);
+                render.Invoke(shotView,[eventDocument with{Revision=new SourceRevision(new string('0',64),snapshot.PhysicalSourceStamp)}]);
+                Check(shotRows.Items.Count==0,"same selected archive with foreign source revision rejected");
+                render.Invoke(shotView,[eventDocument]);shotRows.SelectedIndex=17;viewCurves.RaiseEvent(new RoutedEventArgs(Button.ClickEvent));
+                shotView.RaiseEvent(new RoutedEventArgs(FrameworkElement.UnloadedEvent));Check(curvePanel.Visibility==Visibility.Collapsed&&shotRows.Items.Count==0,"unload clears retained inspection and graph");
                 // Exact index membership is required, including the scene and script revision.
                 var indexField=typeof(SceneView).GetField("linkedIndex",BindingFlags.Instance|BindingFlags.NonPublic)!;
                 var realIndex=(SceneGameObjectRegistryIndex)indexField.GetValue(view)!;

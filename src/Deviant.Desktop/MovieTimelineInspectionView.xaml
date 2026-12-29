@@ -35,7 +35,24 @@
    </ScrollViewer>
    <TextBlock Text="Stored action order" FontWeight="SemiBold" Margin="0,8,0,4"/>
   </StackPanel>
-  <DataGrid x:Name="ActionRows" IsReadOnly="True" AutoGenerateColumns="False" CanUserAddRows="False" CanUserSortColumns="False" EnableRowVirtualization="True">
+  <StackPanel DockPanel.Dock="Bottom" Margin="0,6,0,0">
+   <Button x:Name="ViewShotCurvesButton" Content="View shot curves" IsEnabled="False" HorizontalAlignment="Left" Click="ViewShotCurves_Click"/>
+   <StackPanel x:Name="ShotCurvePanel" Visibility="Collapsed" Margin="0,4,0,0">
+    <TextBlock x:Name="ShotCurveStatus" TextWrapping="Wrap"/>
+    <WrapPanel Margin="0,4">
+     <TextBlock Text="Shot" VerticalAlignment="Center"/>
+     <ComboBox x:Name="ShotEntries" Width="190" Margin="6,0,12,0" SelectionChanged="ShotEntry_Changed" AutomationProperties.Name="Stored shot"/>
+     <TextBlock Text="Channel" VerticalAlignment="Center"/>
+     <ComboBox x:Name="ShotChannels" Width="180" Margin="6,0,0,0" SelectionChanged="ShotChannel_Changed" AutomationProperties.Name="Stored primary channel"/>
+    </WrapPanel>
+    <Canvas x:Name="ShotPlot" Width="320" Height="80" HorizontalAlignment="Left" Background="{DynamicResource ControlBackground}" ClipToBounds="True">
+     <Polyline x:Name="ShotCurveLine" Stroke="#3685C2" StrokeThickness="2"/>
+    </Canvas>
+    <Slider x:Name="ShotScrub" Minimum="0" Maximum="1" ValueChanged="ShotScrub_Changed" IsEnabled="False" Width="320" HorizontalAlignment="Left" AutomationProperties.Name="Raw curve time"/>
+    <TextBlock x:Name="ShotSample" TextWrapping="Wrap"/>
+   </StackPanel>
+  </StackPanel>
+  <DataGrid x:Name="ActionRows" SelectionChanged="ActionRows_Changed" IsReadOnly="True" AutoGenerateColumns="False" CanUserAddRows="False" CanUserSortColumns="False" EnableRowVirtualization="True">
    <DataGrid.Columns>
     <DataGridTextColumn Header="Index" Binding="{Binding Index}" Width="60"/>
     <DataGridTextColumn Header="Source byte extent" Binding="{Binding SourceExtent}" Width="165"/>

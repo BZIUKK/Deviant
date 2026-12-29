@@ -41,6 +41,11 @@ internal static class Program
     }
     [STAThread] static int Main(string[] args)
     {
+        if(args.Length==3&&args[0]=="--subtree-preview")return SubtreePreviewChecks.RunAsync(args[1],args[2]).GetAwaiter().GetResult();
+        return RunExisting(args);
+    }
+    private static int RunExisting(string[] args)
+    {
         var dispatch = Dispatcher.CurrentDispatcher;
         SynchronizationContext.SetSynchronizationContext(new DispatcherSynchronizationContext(dispatch));
         int code = 1;

@@ -130,7 +130,7 @@ public static class SceneLinkedTimelineReader
     private static string FriendlyKind(uint id)=>id switch
     {
         0xfba=>"Animation",0x10bf=>"Go to movie condition",0xfd8=>"Time control",
-        0xfbd=>"Sound",0x1195=>"Script marker",0x10f7=>"Script condition",0x1250=>"Parameter control",0xff7=>"Camera system event",0x1240=>"FX event",0x1030=>"Cloth state",0xfbc=>"Shot",
+        0xfbd=>"Sound",0x1195=>"Script marker",0x10f7=>"Script condition",0x1250=>"Parameter control",0xff7=>"Camera system event",0x1240=>"FX event",0x1030=>"Cloth state",0xfbc=>"Shot",0x1034=>"Camera shake",
         _=>"Stored action"
     };
 }

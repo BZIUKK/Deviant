@@ -101,8 +101,8 @@ Console.WriteLine(JsonSerializer.Serialize(new{Ordinal=232613,condition=conditio
 var funFairEvent=await inspector.ReadAsync(snapshot,funFair,16919,Math.Min(funFairRow.StoredSize,16919+1024*1024L),allowPrefix:true);
 var camera=funFairEvent.Actions.First().Action;
 Assert(funFairEvent.Document.StoredMovieName=="LookForFunFair"&&funFairEvent.Document.DeclaredActionCount==86&&
- funFairEvent.Actions.Count==18&&funFairEvent.Document.BlockedAction is {Index:18,ClassId:0x1034} block&&block.Offset+16919==24152,
- "actual LookForFunFair exact 18/86 contiguous; stops before class1034 at24152");
+ funFairEvent.Actions.Count==21&&funFairEvent.Document.BlockedAction is {Index:21,ClassId:0x1045} block&&block.Offset+16919==25595,
+ "actual LookForFunFair exact 21/86 contiguous; stops before class1045 at25595");
 Assert(camera.StartOffset+16919==16994&&camera.EndOffset+16919==17220&&camera.StoredScriptName=="CamSys Event"&&
  camera.CameraSystemEvent is {TagExpressionText:"introparc",CamSysInterpolationRaw:0,UseZoningRaw:0,HelperVersion:3,Mode:0,AngleYaw:0,AnglePitch:0,SnapToQuarterRaw:0,QuarterAngleOffset:0} ev&&
  ev.PayloadOffset+16919==17171&&ev.GlobalPosComponents.Count==4&&ev.GlobalPosComponents.All(v=>v==0)&&ev.TagExpression.Span.SequenceEqual("introparc"u8)&&
@@ -140,6 +140,8 @@ Assert(marcheAction.StartOffset+16919==21594&&marcheAction.EndOffset+16919==2415
  marche.Secondary.Select(s=>s.CurveBlock.Name).SequenceEqual(new[]{"RIM","MOON","FILL"})&&marche.Secondary.All(s=>s.HelperVersion==11),
  "actual MARCHE2 exact stored shot UUID/name, ten channels/18 keys, sample positions/time values and three secondary groups");
 var signatures=new byte[]{0x40,0x12,0,0,6,0,0,0,0x43,0x4f,0x4d,0x5f,0x43,0x4f,0x4e,0x54};
+int quakeTotal=0;
+int qualifiedCurves=0,constantCurves=0,emptyCurves=0,relativeShots=0;
 int fxTotal=0,shotTotal=0,shotEntries=0,primaryCurves=0,primaryKeys=0,secondaryGroups=0,secondaryCurves=0,secondaryKeys=0,shotAnchors=0,shotStandaloneZero=0;
 foreach(var (ordinal,expected,expectedSha) in new[]{(232613,7,"75e332e1cdffdc81d5a36cc1d48dde04626603a3c5c992fc456e8bec166ec71b"),
  (39431,4,"fdd8f5996979f20eab6c3df157e5659b86898ed84ea0d2e164ab0cd1542e67ea"),
@@ -189,6 +191,18 @@ foreach(var (ordinal,expected,expectedSha) in new[]{(232613,7,"75e332e1cdffdc81d
    shotStandaloneZero++;
   }
   var entries=frame.Shot!.Shots;
+  foreach(var e in entries)
+  {
+   if(e.RawKey!=0)relativeShots++;
+   foreach(var c in e.Primary.Curves)
+   {
+    var sample=MovieShotCurveSampler.Create(c);
+    if(c.Keys.Count==0){if(sample is not null)throw new Exception("empty curve accepted");emptyCurves++;continue;}
+    if(sample is null)throw new Exception("actual monotone primary curve refused");
+    if(c.Keys.Count==1)constantCurves++;else qualifiedCurves++;
+    foreach(var key in c.Keys)if(sample.Sample(key.PositionTime)!=key.PositionValue)throw new Exception("exact source key changed");
+   }
+  }
   shotEntries+=entries.Count;primaryCurves+=entries.Sum(e=>e.Primary.Curves.Count);
   primaryKeys+=entries.Sum(e=>e.Primary.Curves.Sum(c=>c.Keys.Count));secondaryGroups+=entries.Sum(e=>e.Secondary.Count);
   secondaryCurves+=entries.Sum(e=>e.Secondary.Sum(g=>g.CurveBlock.Curves.Count));
@@ -203,6 +217,16 @@ foreach(var (ordinal,expected,expectedSha) in new[]{(232613,7,"75e332e1cdffdc81d
   Assert(shotFrames.Single(a=>a.StartOffset==12104) is {EndOffset:12768,Shot.Shots.Count:1} simple&&
    simple.Shot!.Shots[0] is {Primary.Name:"1",Secondary.Count:0}&&shotFrames.Count(a=>a.Shot!.Shots.Count==0)==4,
    "independent actual simple shot and four explicit empty shot arrays");
+ var quakeSig=new byte[]{0x34,0x10,0,0,6,0,0,0,0x43,0x4f,0x4d,0x5f,0x43,0x4f,0x4e,0x54};
+ int quakeCount=0;scan=0;
+ while(scan<=data.Length-quakeSig.Length)
+ {
+  int rel=data.AsSpan(scan).IndexOf(quakeSig);if(rel<0)break;
+  int at=scan+rel;scan=at+quakeSig.Length;var qframe=timelineReader.DecodeActionFromSnapshot(4288,data,at);
+  if(qframe.CameraQuake is not {BaseHelper:0,NoiseHelper:0,RawBaseFlag:0,RawNoiseFlag:0,RawOuterFlag:0,NoiseRows.Count:6,RawNoiseVectors.Count:8,RawNoiseTail.Count:4,RawOuterFloats.Count:3}||qframe.EndOffset+16>data.Length||!data.AsSpan(qframe.EndOffset+8,8).SequenceEqual("COM_CONT"u8))throw new Exception("Exact quake envelope failed "+ordinal+":"+at);
+  quakeCount++;
+ }
+ Assert(quakeCount==(ordinal==232613?69:ordinal==39431?10:185),"all independent exact camera quake envelopes "+ordinal+": "+quakeCount);quakeTotal+=quakeCount;
  shotTotal+=shotFrames.Count;
  if(ordinal==232613)
  {
@@ -220,6 +244,11 @@ foreach(var (ordinal,expected,expectedSha) in new[]{(232613,7,"75e332e1cdffdc81d
 Assert(fxTotal==31,"31 exact independently framed FX controls across three directed scripts");
 Assert(shotTotal==47&&shotEntries==43&&primaryCurves==449&&primaryKeys==1182&&secondaryGroups==145&&secondaryCurves==1450&&secondaryKeys==1470&&shotAnchors==46&&shotStandaloneZero==1,
  "47 exact directed shot actions,43 entries,449 primary channels/1182 keys,145 secondary groups/1450 channels/1470 keys,46 object anchors and one standalone zero");
+var firstQuake=funFairEvent.Actions[18].Action;
+Assert(firstQuake.StartOffset+16919==24152&&firstQuake.EndOffset+16919==24639&&firstQuake.StoredScriptName=="SOFT EPAULE EMOTIONNAL.pst"&&firstQuake.CameraQuake is {ModifierName:"DYNAMIC_OBJECT_54",RawBaseWord:100,Identifier:"{77b5e8df-3935-44c0-ba21-adb0e401c5ec}"}&&firstQuake.CameraQuake.NoiseRows[3] is {RawFirst:.186f,RawSecond:1.2f,RawMode:5,RawThird:.4f}&&firstQuake.CameraQuake.RawOuterFloats.SequenceEqual(new[]{72400f,0,0})&&funFairEvent.Actions[19].Action.EndOffset+16919==25117&&funFairEvent.Actions[20].Action.EndOffset+16919==25595&&quakeTotal==264,"exact three contiguous actual quakes and all264 independent envelopes");
+Assert(qualifiedCurves==279&&constantCurves==127&&emptyCurves==43&&relativeShots==22,"all exact 279 monotone,127 constant,43 empty and22 target-relative primary shot profiles");
+var independentMidpoints=new[]{1.01464056968689,1.17136859893799,-259.48713684082,1.36209577322006,-129.558006286621,0.736375898122788,37.9999771118164,5.65354084968567,3.99999260902405};
+Assert(marche.Primary.Curves.Take(9).Select((c,i)=>Math.Abs(MovieShotCurveSampler.Create(c)!.Sample(2.0666675567627)-independentMidpoints[i])<1e-5).All(v=>v),"actual MARCHE2 nine raw midpoint channels match independent cubic solution");
 Console.WriteLine(JsonSerializer.Serialize(new{LookForFunFair=funFairEvent.Document.StoredMovieName,Known=funFairEvent.Actions.Count,Declared=funFairEvent.Document.DeclaredActionCount,Stop=funFairEvent.RangeStart+funFairEvent.Document.ListEnd,Tag=camera.CameraSystemEvent!.TagExpressionText,OtherTag=otherCamera.CameraSystemEvent!.TagExpressionText}));
 if(args.Length>1&&args[1]=="--bulk")
  await TimelineBulkCensus.RunAsync(snapshot);

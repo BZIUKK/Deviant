@@ -1,6 +1,7 @@
 using System.Globalization;
 using System.Windows;
 using System.Windows.Controls;
+using System.Windows.Media;
 using Deviant.Assets;
 using Deviant.Browser;
 using Deviant.Core;
@@ -15,7 +16,11 @@ public partial class MovieTimelineInspectionView : UserControl
     private ArchiveSnapshot? snapshot;
     private CancellationTokenSource? cancellation;
     private long generation;
-    public MovieTimelineInspectionView()=>InitializeComponent();
+    private MovieTimelineInspection? currentInspection;
+    private MovieShotAction? selectedShot;
+    private MovieShotCurveSampler? sampler;
+    private string sampleUnit="";
+    public MovieTimelineInspectionView(){InitializeComponent();Unloaded+=(_,_)=>{Cancel();Clear();};}
     public void Bind(ArchiveSnapshot? source)
     {
         if(ReferenceEquals(snapshot,source))return;
@@ -24,10 +29,11 @@ public partial class MovieTimelineInspectionView : UserControl
         InspectButton.IsEnabled=source is not null;
         MovieStatus.Text=source is null?"Open an archive first.":"Explicit range only. No automatic archive scanning.";
     }
-    private void Clear(){ActionRows.ItemsSource=TimelineRows.ItemsSource=null;TimelineStatus.Text="";}
+    private void Clear(){currentInspection=null;ClearShot();ActionRows.ItemsSource=TimelineRows.ItemsSource=null;TimelineStatus.Text="";}
     public void Cancel()
     {
         ++generation;
+        currentInspection=null;ClearShot();
         if(cancellation is not null){cancellation.Cancel();MovieStatus.Text="Cancelled.";}
         cancellation=null;InspectButton.IsEnabled=snapshot is not null;
     }
@@ -53,6 +59,65 @@ public partial class MovieTimelineInspectionView : UserControl
             if(current==generation){cancellation=null;InspectButton.IsEnabled=snapshot is not null;}
             own.Dispose();
         }
+    }
+    private void ClearShot()
+    {
+        selectedShot=null;sampler=null;sampleUnit="";
+        if(ViewShotCurvesButton is null)return;
+        ViewShotCurvesButton.IsEnabled=false;ShotCurvePanel.Visibility=Visibility.Collapsed;
+        ShotEntries.ItemsSource=null;ShotChannels.ItemsSource=null;ClearSample();ShotCurveStatus.Text="";
+    }
+    private MovieShotAction? CurrentShot()
+    {
+        if(snapshot is null||currentInspection is not {} result||result.Source.IndexContentId!=snapshot.IndexContentId||
+           result.Revision!=new SourceRevision(snapshot.IndexContentId,snapshot.PhysicalSourceStamp)||
+           ActionRows.SelectedItem is not ActionRow row||!ActionRows.Items.Cast<object>().Any(item=>ReferenceEquals(item,row)))return null;
+        return result.Actions.SingleOrDefault(item=>item.Action.Index==row.Index)?.Action.Shot;
+    }
+    private void ActionRows_Changed(object sender,SelectionChangedEventArgs e)
+    {
+        ClearShot();if(ViewShotCurvesButton is not null)ViewShotCurvesButton.IsEnabled=CurrentShot() is {Shots.Count:>0};
+    }
+    private static string DisplayCurveName(string? name,string fallback)=>string.IsNullOrWhiteSpace(name)||name.Any(char.IsControl)?fallback:name.Length>120?name[..120]+"…":name;
+    private void ViewShotCurves_Click(object sender,RoutedEventArgs e)
+    {
+        var shot=CurrentShot();if(shot is not {Shots.Count:>0})return;
+        selectedShot=shot;ShotCurvePanel.Visibility=Visibility.Visible;
+        ShotEntries.ItemsSource=shot.Shots.Select((entry,i)=>$"{i+1}: {DisplayCurveName(entry.Primary.Name,"Unnamed shot")}").ToArray();
+        ShotEntries.SelectedIndex=0;
+    }
+    private void ShotEntry_Changed(object sender,SelectionChangedEventArgs e)
+    {
+        ClearSample();if(ShotChannels is null)return;ShotChannels.ItemsSource=null;
+        if(selectedShot is not {} shot||!ReferenceEquals(shot,CurrentShot())||ShotEntries.SelectedIndex<0||ShotEntries.SelectedIndex>=shot.Shots.Count)return;
+        var entry=shot.Shots[ShotEntries.SelectedIndex];
+        ShotCurveStatus.Text="Raw curve time (not seconds). Mathematical monotone interpolation; no viewport movement or proven scene placement. "+
+            (entry.RawKey!=0?"Stored target-relative transform; target unresolved.":"No stored relative target; scene basis unqualified.");
+        ShotChannels.ItemsSource=entry.Primary.Curves.Select((curve,i)=>$"{i+1}: {DisplayCurveName(curve.Name,"Unnamed channel")}").ToArray();
+        ShotChannels.SelectedIndex=entry.Primary.Curves.Count>0?0:-1;
+    }
+    private void ClearSample()
+    {
+        sampler=null;if(ShotCurveLine is null)return;ShotCurveLine.Points.Clear();ShotScrub.IsEnabled=false;ShotSample.Text="";
+    }
+    private void ShotChannel_Changed(object sender,SelectionChangedEventArgs e)
+    {
+        ClearSample();if(selectedShot is not {} shot||!ReferenceEquals(shot,CurrentShot())||ShotEntries.SelectedIndex<0||ShotEntries.SelectedIndex>=shot.Shots.Count)return;
+        var curves=shot.Shots[ShotEntries.SelectedIndex].Primary.Curves;int index=ShotChannels.SelectedIndex;if(index<0||index>=curves.Count)return;
+        var curve=curves[index];sampler=MovieShotCurveSampler.Create(curve);
+        if(sampler is null){ShotSample.Text="Curve unavailable: empty, malformed or unsupported time controls.";return;}
+        sampleUnit=curve.Name is "Rot X" or "Rot Y" or "Rot Z" or "Fov"?"°":" (stored value; units unqualified)";
+        var values=Enumerable.Range(0,161).Select(i=>sampler.Sample(sampler.Start+(sampler.End-sampler.Start)*i/160)).ToArray();
+        double min=values.Min(),max=values.Max(),span=max-min;
+        ShotCurveLine.Points=new PointCollection(values.Select((v,i)=>new Point(2+316.0*i/160,span>0?76-72*(v-min)/span:40)));
+        ShotScrub.IsEnabled=true;ShotScrub.Value=.5;UpdateSample();
+    }
+    private void ShotScrub_Changed(object sender,RoutedPropertyChangedEventArgs<double> e)=>UpdateSample();
+    private void UpdateSample()
+    {
+        if(sampler is not {} s||ShotSample is null||!ReferenceEquals(selectedShot,CurrentShot()))return;
+        double time=s.Start+(s.End-s.Start)*ShotScrub.Value;
+        ShotSample.Text=$"Raw time {time:G9} / [{s.Start:G9}, {s.End:G9}] · {s.Sample(time):G9}{sampleUnit}";
     }
     private static bool Try(string text,out long value)=>long.TryParse(text,NumberStyles.None,CultureInfo.InvariantCulture,out value);
     private static string F(float value)=>value.ToString("G9",CultureInfo.InvariantCulture);
@@ -100,7 +165,16 @@ public partial class MovieTimelineInspectionView : UserControl
         a.InvokeFxEvent is {} fx?InvokeFxEventSummary(fx):
         a.ClothState is {} cloth?ClothStateSummary(cloth):
         a.Shot is {} shot?ShotSummary(shot):
+        a.CameraQuake is {} quake?CameraQuakeSummary(quake):
         a.MotionGraphSource is {} g?$"MotionGraphSource {g.Type}:{g.Id}":"-";
+    private static string CameraQuakeSummary(MovieCameraQuake q)
+    {
+        string V(IEnumerable<float> values)=>string.Join(", ",values.Select(F));
+        return $"Stored multi-noise modifier {DisplayCurveName(q.ModifierName,"unavailable")}; base raw word {q.RawBaseWord}, flag {q.RawBaseFlag}, helper {q.BaseHelper}, keys 0x{q.BaseKey1:X16}/0x{q.BaseKey2:X16}; "+
+            "Six raw noise rows: "+string.Join("; ",q.NoiseRows.Select(r=>$"({F(r.RawFirst)}, {F(r.RawSecond)}, {r.RawMode}, {F(r.RawThird)})"))+
+            $"; noise word {q.RawNoiseWord}, text {DisplayCurveName(q.NoiseText,"(empty/unavailable)")}, helper {q.NoiseHelper}, key 0x{q.NoiseKey:X16}, reference {DisplayCurveName(q.NoiseReference,"(empty/unavailable)")}; "+
+            $"raw vectors ({V(q.RawNoiseVectors)}), noise tail ({V(q.RawNoiseTail)}), flag {q.RawNoiseFlag}; outer ({V(q.RawOuterFloats)}), flag {q.RawOuterFlag}, identifier {DisplayCurveName(q.Identifier,"unavailable")}. Stored camera shake settings only; units, scene target and runtime effect unqualified.";
+    }
     private static string ShotSummary(MovieShotAction shot)
     {
         static string Label(string? text,ReadOnlyMemory<byte> raw)=>string.IsNullOrWhiteSpace(text)||text.Any(char.IsControl)?
@@ -173,6 +247,9 @@ public partial class MovieTimelineInspectionView : UserControl
     }
     private void Render(MovieTimelineInspection result)
     {
+        if(snapshot is null||result.Source.IndexContentId!=snapshot.IndexContentId||
+           result.Revision!=new SourceRevision(snapshot.IndexContentId,snapshot.PhysicalSourceStamp))return;
+        currentInspection=result;
         var d=result.Document;
         MovieStatus.Text=$"Resource {result.Source.Ordinal}, {d.StoredMovieName??"unnamed movie"}: {result.Actions.Count:N0}/{d.DeclaredActionCount:N0} qualified contiguous actions, bytes [{result.RangeStart}, {result.RangeStart+d.ListEnd}).";
         if(d.BlockedAction is {} stop)MovieStatus.Text+=$" Stopped before action {stop.Index} at byte {result.RangeStart+stop.Offset}: {stop.Diagnostic}. Remaining declared actions are unknown; no resynchronization or full timeline claim.";

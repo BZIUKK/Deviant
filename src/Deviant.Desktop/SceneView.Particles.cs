@@ -18,11 +18,24 @@ public partial class SceneView
     private ParticleBrowseRow[] particleFiltered=[];
     private IReadOnlyDictionary<long,string> particleSceneLabels=new Dictionary<long,string>();
     public SceneNativeSchemaIndex? CurrentParticleIndex=>particleIndex;
-    private sealed record ParticleBrowseRow(ParticleEmitterIndexRow Value,string SceneLabel)
+    public SceneNativeSchemaIndex? CurrentComponentIndex=>particleIndex;
+    private sealed record ParticleBrowseRow(ParticleEmitterIndexRow? Particle,SceneStoredComponentFrame? Component,string SceneLabel)
     {
-        public string Label=>$"{SceneLabel} (#{Value.SceneOrdinal}) | Emitter {Value.Emitter.NativeId} | " +
-            (Value.Shape is { } s?$"Shape {s.NativeId}":$"Shape {Value.Emitter.Relation?.Status.ToString()??"unqualified"}")+
-            (Value.CanNavigate?"":" | No qualified node");
+        public ResourceIdentity Identity=>Particle?.Emitter.Identity??Component!.Identity;
+        public long SceneOrdinal=>Identity.Ordinal;
+        public ParticleIndexLink? Node=>Particle?.Emitter.Node??Component?.Node;
+        public bool CanNavigate=>Particle?.CanNavigate??Component!.CanNavigate;
+        public string Label
+        {
+            get
+            {
+                string body=Particle is { } p?$"Emitter {p.Emitter.NativeId} | "+
+                    (p.Shape is { } s?$"Shape {s.NativeId}":$"Shape {p.Emitter.Relation?.Status.ToString()??"unqualified"}"):
+                    $"{Component!.ClassLabel} {Component.NativeId}"+(string.IsNullOrWhiteSpace(Component.StoredName)?"":$" | {DisplayName(Component.StoredName)}");
+                return $"{SceneLabel} (#{SceneOrdinal}) | {body}"+(CanNavigate?"":" | No qualified node");
+            }
+        }
+        private static string DisplayName(string name)=>name.Length>128?name[..128]+"...":name;
     }
 
     public async Task ReadGlobalParticleIndexAsync(CancellationToken token=default)
@@ -38,7 +51,7 @@ public partial class SceneView
     private async Task ReadParticleIndexCoreAsync(ISceneCatalogSession current,CancellationTokenSource own)
     {
         SceneNativeSchemaIndex? candidate=null;schemaActive=true;particleIndexActive=true;schemaProgress=null;activityTerminalStage=null;
-        UpdateSchemaButtons();UpdateLoadingProgress();ParticleIndexStatus.Text="Finding stored particle emitters in recognized scene roots.";
+        UpdateSchemaButtons();UpdateLoadingProgress();ParticleIndexStatus.Text="Finding stored particles, cameras and lights in recognized scene roots.";
         try
         {
             using var foreground=ForegroundWorkProvider?.Invoke();if(BackgroundDrainProvider is {} drain)await drain(own.Token);
@@ -46,9 +59,9 @@ public partial class SceneView
             var progress=new Progress<SceneSchemaCensusProgress>(p=>
             {
                 if(particleIndexActive&&ReferenceEquals(schemaCancellation,own)&&!own.IsCancellationRequested)
-                {schemaProgress=p;ParticleIndexStatus.Text=$"Reading particle metadata {p.Visited}/{p.Total}";UpdateLoadingProgress();}
+                {schemaProgress=p;ParticleIndexStatus.Text=$"Reading scene component metadata {p.Visited}/{p.Total}";UpdateLoadingProgress();}
             });
-            candidate=await Task.Run(()=>SceneNativeSchemaIndex.ReadParticleIndexAsync(current.Snapshot,budget,own.Token,progress),own.Token);
+            candidate=await Task.Run(()=>SceneNativeSchemaIndex.ReadComponentIndexAsync(current.Snapshot,budget,own.Token,progress),own.Token);
             own.Token.ThrowIfCancellationRequested();if(!ReferenceEquals(current,session))return;
             // Existing catalogue labels are optional, not particle identity evidence. Do not discover/render additional scenes to get names.
             IReadOnlyDictionary<long,string> labels=new Dictionary<long,string>();
@@ -64,13 +77,13 @@ public partial class SceneView
             catch(IOException){}
             own.Token.ThrowIfCancellationRequested();if(!ReferenceEquals(current,session))return;candidate.EnsureCurrent(current.Snapshot);
             particleIndex=candidate;candidate=null;particleSceneLabels=labels;
-            var coverage=particleIndex.ParticleCoverage!;
-            ParticleIndexStatus.Text=$"{coverage.QualifiedEmitters}/{coverage.Emitters} emitter bodies, {coverage.QualifiedShapes}/{coverage.Shapes} shape bodies in {coverage.Sections} particle-containing roots; {particleIndex.QualifiedSections}/{particleIndex.Candidates} scene roots qualified. " +
-                $"{particleIndex.ParticleInstancePrefixCount:N0} PEMITINS class prefixes (not verified instance links). {coverage.Diagnostics.Count} unqualified findings. Stored fields only; no simulation or instance behavior inferred.";
+            var coverage=particleIndex.ParticleCoverage!;var camera=particleIndex.CameraCoverage!;var light=particleIndex.LightCoverage!;
+            ParticleIndexStatus.Text=$"{coverage.QualifiedEmitters}/{coverage.Emitters} particle emitters, {coverage.QualifiedShapes}/{coverage.Shapes} shapes; {camera.Qualified}/{camera.Observed} cameras; {light.Rows.Sum(r=>r.Qualified)}/{light.Rows.Sum(r=>r.Observed)} lights. {particleIndex.QualifiedSections}/{particleIndex.Candidates} scene roots qualified. " +
+                $"{particleIndex.ParticleInstancePrefixCount:N0} PEMITINS class prefixes (not verified instance links). {coverage.Diagnostics.Concat(camera.Diagnostics).Concat(light.Diagnostics).Distinct().Count()} findings reported across profiles. Stored fields only; no simulation, runtime behavior or rendered appearance inferred.";
             FilterParticleRows();
         }
-        catch(OperationCanceledException){ParticleIndexStatus.Text="Particle search cancelled; no partial index retained.";}
-        catch(Exception error){ParticleIndexStatus.Text=$"Particle search unavailable: {error.Message}";}
+        catch(OperationCanceledException){ParticleIndexStatus.Text="Component search cancelled; no partial index retained.";}
+        catch(Exception error){ParticleIndexStatus.Text=$"Component search unavailable: {error.Message}";}
         finally{candidate?.Dispose();particleIndexActive=false;schemaActive=false;schemaProgress=null;UpdateSchemaButtons();UpdateLoadingProgress();}
     }
 
@@ -79,7 +92,7 @@ public partial class SceneView
         particleIndex?.Dispose();particleIndex=null;particleFiltered=[];particlePage=0;particleSceneLabels=new Dictionary<long,string>();
         if(ParticleIndexRows is null)return;
         ParticleIndexRows.ItemsSource=null;ParticleIndexDetails.Text="";ParticleIndexRange.Text="";
-        ParticleIndexStatus.Text="Find stored particle emitters across recognized scene roots on demand.";UpdateParticleButtons();
+        ParticleIndexStatus.Text="Find stored particles, cameras and lights across recognized scene roots on demand.";UpdateParticleButtons();
     }
 
     private void UpdateParticleButtons()
@@ -90,16 +103,29 @@ public partial class SceneView
         ParticlePreviousButton.IsEnabled=!particleNavigationActive&&particlePage>0;
         ParticleNextButton.IsEnabled=!particleNavigationActive&&(particlePage+1)*ParticlePageSize<particleFiltered.Length;
         OpenParticleEmitterButton.IsEnabled=!schemaActive&&!particleNavigationActive&&particleIndex is not null&&
-            ParticleIndexRows.SelectedItem is ParticleBrowseRow {Value.CanNavigate:true};
+            ParticleIndexRows.SelectedItem is ParticleBrowseRow {CanNavigate:true};
     }
 
     private void FilterParticleRows()
     {
-        if(ParticleIndexRows is null||ParticleIndexSearch is null||ParticleIndexRange is null)return;
+        if(ParticleIndexRows is null||ParticleIndexSearch is null||ParticleIndexRange is null||ComponentClassFilter is null)return;
         var filter=ParticleIndexSearch.Text.Trim();
-        particleFiltered=particleIndex?.ParticleRows.Select(r=>new ParticleBrowseRow(r,particleSceneLabels.GetValueOrDefault(r.SceneOrdinal)??"Scene"))
-            .Where(r=>filter.Length==0||r.Label.Contains(filter,StringComparison.OrdinalIgnoreCase)||
-                (r.Value.Shape?.Relation is { } shader&&$"Shader {shader.Type}/{shader.Id}".Contains(filter,StringComparison.OrdinalIgnoreCase))).ToArray()??[];
+        var choice=ComponentClassFilter.SelectedIndex;
+        IEnumerable<ParticleBrowseRow> rows=[];
+        if(particleIndex is { } index)
+        {
+            if(choice is 0 or 1)rows=index.ParticleRows.Select(r=>new ParticleBrowseRow(r,null,SceneLabel(r.SceneOrdinal)));
+            if(choice!=1)
+            {
+                uint type=choice switch{2=>2007u,3=>2048u,4=>2049u,5=>2050u,6=>2178u,_=>0u};
+                rows=rows.Concat(index.LightCameraRows.Where(f=>choice==0||f.NativeType==type)
+                    .Select(f=>new ParticleBrowseRow(null,f,SceneLabel(f.SceneOrdinal))));
+            }
+        }
+        particleFiltered=rows.Where(r=>filter.Length==0||r.Label.Contains(filter,StringComparison.OrdinalIgnoreCase)||
+            (r.Particle?.Shape?.Relation is { } shader&&$"Shader {shader.Type}/{shader.Id}".Contains(filter,StringComparison.OrdinalIgnoreCase))||
+            r.Component?.StoredName?.Contains(filter,StringComparison.OrdinalIgnoreCase)==true).ToArray();
+        string SceneLabel(long ordinal)=>particleSceneLabels.GetValueOrDefault(ordinal)??"Scene";
         particlePage=0;ShowParticlePage();
     }
     private void ShowParticlePage()
@@ -111,6 +137,7 @@ public partial class SceneView
     private async void FindParticleEmitters_Click(object sender,RoutedEventArgs e)=>await ReadGlobalParticleIndexAsync();
     private void CancelParticleSearch_Click(object sender,RoutedEventArgs e){if(particleIndexActive)schemaCancellation?.Cancel();}
     private void ParticleIndexSearch_Changed(object sender,TextChangedEventArgs e)=>FilterParticleRows();
+    private void ComponentClassFilter_Changed(object sender,SelectionChangedEventArgs e)=>FilterParticleRows();
     private void ParticlePrevious_Click(object sender,RoutedEventArgs e){if(ParticlePreviousButton.IsEnabled){particlePage--;ShowParticlePage();}}
     private void ParticleNext_Click(object sender,RoutedEventArgs e){if(ParticleNextButton.IsEnabled){particlePage++;ShowParticlePage();}}
 
@@ -120,9 +147,20 @@ public partial class SceneView
         if(ParticleIndexRows.SelectedItem is not ParticleBrowseRow row||particleIndex is not {} index||session is not {} current)return;
         try{index.EnsureCurrent(current.Snapshot);}
         catch(Exception error){ReleaseParticleIndex();ParticleIndexStatus.Text=error.Message;return;}
-        var emitter=row.Value.Emitter;var shape=row.Value.Shape;
         static string Value(float? f)=>f?.ToString("G9",CultureInfo.InvariantCulture)??"unqualified";
         static string Link(ParticleIndexLink? link)=>link is null?"unqualified":$"{link.Type}/{link.Id} ({link.Status})";
+        if(row.Component is { } component)
+        {
+            var text=new System.Text.StringBuilder();
+            text.AppendLine($"Exact source: {row.Label}").AppendLine(component.Identity.Key);
+            text.AppendLine($"{component.ClassLabel} body: {(component.Qualified?"qualified":"unqualified")}; source pair {(component.UniqueSource?"unique":"ambiguous")}; payload {component.Payload.Offset}+{component.Payload.Length}; unknown bytes {component.UnknownBytes}");
+            text.AppendLine($"NODE: {Link(component.Node)}");
+            if(component.Reference is { } r)text.AppendLine($"Stored associated reference: {r.Type}/{r.Id} ({(r.AbsentOrDisabled?"absent or conditionally disabled":r.Status.ToString())})");
+            foreach(var f in component.Fields)text.AppendLine($"{f.Name}: {Value(f.Float)} (raw 0x{f.Raw:X8})");
+            text.AppendLine("Stored parameters; units, rendered appearance and camera motion not inferred.");
+            ParticleIndexDetails.Text=text.ToString();return;
+        }
+        var emitter=row.Particle!.Emitter;var shape=row.Particle.Shape;
         ParticleIndexDetails.Text=$"Exact source: {row.Label}\n{emitter.Identity.Key}\nPARTICLE v21: {(emitter.Qualified?"qualified":"unqualified")}; source pair {(emitter.UniqueSource?"unique":"ambiguous")}; payload {emitter.Payload.Offset}+{emitter.Payload.Length}; unknown bytes {emitter.UnknownBytes}\n"+
             $"NODE: {Link(emitter.Node)}\nParticle shape: {Link(emitter.Relation)}\nEmitter LifeTime: {Value(emitter.LifeTime)}; WindStrength: {Value(emitter.WindStrength)}\n"+
             (shape is null?"Shape body unavailable.":$"Shape PARTICLE v28, unknown bytes {shape.UnknownBytes}\nShader: {Link(shape.Relation)}\nShape LifeTime: {Value(shape.LifeTime)}; SpawnVel: {Value(shape.SpawnVel)}; MaxParticleSize: {Value(shape.MaxParticleSize)}")+
@@ -133,7 +171,7 @@ public partial class SceneView
     public async Task OpenSelectedParticleEmitterAsync(CancellationToken token=default)
     {
         if(token.IsCancellationRequested||particleNavigationActive||schemaActive||sectionLoadingActive||renderLoadingActive||scenePipelineActive||exportActive||regionsLoadingActive||
-            ParticleIndexRows.SelectedItem is not ParticleBrowseRow row||!row.Value.CanNavigate||
+            ParticleIndexRows.SelectedItem is not ParticleBrowseRow row||!row.CanNavigate||
             particleIndex is not {} index||session is not {} current)return;
         particleNavigationActive=true;UpdateParticleButtons();
         using var own=CancellationTokenSource.CreateLinkedTokenSource(token,lifetime.Token);
@@ -141,20 +179,21 @@ public partial class SceneView
         {
             index.EnsureCurrent(current.Snapshot);
             var loaded=section;
-            if(loaded?.Result.Value?.SourceContainer.Ordinal!=row.Value.SceneOrdinal)
-                loaded=await TrackLoadAsync(new(row.Value.Emitter.Identity.IndexContentId,row.Value.SceneOrdinal),own.Token);
+            if(loaded?.Result.Value?.SourceContainer.Ordinal!=row.SceneOrdinal)
+                loaded=await TrackLoadAsync(new(row.Identity.IndexContentId,row.SceneOrdinal),own.Token);
             own.Token.ThrowIfCancellationRequested();
             if(loaded is null||!ReferenceEquals(session,current)||!ReferenceEquals(index,particleIndex)||
                 !ReferenceEquals(section,loaded)||!ReferenceEquals(ParticleIndexRows.SelectedItem,row))return;
             index.EnsureCurrent(current.Snapshot);
-            if(!SceneParticleIndex.CanOpen(row.Value,loaded,current.Revision))
-            {ParticleIndexDetails.Text+="\nExact emitter/NODE association could not be revalidated in the opened scene.";return;}
-            var node=loaded.Result.Value!.Hierarchy.Nodes.Single(n=>n.Identity==row.Value.Emitter.Node!.Target);
-            SelectNode(node,row.Value.Emitter.Identity);
-            ParticleIndexDetails.Text+="\nExact emitter opened in the Components inspector below; no geometry loaded.";
+            bool qualified=row.Particle is { } p?SceneParticleIndex.CanOpen(p,loaded,current.Revision):SceneStoredComponentIndex.CanOpen(row.Component!,loaded,current.Revision);
+            if(!qualified)
+            {ParticleIndexDetails.Text+="\nExact component/NODE association could not be revalidated in the opened scene.";return;}
+            var node=loaded.Result.Value!.Hierarchy.Nodes.Single(n=>n.Identity==row.Node!.Target);
+            SelectNode(node,row.Identity);
+            ParticleIndexDetails.Text+="\nExact component opened in the Components inspector below; no geometry loaded.";
         }
         catch(OperationCanceledException){}
-        catch(Exception error){ParticleIndexDetails.Text+="\nCould not open exact emitter: "+error.Message;}
+        catch(Exception error){ParticleIndexDetails.Text+="\nCould not open exact component: "+error.Message;}
         finally{particleNavigationActive=false;UpdateParticleButtons();}
     }
 }

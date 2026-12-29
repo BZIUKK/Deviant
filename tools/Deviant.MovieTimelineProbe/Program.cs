@@ -8,12 +8,12 @@ var reader=new MovieTimelineReader();
 var passed=0;
 void Check(bool v,string name){if(!v)throw new InvalidOperationException(name);Console.WriteLine($"PASS {name}");passed++;}
 void Reject(Action a,string name){try{a();}catch(InvalidDataException){Check(true,name);return;}throw new InvalidOperationException(name);}
-byte[] Fixture(uint cls=0x10bf,float end=3,bool optional=false,uint graphType=0,uint graphId=0,uint soundNestedCount=0,bool unknownTopName=false,byte curveFlag=1,uint curveCount=2,bool curveNonfinite=false,byte cameraHelper=3,uint cameraVersion=1,bool cameraInvalidText=false,bool cameraNonfinite=false,uint fxVersion=4,bool fxAdditions=false,bool fxInvalidText=false,uint clothVersion=3,bool clothInvalidText=false,bool clothNonfinite=false,uint shotVersion=3,byte shotOptional=0,ushort shotCount=1,byte shotHelper=7,byte secondaryHelper=11,bool shotNonfinite=false,bool shotInvalidLabel=false,uint shotCurveCount=2,uint shotKeyCount=2,uint shotSecondaryCount=1,uint shotRawKeyCount=1)
+byte[] Fixture(uint cls=0x10bf,float end=3,bool optional=false,uint graphType=0,uint graphId=0,uint soundNestedCount=0,bool unknownTopName=false,byte curveFlag=1,uint curveCount=2,bool curveNonfinite=false,byte cameraHelper=3,uint cameraVersion=1,bool cameraInvalidText=false,bool cameraNonfinite=false,uint fxVersion=4,bool fxAdditions=false,bool fxInvalidText=false,uint clothVersion=3,bool clothInvalidText=false,bool clothNonfinite=false,uint shotVersion=3,byte shotOptional=0,ushort shotCount=1,byte shotHelper=7,byte secondaryHelper=11,bool shotNonfinite=false,bool shotInvalidLabel=false,uint shotCurveCount=2,uint shotKeyCount=2,uint shotSecondaryCount=1,uint shotRawKeyCount=1,uint quakeVersion=7,uint quakeBaseVersion=3,uint quakeNoiseVersion=2,uint quakeClass=0xfd6,uint quakeSections=2,byte quakeBaseHelper=0,byte quakeNoiseHelper=0,bool quakeNonfinite=false,bool quakeAdditions=false)
 {
  using var m=new MemoryStream();using var w=new BinaryWriter(m);
  void T(ReadOnlySpan<byte> t,uint v){w.Write(t);w.Write(v);}
  T("MOV_MISC"u8,7);w.Write(0u);w.Write(new byte[29]);
- T("MOV_ELEM"u8,1);w.Write(1u);w.Write(cls);w.Write(cls is 0xfba or 0xfd8 or 0xfbd or 0x1195 or 0x10f7 or 0x1250 or 0xff7 or 0x1240 or 0x1030 or 0xfbc?6u:5u);
+ T("MOV_ELEM"u8,1);w.Write(1u);w.Write(cls);w.Write(cls is 0xfba or 0xfd8 or 0xfbd or 0x1195 or 0x10f7 or 0x1250 or 0xff7 or 0x1240 or 0x1030 or 0xfbc or 0x1034?6u:5u);
  T("COM_CONT"u8,6);w.Write(0u);T("LOADCONT"u8,2);
  T("SCRIPT  "u8,5);w.Write(1u);w.Write((byte)255);w.Write(new byte[5]);
  T("SC_FRM_W"u8,0);w.Write(new byte[12]);T("MOVIEABC"u8,6);
@@ -53,6 +53,17 @@ byte[] Fixture(uint cls=0x10bf,float end=3,bool optional=false,uint graphType=0,
   void Bytes(byte[] text){w.Write((uint)text.Length);w.Write(text);}
   Bytes(clothInvalidText?[0xff,0xfe]:"BAG"u8.ToArray());Bytes("dynamic"u8.ToArray());
   w.Write(0xffffffffu);w.Write(clothNonfinite?float.NaN:0.25f);
+ }
+ if(cls==0x1034)
+ {
+  void Bytes(byte[] b){w.Write((uint)b.Length);w.Write(b);}
+  T("CQFX_CHK"u8,quakeVersion);w.Write(quakeClass);w.Write(quakeSections);T("CMABC___"u8,quakeBaseVersion);
+  Bytes("DYNAMIC_OBJECT_54"u8.ToArray());w.Write(100u);w.Write(quakeAdditions?(byte)0x80:(byte)0);w.Write(quakeBaseHelper);w.Write(quakeAdditions?9ul:0ul);w.Write(0ul);
+  T("CMMUNOIZ"u8,quakeNoiseVersion);
+  for(int i=0;i<6;i++){w.Write(quakeNonfinite?float.NaN:i+.1f);w.Write(i+.2f);w.Write((uint)i);w.Write(i+.3f);}
+  w.Write(123u);Bytes(quakeAdditions?[0xff,0xfe]:[]);w.Write(quakeNoiseHelper);w.Write(0xFEDCBA9876543210ul);Bytes(quakeAdditions?"extra optional"u8.ToArray():[]);
+  for(int i=0;i<8;i++)w.Write((float)i);for(int i=0;i<4;i++)w.Write(i+.5f);w.Write((byte)2);
+  w.Write(72400f);w.Write(0f);w.Write(0f);w.Write((byte)3);Bytes("{77b5e8df-3935-44c0-ba21-adb0e401c5ec}"u8.ToArray());
  }
  if(cls==0xfbc)
  {
@@ -150,11 +161,11 @@ BinaryPrimitives.WriteUInt32LittleEndian(oversizeEvent.AsSpan(evtag+12),65537);
 Reject(()=>reader.Decode(4288,oversizeEvent,0),"camera tag counted extent bounded");
 var wrongSections=(byte[])eventFixture.Clone();BinaryPrimitives.WriteUInt32LittleEndian(wrongSections.AsSpan(65),5);
 Reject(()=>reader.Decode(4288,wrongSections,0),"camera event wrong section count rejected");
-var afterEvent=eventFixture.Concat(Fixture(cls:0x1195)[61..]).Concat(Fixture(cls:0x1034)[61..]).ToArray();
+var afterEvent=eventFixture.Concat(Fixture(cls:0x1195)[61..]).Concat(Fixture(cls:0x1045)[61..]).ToArray();
 BinaryPrimitives.WriteUInt32LittleEndian(afterEvent.AsSpan(57),3);
 var cameraPrefix=reader.DecodePrefix(4288,afterEvent,0);
 Check(cameraPrefix.Actions.Count==2&&cameraPrefix.Actions[0].EndOffset==cameraPrefix.Actions[1].StartOffset&&
- cameraPrefix.BlockedAction is {Index:2,ClassId:0x1034},"camera event advances to exact next supported frame; does not skip next unknown");
+ cameraPrefix.BlockedAction is {Index:2,ClassId:0x1045},"camera event advances to exact next supported frame; does not skip next unknown");
 var fxFixture=Fixture(cls:0x1240,optional:true);
 var fxAction=reader.Decode(4288,fxFixture,0).Actions.Single();
 Check(fxAction.NativeClass=="TYPE_INVOKE_FX_EVENT_ACTION"&&fxAction.EndOffset==fxFixture.Length&&fxAction.AnimationReference is null&&
@@ -175,11 +186,11 @@ BinaryPrimitives.WriteUInt32LittleEndian(oversizedFx.AsSpan(fxTag+20),65537);
 Reject(()=>reader.Decode(4288,oversizedFx,0),"bounded FX name count rejects oversized extent");
 var wrongFxSections=(byte[])fxFixture.Clone();BinaryPrimitives.WriteUInt32LittleEndian(wrongFxSections.AsSpan(65),5);
 Reject(()=>reader.Decode(4288,wrongFxSections,0),"wrong FX class sections rejected");
-var afterFx=eventFixture.Concat(fxFixture[61..]).Concat(Fixture(cls:0x1034)[61..]).ToArray();
+var afterFx=eventFixture.Concat(fxFixture[61..]).Concat(Fixture(cls:0x1045)[61..]).ToArray();
 BinaryPrimitives.WriteUInt32LittleEndian(afterFx.AsSpan(57),3);
 var fxPrefix=reader.DecodePrefix(4288,afterFx,0);
 Check(fxPrefix.Actions.Count==2&&fxPrefix.Actions[0].CameraSystemEvent is not null&&fxPrefix.Actions[1].InvokeFxEvent is not null&&
- fxPrefix.Actions[0].EndOffset==fxPrefix.Actions[1].StartOffset&&fxPrefix.BlockedAction is {Index:2,ClassId:0x1034},
+ fxPrefix.Actions[0].EndOffset==fxPrefix.Actions[1].StartOffset&&fxPrefix.BlockedAction is {Index:2,ClassId:0x1045},
  "camera then FX events advance exactly and do not skip next unsupported class");
 var clothFixture=Fixture(cls:0x1030,optional:true);
 var clothAction=reader.Decode(4288,clothFixture,0).Actions.Single();
@@ -199,11 +210,11 @@ BinaryPrimitives.WriteUInt32LittleEndian(oversizedCloth.AsSpan(clothTag+28),6553
 Reject(()=>reader.Decode(4288,oversizedCloth,0),"bounded cloth setup count rejects oversized extent");
 var wrongClothSections=(byte[])clothFixture.Clone();BinaryPrimitives.WriteUInt32LittleEndian(wrongClothSections.AsSpan(65),5);
 Reject(()=>reader.Decode(4288,wrongClothSections,0),"wrong cloth class section count rejected");
-var afterCloth=eventFixture.Concat(fxFixture[61..]).Concat(clothFixture[61..]).Concat(Fixture(cls:0x1034)[61..]).ToArray();
+var afterCloth=eventFixture.Concat(fxFixture[61..]).Concat(clothFixture[61..]).Concat(Fixture(cls:0x1045)[61..]).ToArray();
 BinaryPrimitives.WriteUInt32LittleEndian(afterCloth.AsSpan(57),4);
 var clothPrefix=reader.DecodePrefix(4288,afterCloth,0);
 Check(clothPrefix.Actions.Count==3&&clothPrefix.Actions[2].ClothState is not null&&clothPrefix.Actions[1].EndOffset==clothPrefix.Actions[2].StartOffset&&
- clothPrefix.BlockedAction is {Index:3,ClassId:0x1034},"camera then FX then cloth advances exactly; next unknown class still blocks");
+ clothPrefix.BlockedAction is {Index:3,ClassId:0x1045},"camera then FX then cloth advances exactly; next unknown class still blocks");
 var shotFixture=Fixture(cls:0xfbc,optional:true);
 var shotAction=reader.Decode(4288,shotFixture,0).Actions.Single();
 var shot=shotAction.Shot!.Shots.Single();
@@ -236,11 +247,17 @@ Reject(()=>reader.Decode(4288,Fixture(cls:0xfbc,shotNonfinite:true),0),"nonfinit
 Reject(()=>reader.Decode(4288,shotFixture[..^1],0),"truncated required shot tail rejected");
 var badShotSections=(byte[])shotFixture.Clone();BinaryPrimitives.WriteUInt32LittleEndian(badShotSections.AsSpan(65),5);
 Reject(()=>reader.Decode(4288,badShotSections,0),"wrong shot class section count rejected");
-var afterShot=clothFixture.Concat(shotFixture[61..]).Concat(Fixture(cls:0x1034)[61..]).ToArray();
+var afterShot=clothFixture.Concat(shotFixture[61..]).Concat(Fixture(cls:0x1045)[61..]).ToArray();
 BinaryPrimitives.WriteUInt32LittleEndian(afterShot.AsSpan(57),3);
 var shotPrefix=reader.DecodePrefix(4288,afterShot,0);
 Check(shotPrefix.Actions.Count==2&&shotPrefix.Actions[1].Shot is not null&&shotPrefix.Actions[0].EndOffset==shotPrefix.Actions[1].StartOffset&&
- shotPrefix.BlockedAction is {Index:2,ClassId:0x1034},"exact shot frame advances to next unknown without resync");
+ shotPrefix.BlockedAction is {Index:2,ClassId:0x1045},"exact shot frame advances to next unknown without resync");
+var quakeFixture=Fixture(cls:0x1034,quakeAdditions:true);var quakeAction=reader.Decode(4288,quakeFixture,0).Actions.Single();var quake=quakeAction.CameraQuake!;
+Check(quakeAction.NativeClass=="MOVIE_CAMERA_QUAKE_FX_ACTION"&&quakeAction.EndOffset==quakeFixture.Length&&quakeAction.EncodedAction.Span.SequenceEqual(quakeFixture.AsSpan(61))&&quake is {ModifierName:"DYNAMIC_OBJECT_54",RawBaseWord:100,RawBaseFlag:0x80,BaseHelper:0,BaseKey1:9,BaseKey2:0,NoiseRows.Count:6,RawNoiseWord:123,NoiseText:null,NoiseHelper:0,NoiseKey:0xFEDCBA9876543210,NoiseReference:"extra optional",RawNoiseVectors.Count:8,RawNoiseTail.Count:4,RawNoiseFlag:2,RawOuterFlag:3,Identifier:"{77b5e8df-3935-44c0-ba21-adb0e401c5ec}"}&&quake.NoiseTextBytes.Span.SequenceEqual(new byte[]{0xff,0xfe})&&quake.NoiseRows[3] is {RawFirst:3.1f,RawSecond:3.2f,RawMode:3,RawThird:3.3f}&&quake.RawOuterFloats.SequenceEqual(new[]{72400f,0,0}),"exact quake extent/fields and harmless unknown flags/text/keys preserved");
+foreach(var (fixture,label) in new[]{(Fixture(cls:0x1034,quakeVersion:8),"quake version"),(Fixture(cls:0x1034,quakeBaseVersion:4),"base version"),(Fixture(cls:0x1034,quakeNoiseVersion:3),"noise version"),(Fixture(cls:0x1034,quakeClass:0xfd7),"foreign modifier"),(Fixture(cls:0x1034,quakeSections:3),"wrong modifier sections"),(Fixture(cls:0x1034,quakeBaseHelper:1),"unsupported base helper"),(Fixture(cls:0x1034,quakeNoiseHelper:1),"unsupported noise helper"),(Fixture(cls:0x1034,quakeNonfinite:true),"nonfinite noise field"),(quakeFixture[..^1],"truncated quake identifier")})Reject(()=>reader.Decode(4288,fixture,0),label+" rejected");
+var quakePrefixBytes=shotFixture.Concat(quakeFixture[61..]).Concat(Fixture(cls:0x1045)[61..]).ToArray();BinaryPrimitives.WriteUInt32LittleEndian(quakePrefixBytes.AsSpan(57),3);
+var quakePrefix=reader.DecodePrefix(4288,quakePrefixBytes,0);
+Check(quakePrefix.Actions.Count==2&&quakePrefix.Actions[1].CameraQuake is not null&&quakePrefix.Actions[0].EndOffset==quakePrefix.Actions[1].StartOffset&&quakePrefix.BlockedAction is {Index:2,ClassId:0x1045},"shot then quake exact contiguous prefix stops at true next unsupported class");
 var reference=action.AnimationReference!.Value;
 Check(MovieTimelineReader.ResolveAnimation(reference,"idx",[new("idx",1,2033,42),new("idx",2,2212,42),new("other",3,2033,42)]).Candidates.Single().Ordinal==1,"typed unique excludes wrong namespace/type");
 Check(MovieTimelineReader.ResolveAnimation(reference,"idx",[]).Status==MovieReferenceStatus.Missing,"missing typed candidate");
@@ -382,6 +399,19 @@ Check(Items(ItemTrailer([String(0x0A65ACB4,"")],duplicateObject:true)).Count==0,
 Check(Items(ItemTrailer([String(0x0A65ACB4,"")],duplicateCatalog:true)).Count==0,"duplicate catalog attributes reject source identity");
 Check(Items(ItemTrailer([String(0x0A65ACB4,"")],foreignGuid:true)).Count==0,"matching low32 GUID never resolves foreign upper bits");
 Check(Items(ItemTrailer([String(0x0A65ACB4,"")],addition:true)).Single().CatalogId==1598,"unfamiliar additive props and fields preserve exact stored item relation");
+MovieShotCurve Curve(params MovieCurveKey[] keys)=>new(1,ReadOnlyMemory<byte>.Empty,"Rot X",keys);
+var linear=MovieShotCurveSampler.Create(Curve(new MovieCurveKey(0,0,0,0,1,2),new(3,6,-1,-2,0,0)))!;
+Check(linear.Sample(-1)==0&&linear.Sample(4)==6&&Math.Abs(linear.Sample(1.25)-2.5)<1e-12,"monotone known linear raw-time and endpoint clamps");
+var nonlinear=MovieShotCurveSampler.Create(Curve(new MovieCurveKey(0,0,0,0,0,4),new(8,8,-8,-4,0,0)));
+Check(nonlinear is not null&&Math.Abs(nonlinear.Sample(1)-4)<1e-12,"nonlinear time inversion with independently known cubic parameter 0.5");
+Check(MovieShotCurveSampler.Create(Curve(new MovieCurveKey(9,42,0,0,0,0)))!.Sample(100)==42,"constant sample");
+Check(MovieShotCurveSampler.Create(Curve()) is null&&MovieShotCurveSampler.Create(Curve(new MovieCurveKey(0,0,0,0,0,0)) with{PresentRaw=0}) is null,"empty and absent curves unavailable");
+Check(MovieShotCurveSampler.Create(Curve(new MovieCurveKey(0,0,0,0,2,0),new(1,2,-1,0,0,0))) is null,"nonmonotone controls remain unsupported");
+Check(MovieShotCurveSampler.Create(Curve(new MovieCurveKey(1,0,0,0,0,0),new(1,2,0,0,0,0))) is null,"duplicate time unavailable");
+Check(MovieShotCurveSampler.Create(Curve(new MovieCurveKey(1,0,0,0,0,0),new(0,2,0,0,0,0))) is null,"descending time unavailable");
+Check(MovieShotCurveSampler.Create(Curve(new MovieCurveKey(1,float.NaN,0,0,0,0))) is null&&MovieShotCurveSampler.Create(Curve(Enumerable.Repeat(new MovieCurveKey(0,0,0,0,0,0),MovieShotCurveSampler.MaximumKeys+1).ToArray())) is null,"nonfinite required value and key cap rejected");
+try{MovieShotCurveSampler.Create(Curve(new MovieCurveKey(0,0,0,0,0,0)),new CancellationToken(true));throw new Exception("cancel ignored");}catch(OperationCanceledException){Check(true,"cancelled qualification");}
+try{linear.Sample(1,new CancellationToken(true));throw new Exception("cancel ignored");}catch(OperationCanceledException){Check(true,"cancelled sample");}
 Console.WriteLine($"Synthetic gates {passed}");
 if(args.Length==0)return;
 using var census=JsonDocument.Parse(File.ReadAllText(Path.Combine(args[0],"archive.json")));
