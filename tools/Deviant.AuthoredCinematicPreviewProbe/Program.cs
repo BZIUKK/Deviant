@@ -6,6 +6,7 @@ using System.Text.Json;
 using Deviant.Formats.Narrative;
 using Deviant.Core;
 using Deviant.Export.Models;
+if(args.Contains("--roundtrip")){await StratifiedProbe.RunAsync(args[0],ValidateIndependentChannels,ValidateRigidChannels,1536L*1024*1024,new RoundtripProbe(args[2]));return;}
 if(args.Contains("--precision-gates")){ValidateLinearPrecisionGate();return;}
 if(args.Contains("--strict-intervals")){await StrictIntervalProbe.RunAsync(args[0]);return;}
 if(args.Contains("--stratified")||args.Contains("--stratified-gates"))

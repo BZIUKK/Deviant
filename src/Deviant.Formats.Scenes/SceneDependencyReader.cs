@@ -1,4 +1,5 @@
 using System.Buffers.Binary;
+using System.Collections.Immutable;
 using System.Globalization;
 using System.Security.Cryptography;
 using Deviant.Assets;
@@ -141,6 +142,34 @@ public sealed class SceneDependencyReader
         return new(new(archive.IndexContentId, archive.PhysicalSourceStamp),
             new(relativeSource, 0, bytes.Length, digest), digest, walk.TableRows,
             walk.TableReferences, owners.AsReadOnly(), hasMore, nextOrdinal);
+    }
+
+    /// <summary>Counts only requested exact typed pairs in a completely validated DEP table.</summary>
+    public SceneDependencyExactOwnerEvidence FindExactOwners(ReadOnlySpan<byte> bytes, ArchiveSnapshot archive,
+        IReadOnlyList<(uint Type, uint Id)> keys, CancellationToken token = default)
+    {
+        ArgumentNullException.ThrowIfNull(keys);
+        if (keys.Count is < 1 or > 16 || keys.Distinct().Count() != keys.Count)
+            throw new ArgumentException("Supply 1 to 16 distinct typed dependency keys.", nameof(keys));
+        if (bytes.Length > new SceneDependencyLimits().MaximumBytes) throw new ArchiveException("DependencyByteLimit", DiagnosticMessage("DependencyByteLimit"));
+        var digest = Convert.ToHexString(SHA256.HashData(bytes)).ToLowerInvariant();
+        var matches = keys.ToDictionary(k => k, _ => (Count: 0, Owner: (long?)null));
+        var walk = WalkOwners(bytes, archive, new SceneDependencyLimits(), token, (source, row) =>
+        {
+            for (int index = 0; index < row.ReferenceCount; index++)
+            {
+                if ((index & 1023) == 0) token.ThrowIfCancellationRequested();
+                int at = checked(row.ReferenceOffset + index * 20);
+                var key = (Word(source, at), Word(source, at + 4));
+                if (matches.TryGetValue(key, out var old))
+                    matches[key] = (checked(old.Count + 1), old.Count == 0 ? row.Ordinal : null);
+            }
+        });
+        if (walk.ErrorCode is { } error) throw new ArchiveException(error, DiagnosticMessage(error));
+        if (digest != Convert.ToHexString(SHA256.HashData(bytes)).ToLowerInvariant())
+            throw new ArchiveException("SourceChanged", "Dependency bytes changed during exact owner validation.");
+        return new(digest, bytes.Length,
+            keys.Select(k => new SceneDependencyExactOwner(k.Type, k.Id, matches[k].Count, matches[k].Owner)).ToImmutableArray());
     }
 
     private static DependencyCandidate CreateCandidate(DependencyWords raw, long offset, ResourceIdentity owner,

@@ -9,6 +9,12 @@ using Deviant.Core;
 if (args.Length == 2 && args[0] == "--node-translation-roundtrip")
     return await NodeTranslationRoundTripChecks.RunAsync(args[1]);
 
+if (args.Length == 2 && args[0] == "--node-segs-fit")
+    return await NodeSegsFitChecks.RunAsync(args[1]);
+
+if (args.Length == 2 && args[0] == "--node-translation-recipe")
+    return await GenericNodeTranslationRecipeChecks.RunAsync(args[1]);
+
 if (args.Length == 3 && args[0] is "structure" or "section" && long.TryParse(args[2], NumberStyles.None, CultureInfo.InvariantCulture, out var structureOrdinal))
     return await InspectStructureAsync(args[1], structureOrdinal, args[0] == "section");
 

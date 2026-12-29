@@ -19,17 +19,24 @@ public partial class SceneView
     private IReadOnlyList<SceneScriptGameObjectLink> linkedRows=[];
     private LinkedScriptRow[] linkedFiltered=[];
     private int linkedPage;
+    private const int TimelineActionPageSize=100;
+    private SceneLinkedTimelineResult? timelineResult;
+    private CancellationTokenSource? timelineCancel;
+    private Task timelineTask=Task.CompletedTask;
+    private int timelinePage;
+    public IReadOnlyList<SceneLinkedTimelineEntry> LinkedTimelineRows=>timelineResult?.Timelines??[];
+    private sealed record LinkedTimelineRow(SceneLinkedTimelineEntry Timeline,string Label);
     public Func<AssetMemoryBudget?>? LinkedScriptBudgetProvider {get;set;}
     public Func<SceneScriptGameObjectLink,CancellationToken,Task>? OpenLinkedScriptProvider {get;set;}
     public IReadOnlyList<SceneScriptGameObjectLink> LinkedScriptRows=>linkedRows;
     public bool HasLinkedScriptIndex=>linkedIndex is not null;
     private sealed record LinkedScriptRow(SceneScriptGameObjectLink Link)
     {
-        public string Label=>$"{Link.Alias.StoredName} · script {Link.Script.Ordinal} · {(Link.IsChildPath?"child path":"scene root")}";
+        public string Label=>$"{Link.Alias.StoredName} ({(Link.IsChildPath?"child object":"scene root")})";
     }
     public async Task IndexSceneLinkedScriptsAsync(CancellationToken token=default)
     {
-        if(session is not {} current||section?.Result.Value is not {} document||token.IsCancellationRequested)return;
+        if(session is not {} current||section?.Result.Value is not {} document||token.IsCancellationRequested||linkedScriptsActive)return;
         if(!linkedTask.IsCompleted){await linkedTask;return;}
         if(linkedIndex is not null){RefreshLinkedScriptsScene();return;}
         using var own=CancellationTokenSource.CreateLinkedTokenSource(token,lifetime.Token);
@@ -67,12 +74,14 @@ public partial class SceneView
     }
     private async Task CancelLinkedScriptsAsync(bool releaseIndex=false)
     {
+        timelineCancel?.Cancel();try{await timelineTask;}catch(OperationCanceledException){}
         linkedCancel?.Cancel();try{await linkedTask;}catch(OperationCanceledException){}
         if(releaseIndex){linkedIndex?.Dispose();linkedIndex=null;linkedCensus=null;ClearLinkedScriptsScene();}
     }
     private void ClearLinkedScriptsScene()
     {
         if(LinkedScriptRowsList is null)return;
+        ClearLinkedTimelines();
         linkedRows=[];linkedFiltered=[];linkedPage=0;LinkedScriptRowsList.ItemsSource=null;LinkedScriptDetails.Text="";
         LinkedScriptStatus.Text="Load a scene to inspect its stored script aliases.";UpdateLinkedButtons();
     }
@@ -83,7 +92,7 @@ public partial class SceneView
         try
         {
             linkedRows=linkedIndex.LinksForDecodedScene(document);
-            LinkedScriptStatus.Text=$"{linkedRows.Count:N0} exact scene-level alias links. {linkedCensus?.QualifiedScripts:N0}/{linkedCensus?.ScriptCount:N0} scripts qualified, {linkedIndex.UnqualifiedGroups.Count} group(s) unqualified. Uniqueness is limited to the proven full-width GUID profile; NODE identity remains unknown.";
+            LinkedScriptStatus.Text=$"{linkedRows.Count:N0} stored script references. Select one to find its cutscenes. These are scene references, not proof of playback.";
             FilterLinkedScripts();
         }
         catch(Exception error){linkedIndex.Dispose();linkedIndex=null;linkedCensus=null;LinkedScriptStatus.Text=$"Stored link index invalidated: {error.Message}";}
@@ -92,7 +101,7 @@ public partial class SceneView
     private void FilterLinkedScripts()
     {
         if(LinkedScriptSearch is null||LinkedScriptRowsList is null||LinkedScriptRange is null)return;var term=LinkedScriptSearch.Text.Trim();
-        linkedFiltered=linkedRows.Select(l=>new LinkedScriptRow(l)).Where(r=>term.Length==0||r.Label.Contains(term,StringComparison.OrdinalIgnoreCase)||
+        linkedFiltered=linkedRows.Select(l=>new LinkedScriptRow(l)).Where(r=>term.Length==0||r.Label.Contains(term,StringComparison.OrdinalIgnoreCase)||r.Link.Script.Ordinal.ToString(System.Globalization.CultureInfo.InvariantCulture).Contains(term,StringComparison.Ordinal)||
             r.Link.Declaration?.ChildPath?.StoredPath.Contains(term,StringComparison.OrdinalIgnoreCase)==true||r.Link.Alias.Key.ToString("X16").Contains(term,StringComparison.OrdinalIgnoreCase)).OrderBy(r=>r.Link.Script.Ordinal).ThenBy(r=>r.Link.Alias.StoredName).ToArray();
         linkedPage=0;ShowLinkedPage();
     }
@@ -103,15 +112,17 @@ public partial class SceneView
         IndexLinkedScriptsButton.IsEnabled=section?.Result.Value is not null&&!linkedScriptsActive&&linkedIndex is null;
         CancelLinkedScriptsButton.IsEnabled=linkedScriptsActive;LinkedScriptPrevious.IsEnabled=linkedPage>0;LinkedScriptNext.IsEnabled=(linkedPage+1)*LinkedPageSize<linkedFiltered.Length;
         OpenLinkedScriptButton.IsEnabled=!linkedScriptsActive&&OpenLinkedScriptProvider is not null&&LinkedScriptRowsList.SelectedItem is LinkedScriptRow;
+        if(FindLinkedTimelinesButton is not null)FindLinkedTimelinesButton.IsEnabled=!linkedScriptsActive&&timelineCancel is null&&LinkedScriptRowsList.SelectedItem is LinkedScriptRow;
     }
     private async void IndexLinkedScripts_Click(object sender,RoutedEventArgs e)=>await IndexSceneLinkedScriptsAsync();
-    private void CancelLinkedScripts_Click(object sender,RoutedEventArgs e)=>linkedCancel?.Cancel();
+    private void CancelLinkedScripts_Click(object sender,RoutedEventArgs e){linkedCancel?.Cancel();timelineCancel?.Cancel();}
     private void LinkedScriptSearch_Changed(object sender,TextChangedEventArgs e)=>FilterLinkedScripts();
     private void LinkedScriptPrevious_Click(object sender,RoutedEventArgs e){if(linkedPage>0){linkedPage--;ShowLinkedPage();}}
     private void LinkedScriptNext_Click(object sender,RoutedEventArgs e){if((linkedPage+1)*LinkedPageSize<linkedFiltered.Length){linkedPage++;ShowLinkedPage();}}
     private void LinkedScriptSelection_Changed(object sender,SelectionChangedEventArgs e)
     {
         if(LinkedScriptDetails is null)return;
+        ClearLinkedTimelines();
         if(LinkedScriptRowsList.SelectedItem is not LinkedScriptRow row){LinkedScriptDetails.Text="";UpdateLinkedButtons();return;}
         var l=row.Link;var a=l.Alias;var c=a.NestedKey.Context;
         LinkedScriptDetails.Text=$"Script ordinal {l.Script.Ordinal} · alias {a.StoredName}\nAlias key {a.Key:X16} @ {a.ValueOffset}; ObjectId {a.NestedKey.Key:X16} @ {a.NestedKey.ValueOffset}; Context {c.Status}: {c.Identifier:X16} {c.StoredText} @ {c.ValueOffset}\nRegistry group {l.Group?.Identity.Ordinal}, collection {l.Collection?.Identity.Ordinal}; declaration GUID {l.Declaration?.Guid:X16} @ {l.Declaration?.GuidExtent.Offset}\n{(l.IsChildPath?"Child path: "+l.Declaration?.ChildPath?.StoredPath:"Root GameObject")}; NODE unresolved.\nScene section {l.Root?.Scene.Ordinal}, catalog {l.Root?.Catalog.Ordinal}; root GUID {l.RootDeclaration?.Guid:X16}\nScript SHA-256 {l.ScriptSha256}; trailer offset {l.TrailerStart}; group SHA-256 {l.Group?.Source.PayloadSha256}\n{(l.UsedNegativeMarkerCoverage?"Full-width GUID negative marker coverage used for unqualified group(s).":"Qualified registry declarations and collection.")}";
@@ -122,5 +133,82 @@ public partial class SceneView
         if(LinkedScriptRowsList.SelectedItem is not LinkedScriptRow row||OpenLinkedScriptProvider is not {} open||section?.Result.Value is not {} doc)return;
         try{if(linkedIndex?.LinksForDecodedScene(doc).Contains(row.Link)!=true)return;await open(row.Link,lifetime.Token);}
         catch(OperationCanceledException){}catch(Exception error){LinkedScriptStatus.Text=error.Message;}
+    }
+    private void ClearLinkedTimelines()
+    {
+        timelineCancel?.Cancel();
+        timelineResult?.Dispose();timelineResult=null;timelinePage=0;
+        if(LinkedTimelineList is null)return;
+        LinkedTimelineList.ItemsSource=null;
+        LinkedTimelineActions.Text="";LinkedTimelineRange.Text="";
+        LinkedTimelinePrevious.IsEnabled=LinkedTimelineNext.IsEnabled=false;
+        LinkedTimelineStatus.Text=LinkedScriptRowsList?.SelectedItem is LinkedScriptRow?
+            "Find named cutscenes stored in this script. It references this scene; placement and runtime activation are not proven.":
+            "Choose a linked script to find its named cutscenes.";
+    }
+    public async Task FindSceneLinkedTimelinesAsync(CancellationToken token=default)
+    {
+        if(token.IsCancellationRequested||linkedScriptsActive||timelineCancel is not null||linkedIndex is not {} index||
+            session is not {} current||section?.Result.Value is not {} document||
+            LinkedScriptRowsList.SelectedItem is not LinkedScriptRow selected)return;
+        ClearLinkedTimelines();
+        using var own=CancellationTokenSource.CreateLinkedTokenSource(token,lifetime.Token);timelineCancel=own;
+        timelineTask=FindLinkedTimelinesCoreAsync(current,document,index,selected,own);
+        try{await timelineTask;}finally{if(ReferenceEquals(timelineCancel,own))timelineCancel=null;timelineTask=Task.CompletedTask;UpdateLinkedButtons();}
+    }
+    private async Task FindLinkedTimelinesCoreAsync(ISceneCatalogSession current,SceneSectionDocument document,
+        SceneGameObjectRegistryIndex index,LinkedScriptRow selected,CancellationTokenSource cancellation)
+    {
+        SceneLinkedTimelineResult? candidate=null;
+        linkedScriptsActive=true;linkedProgress=new("Finding cutscenes",0,0);activityTerminalStage=null;
+        LinkedTimelineStatus.Text="Finding named cutscenes…";UpdateLinkedButtons();UpdateLoadingProgress();
+        try
+        {
+            using var foreground=ForegroundWorkProvider?.Invoke();
+            if(BackgroundDrainProvider is {} drain)await drain(cancellation.Token);
+            var budget=LinkedScriptBudgetProvider?.Invoke()??new AssetMemoryBudget();
+            candidate=await Task.Run(()=>SceneLinkedTimelineReader.ReadAsync(current.Snapshot,index,document,selected.Link,budget,cancellation.Token),cancellation.Token);
+            cancellation.Token.ThrowIfCancellationRequested();
+            if(!ReferenceEquals(current,session)||!ReferenceEquals(document,section?.Result.Value)||
+                !ReferenceEquals(index,linkedIndex)||!ReferenceEquals(selected,LinkedScriptRowsList.SelectedItem))
+                throw new OperationCanceledException();
+            timelineResult=candidate;candidate=null;
+            var rows=new List<LinkedTimelineRow>();
+            foreach(var group in timelineResult.Timelines.GroupBy(t=>t.DisplayName,StringComparer.Ordinal))
+            {
+                var entries=group.ToArray();
+                for(int i=0;i<entries.Length;i++)
+                {
+                    var t=entries[i];var name=entries.Length>1?$"{t.DisplayName} (entry {i+1}/{entries.Length})":t.DisplayName;
+                    rows.Add(new(t,$"{name} · {t.Actions.Count}/{t.DeclaredCount} actions{(t.Complete?"":" (partial)")}"));
+                }
+            }
+            LinkedTimelineList.ItemsSource=rows.OrderBy(r=>r.Timeline.Offset).ToArray();
+            int complete=timelineResult.Timelines.Count(t=>t.Complete),partial=timelineResult.Timelines.Count-complete;
+            LinkedTimelineStatus.Text=$"{timelineResult.Timelines.Count:N0} stored cutscene lists ({complete:N0} complete, {partial:N0} partial). "+
+                (timelineResult.RejectedHeaders>0?$"{timelineResult.RejectedHeaders:N0} malformed list headers skipped. ":"")+
+                "Script references this scene; placement, camera path and runtime playback are not proven.";
+        }
+        catch(OperationCanceledException){if(ReferenceEquals(selected,LinkedScriptRowsList.SelectedItem))LinkedTimelineStatus.Text="Cutscene search cancelled.";}
+        catch(Exception error){if(ReferenceEquals(selected,LinkedScriptRowsList.SelectedItem))LinkedTimelineStatus.Text=$"Cutscene search unavailable: {error.Message}";}
+        finally{candidate?.Dispose();linkedScriptsActive=false;linkedProgress=null;UpdateLinkedButtons();UpdateLoadingProgress();}
+    }
+    private async void FindLinkedTimelines_Click(object sender,RoutedEventArgs e)=>await FindSceneLinkedTimelinesAsync();
+    private void LinkedTimelineSelection_Changed(object sender,SelectionChangedEventArgs e){timelinePage=0;RenderTimelineActions();}
+    private void LinkedTimelinePrevious_Click(object sender,RoutedEventArgs e){if(timelinePage>0){timelinePage--;RenderTimelineActions();}}
+    private void LinkedTimelineNext_Click(object sender,RoutedEventArgs e)
+    {if(LinkedTimelineList.SelectedItem is LinkedTimelineRow row&&(timelinePage+1)*TimelineActionPageSize<row.Timeline.Actions.Count){timelinePage++;RenderTimelineActions();}}
+    private void RenderTimelineActions()
+    {
+        if(LinkedTimelineActions is null)return;
+        if(LinkedTimelineList.SelectedItem is not LinkedTimelineRow row)
+        {LinkedTimelineActions.Text="";LinkedTimelineRange.Text="";LinkedTimelinePrevious.IsEnabled=LinkedTimelineNext.IsEnabled=false;return;}
+        var timeline=row.Timeline;int start=timelinePage*TimelineActionPageSize,end=Math.Min(start+TimelineActionPageSize,timeline.Actions.Count);
+        var lines=timeline.Actions.Skip(start).Take(TimelineActionPageSize).Select(a=>
+            $"{a.StoredStart:G7} – {a.StoredEnd:G7}  {a.Kind}{(string.IsNullOrWhiteSpace(a.Name)?"":": "+a.Name)}");
+        LinkedTimelineActions.Text="Stored interval values (units unqualified)\n"+string.Join("\n",lines)+
+            (timeline.Complete?"":"\nRemaining actions unavailable: stopped at first unqualified record.");
+        LinkedTimelineRange.Text=$"{(end==0?0:start+1)}–{end} / {timeline.Actions.Count}";
+        LinkedTimelinePrevious.IsEnabled=timelinePage>0;LinkedTimelineNext.IsEnabled=end<timeline.Actions.Count;
     }
 }

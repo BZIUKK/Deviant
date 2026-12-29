@@ -79,7 +79,7 @@ internal static class StratifiedProbe
     }
     public static async Task RunAsync(string input,
         Action<NativeAnimationRigBinding,FbxAnimationExportInput,CancellationToken> independent,
-        Action<NativeRigidItemAnimationSession,FbxRigidAnimationExportInput,CancellationToken> independentRigid,long maximumBytes=MaximumBytes)
+        Action<NativeRigidItemAnimationSession,FbxRigidAnimationExportInput,CancellationToken> independentRigid,long maximumBytes=MaximumBytes,RoundtripProbe? roundtrip=null)
     {
         TestAdmission();
         using var stop=new CancellationTokenSource(TimeSpan.FromMinutes(8));var token=stop.Token;var watch=Stopwatch.StartNew();
@@ -156,6 +156,17 @@ internal static class StratifiedProbe
                 Console.WriteLine($"PLAN eligible exact dedup skinned {eligible.Count}, shared variants {sharedSelected}, selected skinned {skinned.Count}, rigid {rigid.Count}, distinct rigid catalogs {rigid.Select(c=>c.Catalog).Distinct().Count()}");
                 if(planned!=PlannedSkinned+PlannedRigid||sharedSelected!=4)
                     throw new InvalidDataException("Exact stratified sample scope unavailable under the preflight limits.");
+                if(roundtrip is not null)
+                {
+                    skinned=[skinned[0]];
+                    if(skinned[0].Clip.Ordinal!=22112 || skinned[0].Role.DeclarationLabel!="AndBasicM16")
+                        throw new InvalidDataException("Exact first shared-clip sample identity changed.");
+                    var broomAction=cinematic.Rows.Single(c=>c.Script.Ordinal==129357&&c.ActionStart==731&&c.Clip!.Ordinal==33627);
+                    var broom=new RigidCandidate(broomAction,broomAction.StoredItems.Single(i=>i.Model.Catalog.Ordinal==33236&&i.Model.Container!.Ordinal==33237&&NativeRigidItemAnimationSession.CanAttempt(i)));
+                    rigid=[broom,
+                           allRigid.Single(c=>c.Catalog.Ordinal==129544&&c.Container.Ordinal==129545&&c.Clip.Ordinal==131216)];
+                    planned=3;
+                }
                 IEnumerable<Candidate> Ordered(IEnumerable<Candidate> cs)=>cs.OrderBy(c=>Size(c.Clip)).ThenBy(c=>Size(c.Container))
                     .ThenBy(c=>c.Catalog.Ordinal).ThenBy(c=>c.Clip.Ordinal);
             }
@@ -238,6 +249,15 @@ internal static class StratifiedProbe
                     await animation.ValidateSourceRevision(ct);result.StrictInput=true;
                     if(result.JointsOrNodes<=32&&result.ExportKeys<=50_000)
                     {result.Stage="IndependentChannels";independent(session.Binding,animation,ct);result.IndependentChannels=true;}
+                    if(roundtrip is not null)
+                    {
+                        result.Stage="RoundtripWrite";
+                        var mesh=snapshot.Meshes.Values.Single();
+                        var selection=new NativeModelFbxExportSelection(mesh.Key,mesh.Identity,mesh.GroupIndex,detail.LodOrdinal,
+                            new(mesh.Identity,mesh.Key,detail.LodOrdinal,mesh.GroupIndex));
+                        await roundtrip.WriteSkinnedAsync(source.SourceRoot,snapshot,selection,session,export,request.Catalog,
+                            request.Evidence.Pair.Container,result.Vertices,ct);
+                    }
                     result.Stage="Complete";
                 });
             }
@@ -280,6 +300,11 @@ internal static class StratifiedProbe
                     result.ExportKeys=ValidateKeys(animation.Tracks.Select(t=>t.Keys),ct);
                     await animation.ValidateSourceRevision(ct);result.StrictInput=true;
                     if(result.ExportKeys<=50_000){result.Stage="IndependentChannels";independentRigid(item,animation,ct);result.IndependentChannels=true;}
+                    if(roundtrip is not null)
+                    {
+                        result.Stage="RoundtripWrite";
+                        await roundtrip.WriteRigidAsync(item,animation,chosen.Container,result.Vertices,ct);
+                    }
                     result.Stage="Complete";
                 });
             }
@@ -287,7 +312,7 @@ internal static class StratifiedProbe
             {
                 if(gate.Exhausted||token.IsCancellationRequested){halt=gate.Exhausted?"Requested archive cap":"Global deadline";return;}
                 var timer=Stopwatch.StartNew();long starting=gate.Bytes,ledger=budget.UsedBytes;attempted++;
-                using var pair=CancellationTokenSource.CreateLinkedTokenSource(token);pair.CancelAfter(TimeSpan.FromSeconds(30));
+                using var pair=CancellationTokenSource.CreateLinkedTokenSource(token);pair.CancelAfter(TimeSpan.FromSeconds(roundtrip is null?30:60));
                 try
                 {
                     // One pair at a time; async dispose waits for its owned read producers to retire.
@@ -302,7 +327,7 @@ internal static class StratifiedProbe
                 finally
                 {
                     result.RequestedBytes=gate.Bytes-starting;result.Seconds=timer.Elapsed.TotalSeconds;
-                    if(result.Seconds>30){result.TimedOut=true;result.Diagnostic??="Per-pair deadline exceeded during cooperative cleanup";}
+                    if(result.Seconds>(roundtrip is null?30:60)){result.TimedOut=true;result.Diagnostic??="Per-pair deadline exceeded during cooperative cleanup";}
                     if(budget.UsedBytes!=ledger){halt="Pair ledger did not return to baseline";result.Diagnostic??=halt;}
                     if(gate.Exhausted)halt="Requested archive cap";
                     if(token.IsCancellationRequested)halt="Global deadline";
@@ -325,6 +350,7 @@ internal static class StratifiedProbe
         }
         if(gate.Bytes>maximumBytes||budget.PeakBytes>budget.MaximumBytes||budget.UsedBytes!=0)
             throw new InvalidOperationException("Stratified sample exceeded strict read or memory ledger bounds.");
+        if(roundtrip is not null&&(outcomes.Count!=3||outcomes.Any(o=>o.Stage!="Complete"||o.Diagnostic is not null)))throw new InvalidDataException("Exact roundtrip export sample did not complete.");
         bool Within(ResourceIdentity model,ResourceIdentity clip)=>Size(model)>0&&Size(model)<=MaximumModel&&Size(clip)>=4096&&Size(clip)<=MaximumClip;
         long Size(ResourceIdentity id)=>source.Records[(int)id.Ordinal].StoredSize;
     }

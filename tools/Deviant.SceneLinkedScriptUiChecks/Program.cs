@@ -33,6 +33,25 @@ internal static class Program
                 T Control<T>(string name) where T:FrameworkElement=>view.FindName(name) as T??throw new InvalidOperationException("Missing control "+name);
                 var list=Control<ListBox>("LinkedScriptRowsList");var status=Control<TextBlock>("LinkedScriptStatus");var search=Control<TextBox>("LinkedScriptSearch");var details=Control<TextBox>("LinkedScriptDetails");var open=Control<Button>("OpenLinkedScriptButton");var indexButton=Control<Button>("IndexLinkedScriptsButton");
                 Check(!view.HasLinkedScriptIndex&&list.Items.Count==0&&!indexButton.IsEnabled,"no eager linked index");
+                var timelines=Control<ListBox>("LinkedTimelineList");var timelineStatus=Control<TextBlock>("LinkedTimelineStatus");
+                var actions=Control<TextBox>("LinkedTimelineActions");var find=Control<Button>("FindLinkedTimelinesButton");
+                Check(!find.IsEnabled&&timelines.Items.Count==0,"no eager timeline search");
+                var duplicate=MakeHeader("same");var duplicate2=MakeHeader("same");
+                var equal=SceneLinkedTimelineReader.DiscoverFramedLists([..duplicate,..duplicate2],0,duplicate.Length+duplicate2.Length,token);
+                Check(equal.Lists.Count==2&&equal.Lists.All(t=>t.Name=="same"&&t.Complete)&&equal.Lists[0].Offset!=equal.Lists[1].Offset,
+                    "duplicate names retain distinct exact list identities");
+                var mismatch=MakeHeader("same");mismatch[16]=(byte)'x';
+                Check(SceneLinkedTimelineReader.DiscoverFramedLists(mismatch,0,mismatch.Length,token).Lists.Count==0,"mismatched duplicate SCRIPT name not admitted");
+                var badCount=MakeHeader("bad",uint.MaxValue);
+                var bad=SceneLinkedTimelineReader.DiscoverFramedLists(badCount,0,badCount.Length,token);
+                Check(bad.Lists.Count==0&&bad.Rejected==1,"malformed required count rejected");
+                var partial=MakeHeader("partial",1);var unknown=new byte[8];System.Buffers.Binary.BinaryPrimitives.WriteUInt32LittleEndian(unknown,0xFFFF);
+                var mixed=new byte[partial.Length+unknown.Length+duplicate.Length];partial.CopyTo(mixed,0);unknown.CopyTo(mixed,partial.Length);duplicate.CopyTo(mixed,partial.Length+unknown.Length);
+                var prefix=SceneLinkedTimelineReader.DiscoverFramedLists(mixed,0,mixed.Length,token);
+                Check(prefix.Lists.Count==2&&!prefix.Lists[0].Complete&&prefix.Lists[0].Actions.Count==0&&prefix.Lists[0].DeclaredCount==1&&prefix.Lists[1].Complete,
+                    "blocked prefix never resynchronizes actions; independently framed later list remains separate");
+                try{SceneLinkedTimelineReader.DiscoverFramedLists(duplicate,0,duplicate.Length,new CancellationToken(true));throw new Exception("cancel ignored");}
+                catch(OperationCanceledException){Check(true,"pre-cancelled header discovery");}
                 await view.LoadAsync(catalog,token);
                 await view.SelectResourceAsync(cyclo.Result.Value!.Hierarchy.Nodes.First().Identity,token);
                 Check(indexButton.IsEnabled&&budget.UsedBytes==0&&!view.HasLinkedScriptIndex,"exact loaded scene permits opt-in indexing only");
@@ -50,6 +69,20 @@ internal static class Program
                 Check(navigated is {IsChildPath:true}&&navigated.Root?.Scene.Ordinal==64905&&view.LinkedScriptRows.Contains(navigated),"navigation passes exact selected child script identity");
                 search.Text="232170";var rows=list.Items.Cast<object>().Select((r,i)=>(Row:r,Index:i)).ToArray();var root=rows.Single(r=>r.Row.ToString()!.Contains("FUN_FAIR_CYCLO - Alias"));list.SelectedIndex=root.Index;
                 Check(details.Text.Contains("Root GameObject")&&details.Text.Contains("674236051278EB15")&&details.Text.Contains("Script SHA-256"),"actual exact CYCLO root and provenance displayed");
+                Check(find.IsEnabled&&timelines.Items.Count==0,"selected exact CYCLO alias enables opt-in cutscene search");
+                var beforeTimeline=budget.UsedBytes;
+                await view.FindSceneLinkedTimelinesAsync(new CancellationToken(true));
+                Check(timelines.Items.Count==0&&budget.UsedBytes==beforeTimeline,"pre-cancelled timeline search retains nothing");
+                await view.FindSceneLinkedTimelinesAsync(token);
+                Check(view.LinkedTimelineRows.Count>0&&view.LinkedTimelineRows.All(t=>t.Offset<t.End&&t.Actions.Count<=t.DeclaredCount)&&
+                    timelineStatus.Text.Contains("placement")&&timelineStatus.Text.Contains("not proven"),"CYCLO named stored lists, no placement or playback claim");
+                var firstCyclo=view.LinkedTimelineRows.First();Console.WriteLine($"CYCLO actual {view.LinkedTimelineRows.Count} lists; first {firstCyclo.Name}: {firstCyclo.Actions.Count}/{firstCyclo.DeclaredCount}");
+                timelines.SelectedIndex=0;
+                Check(actions.Text.Contains("units unqualified")&&!actions.Text.Contains("0x"),"readable stored interval/action view, no guessed seconds or raw class ID");
+                var timelineWork=view.FindSceneLinkedTimelinesAsync(token);
+                search.Text="this_is_not_a_stored_alias";await timelineWork;
+                Check(timelines.Items.Count==0&&actions.Text==""&&budget.UsedBytes==beforeTimeline,"changing selected alias cancels and retires timeline result");
+                search.Text="232170";rows=list.Items.Cast<object>().Select((r,i)=>(Row:r,Index:i)).ToArray();root=rows.Single(r=>r.Row.ToString()!.Contains("FUN_FAIR_CYCLO - Alias"));list.SelectedIndex=root.Index;
                                 // Exercise the production destination's exact-resource navigation as well as the panel callback.
                 var animation=new AnimationRecordView();
                 try
@@ -64,6 +97,26 @@ internal static class Program
                 await view.SelectResourceAsync(outside.Result.Value!.Hierarchy.Nodes.First().Identity,token);
                 Check(view.HasLinkedScriptIndex&&budget.UsedBytes==held&&view.LinkedScriptRows.Any(l=>l.Script.Ordinal==232613)&&view.LinkedScriptRows.All(l=>l.Root?.Scene.Ordinal==61016),"OUTSIDE reuses exact cached index with no CYCLO stale rows");
                 Check(details.Text==""&&!open.IsEnabled,"scene change clears previous selected alias details/navigation");
+                Check(timelines.Items.Count==0&&actions.Text==""&&!find.IsEnabled,"scene change clears previous cutscene selection");
+                search.Text="232613";var outsideRows=list.Items.Cast<object>().Select((r,i)=>(Row:r,Index:i)).ToArray();
+                var outsideRoot=outsideRows.Single(r=>r.Row.ToString()!.Contains("FUN_FAIR - Alias"));list.SelectedIndex=outsideRoot.Index;
+                await view.FindSceneLinkedTimelinesAsync(token);
+                var condition=view.LinkedTimelineRows.Single(t=>t.Name=="CONDITION_2"&&t.Offset==513);
+                var funfair=view.LinkedTimelineRows.Single(t=>t.Name=="LookForFunFair");
+                Check(condition.Complete&&condition.Actions.Count==1&&condition.Actions[0].Kind=="Script condition"&&
+                    !funfair.Complete&&funfair.DeclaredCount==86&&funfair.Actions.Count==0,
+                    "OUTSIDE actual complete condition and blocked LookForFunFair remain distinct and honest");
+                Console.WriteLine($"OUTSIDE actual {view.LinkedTimelineRows.Count} lists; {funfair.Name} {funfair.Actions.Count}/{funfair.DeclaredCount}, {condition.Name} {condition.Actions.Count}/{condition.DeclaredCount}");
+                int fidx=Array.FindIndex(view.LinkedTimelineRows.ToArray(),t=>t==funfair);timelines.SelectedIndex=fidx;
+                Check(actions.Text.Contains("Remaining actions unavailable"),"partial list visibly explains unsupported suffix");
+                // Exact index membership is required, including the scene and script revision.
+                var indexField=typeof(SceneView).GetField("linkedIndex",BindingFlags.Instance|BindingFlags.NonPublic)!;
+                var realIndex=(SceneGameObjectRegistryIndex)indexField.GetValue(view)!;
+                var exactOutside=view.LinkedScriptRows.First(l=>l.Script.Ordinal==232613);
+                try{using var ignored=await SceneLinkedTimelineReader.ReadAsync(snapshot,realIndex,cyclo.Result.Value!,exactOutside,budget,token);throw new Exception("foreign scene accepted");}
+                catch(InvalidDataException){Check(true,"foreign exact scene reference rejected");}
+                try{using var ignored=await SceneLinkedTimelineReader.ReadAsync(snapshot,realIndex,outside.Result.Value!,exactOutside with{ScriptSha256=new string('0',64)},budget,token);throw new Exception("stale script accepted");}
+                catch(InvalidDataException){Check(true,"stale script identity/hash rejected");}
                 search.Text="this_is_not_a_stored_alias";Check(list.Items.Count==0&&!open.IsEnabled,"unknown alias does not fabricate results");
                 await view.UnloadAsync();Check(!view.HasLinkedScriptIndex&&budget.UsedBytes==0&&list.Items.Count==0,"unload releases index budget and UI rows");
                 Console.WriteLine($"Scene linked script UI checks: {passed}");exit=0;
@@ -71,6 +124,15 @@ internal static class Program
             catch(Exception e){Console.Error.WriteLine(e);}
             finally{if(view is not null)await view.DisposeAsync();app.Shutdown(exit);}
         });app.Run();return exit;
+    }
+    private static byte[] MakeHeader(string name,uint count=0)
+    {
+        using var stream=new MemoryStream();using var w=new BinaryWriter(stream);
+        byte[] text=System.Text.Encoding.UTF8.GetBytes(name);
+        w.Write("SCRIPT  "u8);w.Write(5u);w.Write((uint)text.Length);w.Write(text);w.Write(new byte[5]);
+        w.Write("SC_FRM_W"u8);w.Write(0u);w.Write(0u);w.Write(new byte[8]);
+        w.Write("MOV_MISC"u8);w.Write(7u);w.Write((uint)text.Length);w.Write(text);w.Write(new byte[29]);
+        w.Write("MOV_ELEM"u8);w.Write(1u);w.Write(count);w.Flush();return stream.ToArray();
     }
     private static async Task<SceneLoadedSection> ReadSection(ArchiveSnapshot snapshot,int ordinal,CancellationToken token)
     {
