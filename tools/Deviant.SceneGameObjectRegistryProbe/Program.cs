@@ -1,4 +1,5 @@
 using System.Buffers.Binary;
+using System.Numerics;
 using System.Text;
 using Deviant.Archives;
 using Deviant.Assets;
@@ -38,11 +39,11 @@ byte[] Catalog(uint id=42,bool duplicate=false,ulong component=0x0B941A38,uint n
     if(duplicate)fields.Add(Number(0x000004F4,id+1,4));
     return Object(Number(0x04F8E898,component),Array(0x08FD4173,Object(fields.ToArray())));
 }
-byte[] Child(ulong root,string context="")
+byte[] Child(ulong root,string context="",byte[]? authored=null)
 {
     var name=Object(Number(0x0069ED58,0x048DDB57),Number(0x04F8E898,0x54835),String(0x005C83B5,"Some_Stored_Path"));
     var mesh=Object(Number(0x0069ED58,0x050DC364),Number(0x04F8E898,0x53C98),Number(0x090BADA4,root),String(0x0A65ACB4,context));
-    var path=Object(Number(0x0069ED58,0x0B859988),Number(0x04F8E898,0x080E6D0D),Array(0x08FD4173,name,mesh));
+    var path=Object(Number(0x0069ED58,0x0B859988),Number(0x04F8E898,0x080E6D0D),Array(0x08FD4173,authored is null?[name,mesh]:[name,mesh,authored]));
     return Object(Number(0x04F8E898,0x0FCB7055),Array(0x06CCD6A3,path));
 }
 byte[] Group(params byte[][] entities)
@@ -60,6 +61,73 @@ GameObjectRegistryGroup Parse(byte[] bytes)=>GameObjectRegistryReader.ReadGroup(
 var fixture=Parse(Group(Entity(rootGuid,Catalog(),true),Entity(childGuid,Child(rootGuid))));
 Check(fixture.Objects.Count==2 && fixture.Objects[0].Guid==rootGuid && fixture.Objects[0].Catalog?.CatalogId==42,"exact full-width object and typed GC_MESH Catalog");
 Check(fixture.Objects[1].ChildPath is {MeshGuid:var g,Context.Identifier:0,StoredPath:"Some_Stored_Path"}&&g==rootGuid,"exact child path and explicit Mesh object context");
+byte[] PathEntry(ulong key,uint type,uint id,int idWidth=4,uint typeHash=0x0005C065,uint idHash=0x000004F4,bool extra=false)
+    =>Object(extra?[Number(0x4EBF4,key),Number(typeHash,type,2),Number(idHash,id,idWidth),String(0xCAFEBABE,"extra")]:
+        [Number(0x4EBF4,key),Number(typeHash,type,2),Number(idHash,id,idWidth)]);
+byte[] PathAttr(params byte[][] entries)=>Object(Number(0x0069ED58,0x0B3770A9,4),Number(0x04F8E898,0x568A8,4),Array(0x489889,entries));
+GameObjectRegistryObject PathObject(byte[] attr,string context="")=>Parse(Group(Entity(rootGuid,Catalog()),Entity(childGuid,Child(rootGuid,context,attr)))).Objects[1];
+var authored=PathObject(PathAttr(PathEntry(1,2064,12095,2,extra:true),PathEntry(2,2207,34332),PathEntry(3,2207,34333)));
+Check(authored.AuthoredPathStatus==GameObjectAuthoredPathStatus.Qualified&&authored.AuthoredPath is {MeshGuid:var pathMesh,Entries.Count:3}&&pathMesh==rootGuid&&
+    authored.AuthoredPath.Entries.Select(e=>(e.Type,e.Id)).SequenceEqual(new (uint,uint)[]{(2064,12095),(2207,34332),(2207,34333)})&&
+    authored.AuthoredPath.Entries[0].IdExtent.Length==2&&authored.AuthoredPath.Entries[1].IdExtent.Length==4,"uppercase authored path fields preserve order, width, GUID and harmless additions");
+Check(fixture.Objects[1].AuthoredPathStatus==GameObjectAuthoredPathStatus.Absent,"optional absent path leaves legacy declaration intact");
+Check(PathObject(PathAttr()).AuthoredPathStatus==GameObjectAuthoredPathStatus.Malformed,"empty path refused");
+Check(PathObject(PathAttr(PathEntry(1,2064,12095,2,typeHash:0x0007C065))).AuthoredPathStatus==GameObjectAuthoredPathStatus.Malformed,"lowercase dataholder Type not substituted");
+Check(PathObject(PathAttr(PathEntry(1,2064,12095,2,idHash:0x000006F4))).AuthoredPathStatus==GameObjectAuthoredPathStatus.Malformed,"lowercase dataholder Id not substituted");
+Check(PathObject(PathAttr(PathEntry(1,2064,12095,2),PathEntry(1,2207,34332))).AuthoredPathStatus==GameObjectAuthoredPathStatus.Ambiguous,"duplicate authored entry GUID refused");
+Check(PathObject(PathAttr(PathEntry(1,2064,65535,2))).AuthoredPathStatus==GameObjectAuthoredPathStatus.Malformed,"signed negative compact ID refused");
+Check(PathObject(PathAttr(PathEntry(1,2064,0))).AuthoredPathStatus==GameObjectAuthoredPathStatus.Malformed,"zero typed ID refused");
+Check(PathObject(PathAttr(PathEntry(1,2064,12095,2)),"foreign").AuthoredPathStatus==GameObjectAuthoredPathStatus.Malformed,"foreign Mesh context refused");
+Check(PathObject(PathAttr(Enumerable.Range(1,65).Select(i=>PathEntry((ulong)i,2207,(uint)i)).ToArray())).AuthoredPathStatus==GameObjectAuthoredPathStatus.Malformed,"authored path cap enforced");
+var projectionGroup=Parse(Group(Entity(rootGuid,Catalog()),Entity(childGuid,Child(rootGuid,"",
+    PathAttr(PathEntry(1,2064,12095,2),PathEntry(2,2207,34332),PathEntry(3,2207,34333))))));
+var scene=new ResourceIdentity("fixture",20);var firstBody=new ResourceIdentity("fixture",21);var terminalBody=new ResourceIdentity("fixture",22);
+var physical=new SourceExtent("game.dat",100,100,new string('a',64));
+var rootReceipt=new GameObjectSceneRoot(42,new("fixture",19),scene,physical,physical,new string('b',64));
+var first=new ResourceIdentity("fixture",20,"dc-object/2/2207/34333");
+var second=new ResourceIdentity("fixture",21,"dc-object/4/2207/34332");
+var firstLocal=Matrix4x4.CreateTranslation(2,3,4);var secondLocal=Matrix4x4.CreateRotationY(0.5f)*Matrix4x4.CreateTranslation(5,0,0);
+var firstReceipt=new SceneCatalogOccurrence(scene,rev,101,new("fixture",23),firstBody,new("fixture",20,"dc-object/0/2002/8"),
+    [first],firstLocal,new(scene,0,196),new(scene,196,8),physical){ContainerWorld=firstLocal};
+var secondReceipt=new SceneCatalogOccurrence(scene,rev,102,new("fixture",24),terminalBody,new("fixture",21,"dc-object/2/2002/9"),
+    [first,second],secondLocal*firstLocal,new(firstBody,0,196),new(firstBody,196,8),physical){ContainerWorld=secondLocal};
+var settled=new SettledSceneCatalogEvidence(scene,rev,[firstReceipt,secondReceipt],false,0,false);
+void WriteU32(byte[] bytes,int offset,uint value)=>BinaryPrimitives.WriteUInt32LittleEndian(bytes.AsSpan(offset),value);
+void WriteTag(byte[] bytes,int offset,string tag)=>Encoding.ASCII.GetBytes(tag).CopyTo(bytes,offset);
+var terminalBytes=new byte[94];WriteU32(terminalBytes,0,4);WriteTag(terminalBytes,4,"COM_CONT");WriteU32(terminalBytes,12,6);
+WriteTag(terminalBytes,20,"LOADCONT");WriteU32(terminalBytes,28,2);WriteTag(terminalBytes,32,"ENTITY  ");WriteU32(terminalBytes,40,7);
+WriteU32(terminalBytes,44,2002);WriteU32(terminalBytes,48,99);WriteTag(terminalBytes,81,"TRANSFOR");WriteU32(terminalBytes,89,2);
+var terminalLocal=Matrix4x4.CreateTranslation(0,0,75);var nodeBytes=new byte[196];
+WriteU32(nodeBytes,0,1);WriteTag(nodeBytes,4,"NODE    ");WriteU32(nodeBytes,12,5);
+var nodeWords=SceneTransformMath.ToSource(terminalLocal).Elements;
+for(int j=0;j<16;j++)
+{
+    BinaryPrimitives.WriteSingleLittleEndian(nodeBytes.AsSpan(32+j*4),nodeWords[15-j]);
+    BinaryPrimitives.WriteSingleLittleEndian(nodeBytes.AsSpan(96+j*4),nodeWords[15-j]);
+}
+NativeObjectFrame Frame(int index,uint type,uint id,byte[] bytes,uint classes)=>new(new("fixture",22,$"dc-object/{index}/{type}/{id}"),index,type,id,
+    new(terminalBody,index*8,8),new(terminalBody,100+index*300,13),new(terminalBody,113+index*300,bytes.Length),[],bytes,0,0,0,classes);
+var terminalFrame=Frame(1,2064,12095,terminalBytes,4);var nodeFrame=Frame(0,2002,99,nodeBytes,1);
+var terminalDirectory=new NativeObjectDirectoryDocument(terminalBody,rev,new(terminalBody,0,16),new(terminalBody,100,600),[],default,
+    [nodeFrame,terminalFrame],null,default);
+var nodeRecord=new NodeRecordReader().Read(nodeFrame,rev,[physical]).Value!;
+var terminalGraph=new SceneHierarchyBuilder().Build(terminalDirectory,[nodeRecord]);
+SceneAuthoredPathResult ProjectFixture(SettledSceneCatalogEvidence? e=null,NativeObjectDirectoryDocument? d=null,SceneHierarchy? h=null,
+    GameObjectRegistryGroup? g=null,GameObjectSceneRoot? r=null)=>SceneAuthoredPathProjection.Project(g??projectionGroup,childGuid,r??rootReceipt,e??settled,d??terminalDirectory,h??terminalGraph,[physical]);
+Check(ProjectFixture() is { Status:SceneAuthoredPathStatus.QualifiedObservedPath,Receipt:{ } qualified }&&
+    qualified.StoredWorld==terminalLocal*secondLocal*firstLocal&&!qualified.ObservedScopeComplete&&qualified.Node==nodeFrame.Identity&&
+    qualified.Root==rootReceipt&&qualified.CatalogOccurrences.SequenceEqual(settled.Candidates)&&qualified.AuthoredEntries.Count==3&&qualified.TerminalNodeReferenceExtent.Length==8,
+    "pointer-free stored path composes noncommuting exact nested transforms, never claims complete branch");
+Check(ProjectFixture(e:settled with{Candidates=[firstReceipt]}).Status==SceneAuthoredPathStatus.Missing,"missing intermediate authored instance never guesses");
+Check(ProjectFixture(e:settled with{Candidates=[firstReceipt,secondReceipt,secondReceipt]}).Status==SceneAuthoredPathStatus.Ambiguous,"duplicate typed instance never selects first");
+Check(ProjectFixture(d:terminalDirectory with{Objects=[nodeFrame]}).Status==SceneAuthoredPathStatus.Missing,"missing terminal refused");
+Check(ProjectFixture(d:terminalDirectory with{Objects=[nodeFrame,terminalFrame,terminalFrame]}).Status==SceneAuthoredPathStatus.Ambiguous,"duplicate endpoint refused");
+Check(ProjectFixture(d:terminalDirectory with{Objects=[nodeFrame,nodeFrame,terminalFrame]}).Status==SceneAuthoredPathStatus.Ambiguous,"duplicate local NODE refused");
+Check(ProjectFixture(e:settled with{Candidates=[firstReceipt,secondReceipt with{ContainerWorld=Matrix4x4.CreateTranslation(float.NaN,0,0)}]}).Status==SceneAuthoredPathStatus.Malformed,
+    "nonfinite authored composition refused");
+Check(ProjectFixture(r:rootReceipt with{Scene=terminalBody}).Status==SceneAuthoredPathStatus.Foreign,"unrelated scene root refused");
+Check(ProjectFixture(g:projectionGroup with{Revision=new("fixture","stale")}).Status==SceneAuthoredPathStatus.Foreign,"stale revision refused");
+Check(ProjectFixture(g:projectionGroup with{Objects=[..projectionGroup.Objects,projectionGroup.Objects[1]]}).Status==SceneAuthoredPathStatus.Ambiguous,"duplicate full child GUID refused");
 var actor=Parse(Group(Entity(rootGuid,Catalog(component:0x02DCBF62),true))).Objects.Single();
 Check(actor.CharacterCatalog?.CatalogId==42&&actor.Catalog is null,"native GC_CHARACTER exact typed catalog distinct from scene GC_MESH");
 Check(Parse(Group(Entity(rootGuid,Catalog(duplicate:true,component:0x02DCBF62)))).Objects.Single().CharacterCatalog is null,"ambiguous character catalog rejected");

@@ -111,7 +111,7 @@ public sealed class SceneGameObjectRegistryIndex:IDisposable
                 {
                     var group=GameObjectRegistryReader.ReadGroup(raw,identity,Revision,row.Id,physical,token);
                     if(ObjectCount+group.Objects.Count>MaximumObjects)throw new InvalidDataException("GameObject declaration cap exceeded.");
-                    Hold(checked(1024L+group.Objects.Sum(o=>768L+Text(o.StoredLabel)+Text(o.ChildPath?.StoredPath))));
+                    Hold(checked(1024L+group.Objects.Sum(o=>768L+Text(o.StoredLabel)+Text(o.ChildPath?.StoredPath)+(o.AuthoredPath is {} path?512L+path.Entries.Count*512L:0L))));
                     groups.Add(group);QualifiedGroups++;ObjectCount+=group.Objects.Count;
                     if(!group.Complete)
                         MarkUnqualified(raw,identity,physical,group.Objects,$"{group.Diagnostics.Count} unqualified Objects member(s).");
