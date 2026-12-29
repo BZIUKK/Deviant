@@ -147,6 +147,32 @@ internal static class Program
         catch (TargetInvocationException e) when (e.InnerException is InvalidOperationException inner &&
             inner.Message.Contains("provisional scene preview", StringComparison.Ordinal))
         { Check(true, "hard-limit preview is not exportable"); }
+        var verificationPolicy = typeof(SceneRenderSession).GetMethod("SceneVerificationLimitCode",
+            BindingFlags.NonPublic | BindingFlags.Static)!;
+        string? Verification(SceneRenderScope scope, long bytes, int count, bool approved) =>
+            (string?)verificationPolicy.Invoke(null, [scope, bytes, count, approved]);
+        const long gib = 1024L * 1024 * 1024;
+        Check(Verification(SceneRenderScope.Scene, 2 * gib, 4096, false) is null,
+            "ordinary verification at both exact limits needs no approval");
+        Check(Verification(SceneRenderScope.Scene, 2 * gib + 1, 4096, false) == "SceneVerificationLimit" &&
+            Verification(SceneRenderScope.Scene, 2 * gib, 4097, false) == "SceneVerificationLimit",
+            "ordinary verification +1 is resumable");
+        Check(Verification(SceneRenderScope.Scene, 4 * gib, 65536, false) == "SceneVerificationLimit" &&
+            Verification(SceneRenderScope.Scene, 4 * gib, 65536, true) is null,
+            "absolute exact ceiling is eligible after approval");
+        Check(Verification(SceneRenderScope.Scene, 4 * gib + 1, 4096, false) == "SceneVerificationHardLimit" &&
+            Verification(SceneRenderScope.Scene, 2 * gib, 65537, false) == "SceneVerificationHardLimit",
+            "absolute verification +1 refuses before approval");
+        Check(Verification(SceneRenderScope.Scene, 4 * gib + 1, 4096, true) == "SceneVerificationHardLimit" &&
+            Verification(SceneRenderScope.Scene, 2 * gib, 65537, true) == "SceneVerificationHardLimit",
+            "approval cannot weaken absolute verification ceiling");
+        Check(Verification(SceneRenderScope.Region, 256L * 1024 * 1024, 4096, false) is null &&
+            Verification(SceneRenderScope.Region, 256L * 1024 * 1024 + 1, 4096, false) == "SceneVerificationLimit",
+            "region verification preserves its separate ordinary byte limit");
+        var retryPolicy = type.GetMethod("IsLargeWorkloadLimit", BindingFlags.NonPublic | BindingFlags.Static)!;
+        Check((bool)retryPolicy.Invoke(null, ["SceneVerificationLimit"])! &&
+            !(bool)retryPolicy.Invoke(null, ["SceneVerificationHardLimit"])!,
+            "absolute verification refusal is not a restart or Continue path");
         type.GetField("renderSnapshot", flags)!.SetValue(view, null);
         app.Shutdown();
         Console.WriteLine($"{checks} checks passed");

@@ -281,14 +281,16 @@ public sealed class SceneRenderSession : IAsyncDisposable
                 { NativeFlags = row.NativeFlags, SourceVisible = (row.NativeFlags & 1) != 0 }).ToArray();
             var distinctExtents = sourceExtents.DistinctBy(row => (row.RelativeSource, row.Offset, row.Length, row.PayloadSha256)).ToArray();
             long extentBytes = distinctExtents.Sum(row => row.Length);
-            long ordinaryVerificationLimit = request.Scope == SceneRenderScope.Scene
-                ? 2L * 1024 * 1024 * 1024 : SourceExtentVerifier.DefaultMaximumBytes;
-            if (!continuation.IsApproved && (distinctExtents.Length > SourceExtentVerifier.MaximumExtentCount || extentBytes > ordinaryVerificationLimit))
+            var verificationNeed = SceneVerificationLimitCode(request.Scope, extentBytes, distinctExtents.Length, continuation.IsApproved);
+            if (verificationNeed == "SceneVerificationHardLimit")
+                throw new ArchiveException(verificationNeed, "Scene source verification exceeds the maximum supported workload (4 GiB or 65,536 extents). Load a smaller region.");
+            if (verificationNeed == "SceneVerificationLimit")
                 await continuation.AskAsync("The remaining source verification exceeds the ordinary scene limit.").ConfigureAwait(false);
+            long ordinaryVerificationLimit = OrdinaryVerificationLimit(request.Scope);
             long verificationLimit = continuation.IsApproved ? MaximumLargeSourceVerificationBytes : ordinaryVerificationLimit;
             int extentLimit = continuation.IsApproved ? SourceExtentVerifier.MaximumLargeExtentCount : SourceExtentVerifier.MaximumExtentCount;
-            if (distinctExtents.Length > extentLimit || extentBytes > verificationLimit)
-                throw new ArchiveException("SceneVerificationLimit", "Scene source verification exceeds its limit.");
+            if (SceneVerificationLimitCode(request.Scope, extentBytes, distinctExtents.Length, continuation.IsApproved) is { } limitCode)
+                throw new ArchiveException(limitCode, "Scene source verification exceeds its limit.");
             resources.Add(await new SourceExtentVerifier().AcquireAsync(snapshot, distinctExtents, workToken,
                 maximumBytes: verificationLimit, maximumExtentCount: extentLimit).ConfigureAwait(false));
             if (occurrences.Length == 0 && issues.Any(issue => issue.Code == NativeMeshNonFiniteVertex.Code))
@@ -406,6 +408,20 @@ public sealed class SceneRenderSession : IAsyncDisposable
             if (!await continuation.AskAsync(error.Message).ConfigureAwait(false)) throw;
             return await NativeContainerLease.OpenMetadataAsync(snapshot, identity, budget, token, true).ConfigureAwait(false);
         }
+    }
+
+    private static long OrdinaryVerificationLimit(SceneRenderScope scope) => scope == SceneRenderScope.Scene
+        ? 2L * 1024 * 1024 * 1024 : SourceExtentVerifier.DefaultMaximumBytes;
+
+    // Qualify the hard ceiling before asking for a resumable ordinary-limit extension.
+    // This is metadata-only: never open source ranges to decide whether to prompt.
+    private static string? SceneVerificationLimitCode(SceneRenderScope scope, long bytes, int count, bool approved)
+    {
+        if (bytes > MaximumLargeSourceVerificationBytes || count > SourceExtentVerifier.MaximumLargeExtentCount)
+            return "SceneVerificationHardLimit";
+        if (!approved && (bytes > OrdinaryVerificationLimit(scope) || count > SourceExtentVerifier.MaximumExtentCount))
+            return "SceneVerificationLimit";
+        return null;
     }
 
     private static int MaterialPreviewDimension(SceneRenderRequest request)
