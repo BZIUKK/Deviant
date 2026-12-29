@@ -72,7 +72,7 @@ public partial class MoviesView : UserControl
             {
                 MovieStatus.Text="Thumbnail unavailable: "+ex.Message+". Play or export is still available.";return;
             }
-            MovieStatus.Text="Preview ready. Play or export the MP4. RAD converts the first audio track by default; other language tracks are not retained.";
+            MovieStatus.Text="Preview ready. Play or export the MP4. RAD converts source audio track 0 (the first) by default; other tracks are not retained.";
         });
     }
     private void Play_Click(object sender,RoutedEventArgs e)

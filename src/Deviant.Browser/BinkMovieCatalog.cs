@@ -7,8 +7,9 @@ using Deviant.Formats.Containers;
 namespace Deviant.Browser;
 
 public sealed record BinkMovie(ResourceRecord Record, uint NativeId, string? StoredName, string Signature,
-    int PayloadOffset, long PayloadLength, uint FrameCount, uint Width, uint Height, uint FpsNumerator, uint FpsDenominator, uint AudioTracks)
+    int PayloadOffset, long PayloadLength, uint FrameCount, uint Width, uint Height, uint FpsNumerator, uint FpsDenominator, uint AudioTracks, int HeaderLength, int MetadataSuffixLength)
 {
+    public int FrameTableOffset => checked(48 + (int)AudioTracks * 12);
     public string Label => string.IsNullOrWhiteSpace(StoredName) ? $"Unnamed movie ({NativeId})" : StoredName;
     public string Details => $"{Width}×{Height} · {FpsNumerator / (double)FpsDenominator:0.##} fps · {Duration:0.00}s · {PayloadLength / 1048576.0:0.0} MiB";
     public double Duration => FrameCount * (double)FpsDenominator / FpsNumerator;
@@ -17,7 +18,8 @@ public sealed record BinkMovie(ResourceRecord Record, uint NativeId, string? Sto
 /// <summary>Only the verified direct, single-object VIDEORES family; no signature search through unrelated data.</summary>
 public static class BinkMovieCatalog
 {
-    private const int PrefixBytes = 1024;
+    private const int PrefixBytes = 2048;
+    private const int MaximumHeaderBytes = 4 * 1024 * 1024;
     private const uint NativeType = 20001;
     public static BinkMovie? ReadPrefix(ResourceRecord row, ReadOnlySpan<byte> bytes)
     {
@@ -49,16 +51,58 @@ public static class BinkMovieCatalog
                 if(name.Any(char.IsControl)) return null;
                 offset=checked(video+22-flag+(int)count);
             }
-            if(offset>bytes.Length-44 || offset>payloadEnd || !bytes.Slice(offset,3).SequenceEqual("KB2"u8)) return null;
-            var len=8L+Word(bytes,offset+4); var end=checked(offset+len);
-            if(len<44 || end>row.StoredSize || row.StoredSize-end is not (0 or 5) || payloadEnd>end+5) return null;
+            // KB2j has a 48-byte fixed header followed by three 4-byte arrays per
+            // audio track and (frame count + 1) 32-bit frame-table entries.
+            if(offset>bytes.Length-48 || offset>payloadEnd || !bytes.Slice(offset,4).SequenceEqual("KB2j"u8)) return null;
+            var len=8L+Word(bytes,offset+4);
             var frames=Word(bytes,offset+8);var width=Word(bytes,offset+20);var height=Word(bytes,offset+24);
             var fps=Word(bytes,offset+28);var divisor=Word(bytes,offset+32);var tracks=Word(bytes,offset+40);
             if(frames==0 || width is 0 or >16384 || height is 0 or >16384 || fps==0 || divisor==0 || tracks>64) return null;
-            return new(row,Word(bytes,33),name,Encoding.ASCII.GetString(bytes.Slice(offset,4)),offset,len,frames,width,height,fps,divisor,tracks);
+            int table=checked(48+(int)tracks*12);
+            long headerLength=table+4L*(frames+1L);
+            if(headerLength>MaximumHeaderBytes || headerLength>=len || offset+table>bytes.Length-4) return null;
+            if((Word(bytes,offset+table)&~1u)!=headerLength) return null;
+            int suffixLength;
+            if(payloadEnd==offset && row.StoredSize==offset+len)
+                suffixLength=0; // whole Bink follows VIDEORES metadata, no inserted bytes.
+            else if(payloadEnd==offset+headerLength+5 && row.StoredSize==offset+len+5)
+                suffixLength=5; // VIDEORES owns the Bink header/index plus a five-byte metadata suffix.
+            else return null;
+            if(row.AlternativeSize!=0 && row.AlternativeSize!=row.StoredSize-payloadEnd) return null;
+            return new(row,Word(bytes,33),name,Encoding.ASCII.GetString(bytes.Slice(offset,4)),offset,len,frames,width,height,fps,divisor,tracks,checked((int)headerLength),suffixLength);
         }
         catch(Exception e) when(e is ArgumentException or InvalidDataException or OverflowException) {return null;}
     }
+    /// <summary>Validates the complete logical frame-index table and optional VIDEORES suffix.
+    /// The latter is not Bink data and is never passed to the decoder.</summary>
+    public static bool ValidateFrameIndex(BinkMovie movie,ReadOnlySpan<byte> tableAndSuffix)
+    {
+        if(movie.FrameCount==0 || movie.AudioTracks>64 || movie.MetadataSuffixLength is not (0 or 5))return false;
+        long tableLength=4L*(movie.FrameCount+1L);
+        if(tableLength>MaximumHeaderBytes || movie.FrameTableOffset+tableLength!=movie.HeaderLength ||
+            tableAndSuffix.Length!=tableLength+movie.MetadataSuffixLength ||
+            movie.HeaderLength>=movie.PayloadLength)return false;
+        uint last=0;
+        for(int at=0;at<tableLength;at+=4)
+        {
+            uint current=Word(tableAndSuffix,at)&~1u;
+            if(at==0 ? current!=movie.HeaderLength : current<=last || current>movie.PayloadLength)return false;
+            last=current;
+        }
+        if(last!=movie.PayloadLength)return false;
+        // Exact VIDEORES v0/v1 suffix observed in all qualified split KB2j records:
+        // float 1.0 followed by 0. Unknown suffixes remain unsupported, not silently stripped.
+        return movie.MetadataSuffixLength==0 || tableAndSuffix[^5..].SequenceEqual(new byte[]{0,0,0x80,0x3F,0});
+    }
+
+    private static async Task<bool> ValidateLayoutAsync(Microsoft.Win32.SafeHandles.SafeFileHandle handle,BinkMovie movie,CancellationToken token)
+    {
+        int length=checked(movie.HeaderLength-movie.FrameTableOffset+movie.MetadataSuffixLength);
+        var tableAndSuffix=new byte[length];
+        await ArchiveReader.ReadExactlyAsync(handle,tableAndSuffix,checked(movie.Record.Offset+movie.PayloadOffset+movie.FrameTableOffset),token);
+        return ValidateFrameIndex(movie,tableAndSuffix);
+    }
+
     private static uint Word(ReadOnlySpan<byte> bytes,int offset)=>BinaryPrimitives.ReadUInt32LittleEndian(bytes[offset..]);
 
     public static async Task<IReadOnlyList<BinkMovie>> DiscoverAsync(ArchiveSnapshot snapshot,CancellationToken token=default)
@@ -76,7 +120,7 @@ public static class BinkMovieCatalog
                 token.ThrowIfCancellationRequested();
                 var bytes=new byte[(int)Math.Min(PrefixBytes,row.StoredSize)];
                 await ArchiveReader.ReadExactlyAsync(handle,bytes,row.Offset,token);
-                if(ReadPrefix(row,bytes) is {} movie) result.Add(movie);
+                if(ReadPrefix(row,bytes) is {} movie && await ValidateLayoutAsync(handle,movie,token)) result.Add(movie);
             }
             SourceIdentity.EnsureUnchanged(provider,handle,volume.FilePath,volume.Stamp);
         }
@@ -96,13 +140,22 @@ public static class BinkMovieCatalog
         var prefix=new byte[(int)Math.Min(PrefixBytes,record.StoredSize)];
         await ArchiveReader.ReadExactlyAsync(handle,prefix,record.Offset,token);
         if(ReadPrefix(record,prefix)!=movie) throw new InvalidDataException("Movie metadata changed.");
-        byte[] buffer=new byte[128*1024]; long done=0;
-        while(done<movie.PayloadLength)
+        if(!await ValidateLayoutAsync(handle,movie,token)) throw new InvalidDataException("Movie Bink frame index or VIDEORES suffix is invalid.");
+        byte[] buffer=new byte[128*1024];
+        var physicalHeader=checked(record.Offset+movie.PayloadOffset);
+        await CopyAsync(physicalHeader,movie.HeaderLength);
+        await CopyAsync(checked(physicalHeader+movie.HeaderLength+movie.MetadataSuffixLength),movie.PayloadLength-movie.HeaderLength);
+
+        async Task CopyAsync(long from,long length)
         {
-            token.ThrowIfCancellationRequested();
-            int count=(int)Math.Min(buffer.Length,movie.PayloadLength-done);
-            await ArchiveReader.ReadExactlyAsync(handle,buffer.AsMemory(0,count),checked(record.Offset+movie.PayloadOffset+done),token);
-            await destination.WriteAsync(buffer.AsMemory(0,count),token);done+=count;
+            long done=0;
+            while(done<length)
+            {
+                token.ThrowIfCancellationRequested();
+                int count=(int)Math.Min(buffer.Length,length-done);
+                await ArchiveReader.ReadExactlyAsync(handle,buffer.AsMemory(0,count),checked(from+done),token);
+                await destination.WriteAsync(buffer.AsMemory(0,count),token);done+=count;
+            }
         }
         SourceIdentity.EnsureUnchanged(provider,handle,volume.FilePath,volume.Stamp);
         SourceIdentity.EnsureUnchanged(provider,index,snapshot.IndexPath,snapshot.IndexStamp);
