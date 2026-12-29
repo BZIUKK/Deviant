@@ -462,7 +462,7 @@ public partial class SceneView
             provisionalLease?.Dispose();
             if (generation == renderGeneration)
             {
-                renderLoadingActive = false; RefreshEventTargetOrigins();
+                renderLoadingActive = false; RefreshEventTargetOrigins(); RefreshTransformPreview();
                 UpdateLoadingProgress();
                 UpdateRegionButtons();
             }
@@ -915,24 +915,34 @@ public partial class SceneView
             if (!selected.Remove(item)) selected.Add(item);
             SelectMeshes(selected.ToArray());
         }
-        else
-        {
-            InvalidateTextureQuery();
-            ClearLightingInspector();
-            selectedOccurrence = null; SceneViewport.SetSelection(null); OpenModelButton.IsEnabled = false;
-            if(parent){selectedPreviewGroup=row;selectedPreviewGroupGeneration=renderGeneration;}
-            SelectionSummary.Text = "";
-            ExportSelectionButton.IsEnabled = false;
-            SelectedName.Text = row.Label; RenderSummary.Text = ""; Footer.Text = "";
-            MappedTextures.ItemsSource = null; TextureResults.ItemsSource = null; QueryTextures.IsEnabled = false;
-            MappedTexturesPanel.Visibility = Visibility.Collapsed;
-            IdentityText.Text = row.Node.Node.Key; PropertiesText.Text = "";
-            LocalMatrix.Text = FormatMatrix(row.Node.Local); WorldMatrix.Text = FormatMatrix(row.Node.World);
-            RefreshTransformPreview();
-            Entities.ItemsSource = null; References.ItemsSource = null; OpenReference.IsEnabled = false;
-            SetComponentInspector(row.Node.Node);
-            Advanced.Text = $"Path {row.Node.Key}\n" + string.Join("\n", row.Node.References.Select(reference => $"{reference.ResourceType}/{reference.Id}"));
-        }
+        else InspectRenderTreeNode(row,parent);
+    }
+    private void SelectPreviewGroupFromRecipe(RenderTreeRow row)
+    {
+        if(row.Children.Count==0||!ReferenceEquals(renderRows.GetValueOrDefault(row.Node.Key),row))throw new InvalidOperationException("Exact rendered parent unavailable.");
+        RenderedTab.IsSelected=true;selectingRenderTree=true;
+        try{foreach(var item in renderRows.Values)item.IsSelected=ReferenceEquals(item,row);SelectRenderTreeItem(row);}
+        finally{selectingRenderTree=false;}
+        InspectRenderTreeNode(row,true);
+    }
+    private void InspectRenderTreeNode(RenderTreeRow row,bool parent)
+    {
+        selectedPreviewGroup=null;
+        InvalidateTextureQuery();
+        ClearLightingInspector();
+        selectedOccurrence = null; SceneViewport.SetSelection(null); OpenModelButton.IsEnabled = false;
+        if(parent){selectedPreviewGroup=row;selectedPreviewGroupGeneration=renderGeneration;}
+        SelectionSummary.Text = "";
+        ExportSelectionButton.IsEnabled = false;
+        SelectedName.Text = row.Label; RenderSummary.Text = ""; Footer.Text = "";
+        MappedTextures.ItemsSource = null; TextureResults.ItemsSource = null; QueryTextures.IsEnabled = false;
+        MappedTexturesPanel.Visibility = Visibility.Collapsed;
+        IdentityText.Text = row.Node.Node.Key; PropertiesText.Text = "";
+        LocalMatrix.Text = FormatMatrix(row.Node.Local); WorldMatrix.Text = FormatMatrix(row.Node.World);
+        RefreshTransformPreview();
+        Entities.ItemsSource = null; References.ItemsSource = null; OpenReference.IsEnabled = false;
+        SetComponentInspector(row.Node.Node);
+        Advanced.Text = $"Path {row.Node.Key}\n" + string.Join("\n", row.Node.References.Select(reference => $"{reference.ResourceType}/{reference.Id}"));
     }
     private async void OpenModel_Click(object sender, RoutedEventArgs e)
     {

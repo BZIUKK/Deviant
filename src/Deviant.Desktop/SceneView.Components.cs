@@ -29,6 +29,9 @@ public partial class SceneView
     private SceneSectionDocument? componentSource;
     private SceneComponentInspector? componentInspector;
     private ResourceIdentity? componentNode;
+    private int componentIncomingOffset;
+    private const int ComponentIncomingPageSize=SceneComponentInspector.MaximumIncomingPage;
+    private sealed record ComponentIncomingRow(SceneIncomingComponentReference Reference,string Label);
 
     private void SetComponentInspector(ResourceIdentity? node, ResourceIdentity? preferredEntity = null)
     {
@@ -54,6 +57,7 @@ public partial class SceneView
             var rows = cards.Select(card => new SceneComponentCardRow(card)).ToArray();
             ComponentCards.ItemsSource = rows;
             ComponentCards.SelectedItem = rows.FirstOrDefault(row => row.Card.Identity == preferredEntity) ?? rows.FirstOrDefault();
+            RefreshComponentIncoming();
             RefreshComponentDebugArrows();
         }
         catch (OperationCanceledException) { ClearComponentInspector(); }
@@ -83,6 +87,7 @@ public partial class SceneView
         ComponentResolvedReferences.ItemsSource = null;
         ComponentUnresolvedReferences.ItemsSource = null;
         OpenComponentTarget.IsEnabled = false;
+        ClearComponentIncoming();
     }
 
     private void ComponentCards_SelectionChanged(object sender,SelectionChangedEventArgs e)
@@ -147,7 +152,60 @@ public partial class SceneView
         }).ToArray();
         ComponentResolvedReferences.ItemsSource = rows.Where(item => item.Edge.Resolution.Status == ReferenceStatus.Unique).ToArray();
         ComponentUnresolvedReferences.ItemsSource = rows.Where(item => item.Edge.Resolution.Status != ReferenceStatus.Unique).ToArray();
+        RefreshComponentIncoming();
     }
+
+    private void ClearComponentIncoming()
+    {
+        componentIncomingOffset=0;
+        if(ComponentIncomingRows is null)return;
+        ComponentIncomingRows.ItemsSource=null;ComponentIncomingStatus.Text="Select an exact scene node.";
+        ComponentIncomingRange.Text="";ComponentIncomingPrevious.IsEnabled=ComponentIncomingNext.IsEnabled=OpenComponentIncoming.IsEnabled=false;
+    }
+    private bool CurrentIncoming(out SceneComponentInspector? inspector,out ResourceIdentity? node)
+    {
+        inspector=componentInspector;node=componentNode;
+        return inspector is not null&&node is not null&&componentSource is {} doc&&ReferenceEquals(section?.Result.Value,doc)&&
+            section?.Result.Revision==session?.Revision&&inspector.Revision==doc.Revision&&inspector.ContainerIdentity==doc.SourceContainer;
+    }
+    private ResourceIdentity? IncomingComponent()=> (ComponentCards.SelectedItem as SceneComponentCardRow)?.Card.Identity;
+    private void RefreshComponentIncoming(bool reset=true)
+    {
+        if(ComponentIncomingRows is null)return;
+        if(reset)componentIncomingOffset=0;
+        OpenComponentIncoming.IsEnabled=false;ComponentIncomingRows.ItemsSource=null;
+        ComponentIncomingPrevious.IsEnabled=ComponentIncomingNext.IsEnabled=false;ComponentIncomingRange.Text="";
+        if(!CurrentIncoming(out var inspector,out var node)){ComponentIncomingStatus.Text="Select an exact current scene node.";return;}
+        try
+        {
+            var page=inspector!.ReadIncoming(node!,IncomingComponent(),componentIncomingOffset,ComponentIncomingPageSize,lifetime.Token);
+            ComponentIncomingStatus.Text=page.Total==0?(page.Complete?"No exact stored references to this node or selected component.":"No references found in the bounded partial index."):
+                $"{page.Total:N0}{(page.Complete?"":" or more")} exact stored references to this node or selected component.";
+            if(!page.Complete)ComponentIncomingStatus.Text+=" Reference index cap reached; results are incomplete.";
+            ComponentIncomingRows.ItemsSource=page.Rows.Select(r=>new ComponentIncomingRow(r,$"{r.SourceType}/{r.SourceId} | {r.Field} → {(r.Target==node?"selected NODE":"selected component")} @ {r.Extent.Offset}"+(r.SourceNode is null?" | no exact source NODE":""))).ToArray();
+            ComponentIncomingRange.Text=$"{(page.Total==0?0:componentIncomingOffset+1)}-{Math.Min(componentIncomingOffset+ComponentIncomingPageSize,page.Total)} / {page.Total}";
+            ComponentIncomingPrevious.IsEnabled=componentIncomingOffset>0;
+            ComponentIncomingNext.IsEnabled=componentIncomingOffset+ComponentIncomingPageSize<page.Total;
+        }
+        catch(OperationCanceledException){ComponentIncomingStatus.Text="Reference inspection cancelled.";}
+        catch(ArgumentException error){ComponentIncomingStatus.Text="Incoming references unavailable: "+error.Message;}
+    }
+    private void ComponentIncomingPrevious_Click(object sender,RoutedEventArgs e){componentIncomingOffset=Math.Max(0,componentIncomingOffset-ComponentIncomingPageSize);RefreshComponentIncoming(false);}
+    private void ComponentIncomingNext_Click(object sender,RoutedEventArgs e){if(ComponentIncomingNext.IsEnabled)componentIncomingOffset+=ComponentIncomingPageSize;RefreshComponentIncoming(false);}
+    private bool CanOpenIncoming(SceneIncomingComponentReference reference)
+    {
+        if(!CurrentIncoming(out var inspector,out var node)||reference.SourceNode is not {} sourceNode||
+            section is not {} current||!CanOpenComponentTarget(reference.Source)||FindEntityNode(current,reference.Source)?.Identity!=sourceNode||
+            componentSource?.Hierarchy.Nodes.Count(n=>n.Identity==sourceNode)!=1||
+            !current.EntitiesByNode.TryGetValue(sourceNode,out var attached)||attached.Count(e=>e.Identity==reference.Source)!=1||
+            current.EntitiesByNode.Count(p=>p.Value.Any(e=>e.Identity==reference.Source))!=1)return false;
+        try{return inspector!.ReadIncoming(node!,IncomingComponent(),componentIncomingOffset,ComponentIncomingPageSize,lifetime.Token).Rows.Contains(reference);}
+        catch(ArgumentException){return false;}catch(OperationCanceledException){return false;}
+    }
+    private void ComponentIncomingSelection_Changed(object sender,SelectionChangedEventArgs e)
+    {if(OpenComponentIncoming is not null)OpenComponentIncoming.IsEnabled=ComponentIncomingRows.SelectedItem is ComponentIncomingRow row&&CanOpenIncoming(row.Reference);}
+    private void OpenComponentIncoming_Click(object sender,RoutedEventArgs e)
+    {if(ComponentIncomingRows.SelectedItem is ComponentIncomingRow row&&CanOpenIncoming(row.Reference)&&section is {} current)TrySelectIdentity(current,row.Reference.Source);}
 
     private bool CanOpenComponentTarget(ResourceIdentity? target)
     {

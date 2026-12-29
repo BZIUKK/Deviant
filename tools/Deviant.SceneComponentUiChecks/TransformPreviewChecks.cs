@@ -59,10 +59,68 @@ internal static partial class Program
                 var fixtureView=new SceneView();
                 await using var view=fixtureView;
                 await view.LoadAsync(scenes,token);view.Viewport.SetService(service);
+                int sourceVerifications=0;
+                Func<RenderAssetSnapshot,CancellationToken,Task<bool>> actualVerify=async(s,ct)=>{sourceVerifications++;await renderer.VerifyResidentAsync(s,ct);return true;};
+                var verifyProperty=typeof(SceneView).GetProperty("ResidentVerifier",F)!;verifyProperty.SetValue(view,actualVerify);
                 int loads=0;
                 view.RenderProvider=(request,progress,ct)=>throw new InvalidOperationException("Expected ordinary streaming scene path");
                 view.StreamingRenderProvider=(request,progress,publish,ct)=>{loads++;return renderer.LoadAsync(request with {AllowLargeData=true,MaximumPreviewDimension=64},progress,ct,publish);};
                 T Named<T>(string n) where T:FrameworkElement =>(T)view.FindName(n);
+                Task FileOp(string method,string path,CancellationToken ct)=>(Task)typeof(SceneView).GetMethod(method,F)!.Invoke(view,[path,ct])!;
+                Task StageBytes(byte[] bytes,CancellationToken ct)=>(Task)typeof(SceneView).GetMethod("StagePreviewRecipeBytesAsync",F)!.Invoke(view,[new ReadOnlyMemory<byte>(bytes),ct])!;
+                async Task ClickTransform(string name)
+                {
+                    var button=Named<Button>(name);if(!button.IsEnabled)throw new InvalidOperationException(name+" disabled");
+                    button.RaiseEvent(new RoutedEventArgs(Button.ClickEvent,button));var wait=System.Diagnostics.Stopwatch.StartNew();
+                    while((bool)typeof(SceneView).GetField("transformPreviewBusy",F)!.GetValue(view)!)
+                    {if(wait.Elapsed>TimeSpan.FromSeconds(30))throw new TimeoutException("Preview recipe routed action timed out");await Task.Delay(20,token);}
+                }
+                async Task FileRecipeControls(RenderAssetSnapshot source,SceneRenderRequest request,RenderOccurrence original)
+                {
+                    var fixture=Path.Combine(root,"scene-preview-recipe-ui-test.deviant-preview.json");
+                    if(!DirectoryBoundary.IsWithin(fixture,root)||DirectoryBoundary.IsWithin(fixture,archive.SourceRoot)||File.Exists(fixture))
+                        throw new InvalidOperationException("Own isolated fixture path must be new and outside archive");
+                    byte[]? owned=null;int before=loads,verifyBefore=sourceVerifications;
+                    var save=Named<Button>("SavePreviewRecipe");var load=Named<Button>("LoadPreviewRecipe");var pos=Named<TextBox>("TransformPreviewPosition");var status=Named<TextBlock>("TransformPreviewStatus");
+                    var expected=Changed(original,new(3,2,1),Vector3.Zero,Vector3.One);
+                    try
+                    {
+                        view.SelectMeshes([new RenderMeshSelection(original.Key)]);Check(load.IsEnabled&&!save.IsEnabled,"recipe Load admitted only current exact source, Save unavailable before active preview");
+                        pos.Text="3 2 1";await ClickTransform("TransformPreviewApply");
+                        Check(Active(view.Viewport)?.World==expected.World&&save.IsEnabled&&!load.IsEnabled,"settled actual leaf enables Save only");
+                        pos.Text="9 9 9";await FileOp("SavePreviewRecipeFileAsync",fixture,token);owned=File.ReadAllBytes(fixture);
+                        var parsed=ScenePreviewTransformRecipeCodec.Parse(owned,token);
+                        Check(parsed.Position.SequenceEqual(new uint[]{BitConverter.SingleToUInt32Bits(3),BitConverter.SingleToUInt32Bits(2),BitConverter.SingleToUInt32Bits(1)})&&owned.Length<ScenePreviewTransformRecipeCodec.MaximumBytes&&sourceVerifications>verifyBefore,
+                            "actual explicit Save uses settled input not uncommitted textbox; exact source reverified");
+                        try{await FileOp("SavePreviewRecipeFileAsync",fixture,token);throw new InvalidOperationException("Existing fixture overwritten");}catch(IOException){Check(File.ReadAllBytes(fixture).AsSpan().SequenceEqual(owned),"CreateNew never overwrites existing recipe");}
+                        var validate=typeof(SceneView).GetMethod("ValidatePreviewRecipePath",BindingFlags.Static|BindingFlags.NonPublic)!;
+                        try{validate.Invoke(null,[Path.Combine(archive.SourceRoot,"dev-only-recipe-boundary-test.deviant-preview.json"),archive.SourceRoot]);throw new InvalidOperationException("Archive destination accepted");}catch(TargetInvocationException error) when(error.InnerException is ArchiveException){Check(true,"physical archive boundary refuses before create");}
+                        try{validate.Invoke(null,[fixture+":stream.deviant-preview.json",archive.SourceRoot]);throw new InvalidOperationException("ADS accepted");}catch(TargetInvocationException error) when(error.InnerException is InvalidDataException or ArgumentException){Check(true,"alternate data stream path refused");}
+                        try{await FileOp("LoadPreviewRecipeFileAsync",fixture,token);throw new InvalidOperationException("Active preview replaced");}catch(InvalidOperationException){Check(Active(view.Viewport)?.World==expected.World,"active leaf blocks Load and remains unchanged");}
+                        await ClickTransform("TransformPreviewReset");Check(Active(view.Viewport) is null&&load.IsEnabled,"active reset enables explicit load");
+                        var sibling=source.Occurrences.First(r=>r.Key!=original.Key);view.SelectMeshes([new RenderMeshSelection(sibling.Key)]);
+                        verifyBefore=sourceVerifications;await FileOp("LoadPreviewRecipeFileAsync",fixture,token);
+                        Check(Active(view.Viewport) is null&&loads==before&&ReferenceEquals(view.CurrentRenderSnapshot,source)&&view.Viewport.SelectedMeshes.Single().OccurrenceKey==original.Key&&
+                            !pos.IsEnabled&&pos.Text=="3 2 1"&&status.Text.Contains("Not applied")&&Named<Button>("TransformPreviewReset").IsEnabled&&sourceVerifications>verifyBefore,
+                            "explicit file Load stages exact selected leaf without source/renderer mutation");
+                        verifyBefore=sourceVerifications;await ClickTransform("TransformPreviewApply");
+                        Check(Active(view.Viewport)?.World==expected.World&&sourceVerifications>verifyBefore&&save.IsEnabled&&!Named<FrameworkElement>("ExportPanel").IsEnabled&&loads==before,
+                            "routed staged Apply independently revalidates source and reproduces exact settled preview");
+                        await ClickTransform("TransformPreviewReset");Check(Active(view.Viewport) is null&&loads==before,"routed staged preview reset exact source/no reload");
+                        await FileOp("LoadPreviewRecipeFileAsync",fixture,token);view.SelectMeshes([new RenderMeshSelection(sibling.Key)]);
+                        Check(pos.IsEnabled&&!status.Text.Contains("Loaded Deviant preview recipe")&&Active(view.Viewport) is null,"selection change discards stale loaded recipe stage");
+                        verifyProperty.SetValue(view,(Func<RenderAssetSnapshot,CancellationToken,Task<bool>>)((_,_)=>Task.FromResult(false)));
+                        try{await FileOp("LoadPreviewRecipeFileAsync",fixture,token);throw new InvalidOperationException("Unverified source staged");}catch(InvalidDataException){Check(Active(view.Viewport) is null&&!status.Text.Contains("Loaded Deviant preview recipe"),"failed current source verification cannot stage");}
+                        finally{verifyProperty.SetValue(view,actualVerify);}
+                        using(var cancel=new CancellationTokenSource()){cancel.Cancel();try{await FileOp("LoadPreviewRecipeFileAsync",fixture,cancel.Token);throw new InvalidOperationException("Cancelled recipe load accepted");}catch(OperationCanceledException){Check(Active(view.Viewport) is null,"pre-cancelled load no publication");}}
+                    }
+                    finally
+                    {
+                        if(owned is not null&&File.Exists(fixture)&&File.ReadAllBytes(fixture).AsSpan().SequenceEqual(owned)&&DirectoryBoundary.IsWithin(fixture,root))File.Delete(fixture);
+                        if(File.Exists(fixture))throw new InvalidOperationException("Own recipe test file not safely retired; preserving it.");
+                    }
+                    Check(!File.Exists(fixture),"only the exact owned compact scratch recipe cleaned");
+                }
                 RenderTreeRow GroupRow(RenderAssetSnapshot source,int ordinal)
                 {
                     string key=ordinal==136772?source.Hierarchy.Single(n=>n.Node.Ordinal==136776&&n.Node.MemberPath=="dc-object/551/2002/519159"&&n.Key.Contains(":136774:dc-object/4/2207/44681>",StringComparison.Ordinal)).Key:
@@ -105,6 +163,23 @@ internal static partial class Program
                     await view.LoadRegionAsync(token,SceneRenderScope.Scene,64);
                     var source=view.CurrentRenderSnapshot??throw new InvalidOperationException("No rendered snapshot");
                     if(ordinal==136772)await GroupControls(source,ordinal);
+                    var request=(SceneRenderRequest)typeof(SceneView).GetField("lastSuccessfulSceneRenderRequest",F)!.GetValue(view)!;
+                    var leafCandidate=source.Occurrences.First(row=>row.SourceVisible&&Leaf(source,row.Key) is not null);
+                    RunInMemoryRecipeChecks(source,request,"leaf",leafCandidate.Key,Check,token);
+                    if(ordinal==64905)await FileRecipeControls(source,request,leafCandidate);
+                    if(ordinal==136772)
+                    {
+                        var groupKey=GroupRow(source,ordinal).Node.Key;RunInMemoryRecipeChecks(source,request,"group",groupKey,Check,token);
+                        var pure=ScenePreviewTransformRecipeCodec.Create(source,request,"group",groupKey,new(.5f,.2f,-.3f),new(3,-5,11),new(1.02f,.99f,1.01f),token);
+                        var groupBytes=ScenePreviewTransformRecipeCodec.Serialize(pure.Recipe,token);int groupBefore=loads;
+                        await StageBytes(groupBytes,token);var groupStatus=Named<TextBlock>("TransformPreviewStatus");
+                        Check(groupStatus.Text.Contains("6 exact rendered object")&&groupStatus.Text.Contains("Not applied")&&!Named<TextBox>("TransformPreviewPosition").IsEnabled&&
+                            !Named<Button>("SavePreviewRecipe").IsEnabled&&Named<Button>("TransformPreviewApply").IsEnabled&&loads==groupBefore,"exact Gallery group recipe staged from memory via same file core; no fake active renderer");
+                        await ClickTransform("TransformPreviewApply");
+                        Check(groupStatus.Text.Contains("visible, active render host")&&!Named<TextBox>("TransformPreviewPosition").IsEnabled&&Named<Button>("TransformPreviewReset").IsEnabled&&
+                            !(bool)typeof(AssetViewport).GetProperty("HasTemporaryPreview",F)!.GetValue(view.Viewport)!&&loads==groupBefore,"hidden routed group Apply refuses true host absence and preserves staged intent");
+                        await ClickTransform("TransformPreviewReset");Check(Named<TextBox>("TransformPreviewPosition").IsEnabled&&!Named<Button>("TransformPreviewReset").IsEnabled&&loads==groupBefore,"staged-only Reset discards without source reload");
+                    }
                     var eligible=source.Occurrences.Where(row=>row.SourceVisible&&Leaf(source,row.Key) is not null).ToArray();
                     Console.WriteLine($"SCENE {ordinal} {section.Descriptor.Label} {source.Occurrences.Count} occurrences; {eligible.Length} exact eligible leaves");
                     // Prefer an actual same-source NODE/mesh instantiation, then any same geometry sibling.
@@ -171,6 +246,53 @@ internal static partial class Program
             finally{app.Shutdown(exit);}
         });app.Run();return exit;
     }
+    private static void RunInMemoryRecipeChecks(RenderAssetSnapshot source,SceneRenderRequest request,string mode,string key,Action<bool,string> check,CancellationToken token)
+    {
+        var codec=ScenePreviewTransformRecipeCodec.Schema;
+        var position=new Vector3(.5f,-.25f,1.25f);var rotation=new Vector3(3,-5,11);var scale=new Vector3(1.02f,.99f,1.01f);
+        var baseline=source.Occurrences.Select(row=>(row.Key,row.World,row.WorldBounds)).ToArray();
+        var authored=ScenePreviewTransformRecipeCodec.Create(source,request,mode,key,position,rotation,scale,token);
+        var bytes=ScenePreviewTransformRecipeCodec.Serialize(authored.Recipe,token);
+        var parsed=ScenePreviewTransformRecipeCodec.Parse(bytes,token);
+        var stage=ScenePreviewTransformRecipeCodec.Stage(parsed,source,request,token);
+        check(parsed.Schema==codec&&bytes.AsSpan().SequenceEqual(ScenePreviewTransformRecipeCodec.Serialize(stage.Recipe,token))&&
+            parsed.Members.Length==(mode=="leaf"?1:6)&&parsed.Members.All(m=>m.InstancePath.Length>0&&m.GeometrySha256.Length==64&&m.OriginalWorld.Length==16),
+            $"actual {mode} exact recipe roundtrip all words/identity/geometry and source extent hash; {bytes.Length} bytes");
+        if(mode=="leaf")check(stage.LeafOriginal==authored.LeafOriginal&&stage.LeafReplacement==authored.LeafReplacement&&stage.Group is null,"detached leaf stage recomputes exact replacement, no automatic apply");
+        else check(stage.Group is {} group&&authored.Group is {} original&&group.Delta==original.Delta&&group.Entries.Zip(original.Entries).All(x=>x.First.BeforeWorld==x.Second.BeforeWorld&&x.First.AfterWorld==x.Second.AfterWorld&&x.First.BeforeBounds==x.Second.BeforeBounds&&x.First.AfterBounds==x.Second.AfterBounds&&x.First.Key==x.Second.Key&&x.First.InstancePath.SequenceEqual(x.Second.InstancePath)),"detached group stage recomputes all exact before/after words and common pivot");
+        var json=System.Text.Encoding.UTF8.GetString(bytes);
+        byte[] Json(string text)=>System.Text.Encoding.UTF8.GetBytes(text);
+        void Reject(Action action,string label){try{action();}catch(InvalidDataException){check(true,label);return;}throw new InvalidOperationException(label);}
+        var optional=ScenePreviewTransformRecipeCodec.Parse(Json(json[..^1]+",\"futureOptional\":{\"note\":\"opaque\"}}"),token);
+        check(ScenePreviewTransformRecipeCodec.Serialize(optional,token).AsSpan().SequenceEqual(bytes),"unknown optional fields accepted without changing canonical stage");
+        Reject(()=>ScenePreviewTransformRecipeCodec.Parse(Json(json[..^1]+",\"schema\":\"duplicate\"}"),token),"duplicate required property rejected");
+        var jsonNode=System.Text.Json.Nodes.JsonNode.Parse(bytes)!.AsObject();jsonNode.Remove("selectedKey");
+        Reject(()=>ScenePreviewTransformRecipeCodec.Parse(Json(jsonNode.ToJsonString()),token),"missing required identity rejected");
+        Reject(()=>ScenePreviewTransformRecipeCodec.Parse(bytes.AsMemory(0,bytes.Length-1),token),"truncated JSON rejected");
+        Reject(()=>ScenePreviewTransformRecipeCodec.Parse(new byte[ScenePreviewTransformRecipeCodec.MaximumBytes+1],token),"oversize JSON rejected");
+        Reject(()=>ScenePreviewTransformRecipeCodec.Stage(parsed with{Revision=parsed.Revision with{PhysicalSourceStamp=new string('0',64)}},source,request,token),"stale source revision refused");
+        Reject(()=>ScenePreviewTransformRecipeCodec.Stage(parsed with{Section=parsed.Section with{Ordinal=parsed.Section.Ordinal+1}},source,request,token),"foreign section refused");
+        Reject(()=>ScenePreviewTransformRecipeCodec.Stage(parsed with{SourceExtentsSha256=new string('0',64)},source,request,token),"source extent content receipt mismatch refused");
+        Reject(()=>ScenePreviewTransformRecipeCodec.Stage(parsed with{Members=parsed.Members.SetItem(0,parsed.Members[0] with{GeometrySha256=new string('0',64)})},source,request,token),"geometry preimage mismatch refused");
+        Reject(()=>ScenePreviewTransformRecipeCodec.Stage(parsed with{Members=parsed.Members.SetItem(0,parsed.Members[0] with{InstancePath=parsed.Members[0].InstancePath.SetItem(0,parsed.Members[0].InstancePath[0] with{Ordinal=parsed.Members[0].InstancePath[0].Ordinal+1})})},source,request,token),"same native source in foreign instance path refused");
+        Reject(()=>ScenePreviewTransformRecipeCodec.Stage(parsed with{Members=parsed.Members.SetItem(0,parsed.Members[0] with{OriginalWorld=parsed.Members[0].OriginalWorld.SetItem(12,BitConverter.SingleToUInt32Bits(123.5f))})},source,request,token),"changed original matrix bit preimage rejected");
+        Reject(()=>ScenePreviewTransformRecipeCodec.Stage(parsed with{Scale=parsed.Scale.SetItem(0,0)},source,request,token),"invalid scale words refused");
+        Reject(()=>ScenePreviewTransformRecipeCodec.Stage(parsed with{Position=parsed.Position.SetItem(0,0x7fc00000)},source,request,token),"nonfinite transform words refused");
+        if(mode=="group")Reject(()=>ScenePreviewTransformRecipeCodec.Stage(parsed with{Members=parsed.Members.SetItem(1,parsed.Members[0])},source,request,token),"duplicate group member refused");
+        if(mode=="group")
+        {
+            var mesh=source.Meshes[parsed.Members[0].GeometryKey];var primitive=mesh.Geometry.Primitives.First(p=>p.Positions.Count is >0 and <=65536);
+            using var scratch=source.MemoryBudget.Reserve(checked(4096L+primitive.Positions.Count*12L+source.Meshes.Count*128L),"detached recipe changed-mesh control");
+            var changedPositions=primitive.Positions.ToArray();changedPositions[0]+=new Vector3(.125f,0,0);
+            var changedGeometry=mesh.Geometry with{Primitives=mesh.Geometry.Primitives.Select(p=>ReferenceEquals(p,primitive)?p with{Positions=changedPositions}:p).ToArray()};
+            var changedMeshes=source.Meshes.ToDictionary(x=>x.Key,x=>x.Value);changedMeshes[mesh.Key]=mesh with{Geometry=changedGeometry};
+            using var changed=new RenderAssetSnapshot(source.Revision,changedMeshes,source.Occurrences,source.Materials,source.Region,source.Issues,source.Hierarchy,source.Coverage,source.SourceExtents,source.MemoryBudget);
+            Reject(()=>ScenePreviewTransformRecipeCodec.Stage(parsed,changed,request,token),"same geometry identity with changed actual vertex words rejected");
+        }
+        try{ScenePreviewTransformRecipeCodec.Stage(parsed,source,request,new CancellationToken(true));throw new InvalidOperationException("Cancellation not honored");}catch(OperationCanceledException){check(true,"recipe stage cancellation");}
+        check(source.Occurrences.Select(row=>(row.Key,row.World,row.WorldBounds)).SequenceEqual(baseline),"pure recipe parse/stage never mutates source or sibling occurrences");
+    }
+
     private const BindingFlags GroupFlags=BindingFlags.Instance|BindingFlags.Static|BindingFlags.Public|BindingFlags.NonPublic;
     [StructLayout(LayoutKind.Sequential)] private struct GroupRect { public int Left,Top,Right,Bottom; }
     [DllImport("user32.dll")] private static extern int GetSystemMetrics(int index);
@@ -192,7 +314,7 @@ internal static partial class Program
         (int)GroupField(v,"materialResidencyDirty")==0&&(int)GroupField(v,"materialFramesPending")==0&&
         !((DispatcherTimer)GroupField(v,"cameraPriorityTimer")).IsEnabled;
 
-    private static int RunGroupTransformFrame(string index,string root)
+    private static int RunGroupTransformFrame(string index,string root,bool recipeRoundTrip=false)
     {
         var app=new Application{ShutdownMode=ShutdownMode.OnExplicitShutdown};
         app.Resources.MergedDictionaries.Add(new ResourceDictionary{Source=new Uri("pack://application:,,,/Deviant;component/ControlStyles.xaml")});
@@ -216,6 +338,12 @@ internal static partial class Program
                 var models=new NativeModelSession(textures,budget);await using var renderer=new SceneRenderSession(archive,models,budget,null);
                 await using var view=new SceneView();var viewport=view.Viewport;viewport.SetService(service);
                 await view.LoadAsync(scenes,token);
+                int sourceVerifications=0;
+                if(recipeRoundTrip)
+                {
+                    Func<RenderAssetSnapshot,CancellationToken,Task<bool>> verify=async(snapshot,ct)=>{sourceVerifications++;await renderer.VerifyResidentAsync(snapshot,ct);return true;};
+                    typeof(SceneView).GetProperty("ResidentVerifier",GroupFlags)!.SetValue(view,verify);
+                }
                 int checks=0,loads=0;void Check(bool ok,string name){if(!ok)throw new InvalidOperationException(name);Console.WriteLine("PASS "+name);checks++;}
                 T Named<T>(string name) where T:FrameworkElement=>(T)view.FindName(name);
                 void Click(string name){var button=Named<Button>(name);if(!button.IsEnabled)throw new InvalidOperationException(name+" disabled");button.RaiseEvent(new RoutedEventArgs(Button.ClickEvent,button));}
@@ -292,12 +420,58 @@ internal static partial class Program
                 Check(applied.Count==7&&applied.Stamp>baseline.Stamp&&Active() is {} active&&active.SelectedKey==key&&active.Entries.Length==plan.Entries.Length&&active.Entries.Zip(plan.Entries).All(pair=>pair.First.Key==pair.Second.Key&&pair.First.GeometryKey==pair.Second.GeometryKey&&pair.First.Entity==pair.Second.Entity&&pair.First.Node==pair.Second.Node&&pair.First.InstancePath.SequenceEqual(pair.Second.InstancePath)&&pair.First.BeforeWorld==pair.Second.BeforeWorld&&pair.First.AfterWorld==pair.Second.AfterWorld&&pair.First.BeforeBounds==pair.Second.BeforeBounds&&pair.First.AfterBounds==pair.Second.AfterBounds)&&
                     Named<TextBlock>("TransformPreviewStatus").Text.Contains("6 exact rendered objects")&&Named<Button>("TransformPreviewReset").IsEnabled&&!Named<Button>("TransformPreviewApply").IsEnabled&&
                     !Named<FrameworkElement>("ExportPanel").IsEnabled&&Named<TextBox>("WorldMatrix").Text==originalMatrix&&loads==1&&ReferenceEquals(view.CurrentRenderSnapshot,source),"actual routed Apply first GPU frame, exact plan, source inspector, export lock and no reload");
+                var fixture=Path.Combine(root,"scene-preview-recipe-group-test.deviant-preview.json");
+                byte[]? owned=null;
+                if(recipeRoundTrip&&(!DirectoryBoundary.IsWithin(fixture,root)||DirectoryBoundary.IsWithin(fixture,archive.SourceRoot)||File.Exists(fixture)))
+                    throw new InvalidOperationException("Own group fixture path must be new and outside archive.");
+                Task FileOp(string method)=>(Task)typeof(SceneView).GetMethod(method,GroupFlags)!.Invoke(view,[fixture,token])!;
+                try
+                {
+                if(recipeRoundTrip)
+                {
+                    Check(Named<Button>("SavePreviewRecipe").IsEnabled&&!Named<Button>("LoadPreviewRecipe").IsEnabled,"settled actual group enables explicit Save");
+                    int verifyBefore=sourceVerifications;
+                    await FileOp("SavePreviewRecipeFileAsync");owned=File.ReadAllBytes(fixture);
+                    var saved=ScenePreviewTransformRecipeCodec.Parse(owned,token);
+                    Check(saved.Mode=="group"&&saved.SelectedKey==key&&saved.Revision==source.Revision&&saved.Members.Length==6&&saved.InstancePath.SequenceEqual(plan.InstancePath)&&saved.Members.All(m=>plan.Entries.Any(e=>e.Key==m.Key&&e.GeometryKey==m.GeometryKey&&e.InstancePath.SequenceEqual(m.InstancePath)))&&sourceVerifications>verifyBefore&&owned.Length<=ScenePreviewTransformRecipeCodec.MaximumBytes,"saved actual group identity, six exact members, bounded file and source verification");
+                    Console.WriteLine($"GROUP RECIPE bytes={owned.Length}; sha256={Convert.ToHexString(System.Security.Cryptography.SHA256.HashData(owned))}");
+                }
                 var leaf=source.Occurrences.First(x=>x.SourceVisible);view.SelectMeshes([new RenderMeshSelection(leaf.Key)]);
                 Check(Active() is not null&&!Named<Button>("TransformPreviewApply").IsEnabled&&Named<Button>("TransformPreviewReset").IsEnabled&&!Named<Button>("ExportSelectionButton").IsEnabled,"leaf selection cannot replace active group; reset/export guards");
                 await WaitIdle(()=>GroupReady(viewport));var reset=Witness(false,()=>Active() is null);Click("TransformPreviewReset");var restored=await reset;
                 await WaitIdle(()=>!Busy());
                 Check(restored.Count==7&&restored.Stamp>applied.Stamp&&Active() is null&&!Named<Button>("TransformPreviewReset").IsEnabled&&Named<FrameworkElement>("ExportPanel").IsEnabled&&loads==1&&
                     SceneSubtreePreviewPlanner.IsCurrent(plan,source,source.Revision,token),"actual routed Reset first GPU frame, exact original and no source reload");
+                if(recipeRoundTrip)
+                {
+                    Check(Named<Button>("LoadPreviewRecipe").IsEnabled,"exact first reset enables explicit Load");
+                    int verifyBefore=sourceVerifications;
+                    await FileOp("LoadPreviewRecipeFileAsync");
+                    Check(Active() is null&&loads==1&&ReferenceEquals(view.CurrentRenderSnapshot,source)&&sourceVerifications>verifyBefore&&
+                        Named<TextBlock>("TransformPreviewStatus").Text.Contains("Not applied")&&!Named<TextBox>("TransformPreviewPosition").IsEnabled&&
+                        Named<Button>("TransformPreviewApply").IsEnabled&&!Named<Button>("SavePreviewRecipe").IsEnabled&&Named<FrameworkElement>("ExportPanel").IsEnabled&&
+                        ((RenderTreeRow)GroupField(view,"selectedPreviewGroup")).Node.Key==key&&Named<TextBox>("WorldMatrix").Text==originalMatrix,
+                        "actual file Load reselects exact parent and stages without active transform, reload or export lock");
+                    var stagedFrame=await Witness(false,()=>true);
+                    Check(stagedFrame.Count==7&&stagedFrame.Stamp>restored.Stamp,"staged-only frame has seven exact original GPU buffers");
+                    await WaitIdle(()=>GroupReady(viewport));verifyBefore=sourceVerifications;
+                    var loadedFirst=Witness(true,()=>Active() is not null);Click("TransformPreviewApply");var loadedApplied=await loadedFirst;await WaitIdle(()=>!Busy());
+                    Check(loadedApplied.Count==7&&loadedApplied.Stamp>stagedFrame.Stamp&&sourceVerifications>verifyBefore&&Active() is {} loadedActive&&
+                        loadedActive.SelectedKey==key&&loadedActive.Entries.Length==plan.Entries.Length&&loadedActive.Entries.Zip(plan.Entries).All(p=>p.First.Key==p.Second.Key&&p.First.AfterWorld==p.Second.AfterWorld&&p.First.AfterBounds==p.Second.AfterBounds)&&
+                        !Named<FrameworkElement>("ExportPanel").IsEnabled&&loads==1&&ReferenceEquals(view.CurrentRenderSnapshot,source),"staged routed Apply first real GPU frame revalidates exact source and all matrices");
+                    await WaitIdle(()=>GroupReady(viewport));var loadedReset=Witness(false,()=>Active() is null);Click("TransformPreviewReset");var loadedRestored=await loadedReset;await WaitIdle(()=>!Busy());
+                    Check(loadedRestored.Count==7&&loadedRestored.Stamp>loadedApplied.Stamp&&Active() is null&&Named<FrameworkElement>("ExportPanel").IsEnabled&&loads==1&&ReferenceEquals(view.CurrentRenderSnapshot,source)&&SceneSubtreePreviewPlanner.IsCurrent(plan,source,source.Revision,token),"staged routed Reset first real GPU frame restores exact originals and export/no reload");
+                }
+                }
+                finally
+                {
+                    if(recipeRoundTrip)
+                    {
+                        if(owned is not null&&File.Exists(fixture)&&File.ReadAllBytes(fixture).AsSpan().SequenceEqual(owned)&&DirectoryBoundary.IsWithin(fixture,root))File.Delete(fixture);
+                        if(File.Exists(fixture))throw new InvalidOperationException("Own group recipe file not safely retired; preserving it.");
+                    }
+                }
+                if(recipeRoundTrip)Check(!File.Exists(fixture),"only exact owned compact group file cleaned");
                 GroupOffscreen(own.Handle);await view.ClearRenderingAsync();Check(Active() is null&&view.CurrentRenderSnapshot is null,"clear retires group and source");
                 Console.WriteLine($"GROUP UI FRAME checks={checks}; peak={budget.PeakBytes}; offscreen one host");exit=0;
             }

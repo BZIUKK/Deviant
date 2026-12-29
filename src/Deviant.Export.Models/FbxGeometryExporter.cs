@@ -1730,8 +1730,9 @@ public sealed partial class FbxGeometryExporter
             PVector("Lcl Translation", "Lcl Translation", model.Transform.Translation),
             PVector("Lcl Rotation", "Lcl Rotation", model.Transform.EulerDegrees),
             PVector("Lcl Scaling", "Lcl Scaling", model.Transform.Scale),
-            PInt("RotationOrder", "enum", "", 0)
+            PInt("RotationOrder", "enum", "", (int)model.RotationOrder)
         };
+        if(model.RotationOrder!=FbxRotationOrder.Xyz)properties.Add(PInt("RotationActive","bool","",1));
         if (model.SourceNode is { } node)
         {
             properties.Add(PString("DeviantSourceNodeKey", node.Key));
@@ -2254,7 +2255,8 @@ public sealed partial class FbxGeometryExporter
         WriteNumericProperty(writer, "Lcl Translation", "Lcl Translation", "", Format(model.Transform.Translation));
         WriteNumericProperty(writer, "Lcl Rotation", "Lcl Rotation", "", Format(model.Transform.EulerDegrees));
         WriteNumericProperty(writer, "Lcl Scaling", "Lcl Scaling", "", Format(model.Transform.Scale));
-        WriteProperty(writer, "RotationOrder", "enum", "", 0);
+        WriteProperty(writer, "RotationOrder", "enum", "", (int)model.RotationOrder);
+        if(model.RotationOrder!=FbxRotationOrder.Xyz)WriteProperty(writer,"RotationActive","bool","",1);
         if (model.SourceNode is { } node)
         {
             WriteProperty(writer, "DeviantSourceNodeKey", "KString", "", node.Key);
@@ -2458,7 +2460,7 @@ public sealed partial class FbxGeometryExporter
     };
     private static int AxisIndex(CoordinateAxis axis) => Axis(axis).Index;
 
-    private static FbxTrs ConvertTransform(SourceTransform transform, CoordinateProfile profile, string subject)
+    private static FbxTrs ConvertTransform(SourceTransform transform, CoordinateProfile profile, string subject,FbxRotationOrder order=FbxRotationOrder.Xyz)
     {
         if (transform.Elements.Count != 16 || transform.Layout == MatrixLayout.Unknown || transform.VectorSide == VectorMultiplicationSide.Unknown)
             throw Error("TransformConventionUnknown", "A node matrix has no complete transform convention.",
@@ -2488,14 +2490,15 @@ public sealed partial class FbxGeometryExporter
         if (!NearlyEqual(matrix, reconstructed))
             throw Error("TransformNotRepresentable", "The node matrix contains shear FBX TRS cannot preserve.",
                 [new("TransformNotRepresentable", subject, "Decomposed TRS does not reproduce the source matrix.")]);
-        var euler = QuaternionToEulerXyz(rotation);
+        var euler = FbxEulerContinuity.ToCanonical(rotation,order);
         var eulerRadians = euler * (MathF.PI / 180f);
-        var emittedRotation = Matrix4x4.CreateRotationX(eulerRadians.X) *
-            Matrix4x4.CreateRotationY(eulerRadians.Y) * Matrix4x4.CreateRotationZ(eulerRadians.Z);
+        var emittedRotation = order==FbxRotationOrder.Xyz?Matrix4x4.CreateRotationX(eulerRadians.X) *
+            Matrix4x4.CreateRotationY(eulerRadians.Y) * Matrix4x4.CreateRotationZ(eulerRadians.Z):
+            Matrix4x4.CreateFromQuaternion(FbxEulerContinuity.ToRotation(euler,order));
         var emitted = Matrix4x4.CreateScale(scale) * emittedRotation * Matrix4x4.CreateTranslation(translation);
         if (!NearlyEqual(matrix, emitted))
             throw Error("TransformNotRepresentable", "The node matrix cannot be represented by the emitted FBX Euler rotation order.",
-                [new("TransformNotRepresentable", subject, "The emitted XYZ Euler channels do not reproduce the source matrix.")]);
+                [new("TransformNotRepresentable", subject, "The emitted Euler channels do not reproduce the source matrix.")]);
         return new(translation, euler, scale);
     }
 
@@ -2662,7 +2665,8 @@ public sealed partial class FbxGeometryExporter
         List<FbxMaterialTextureExportResult> Reports, long NextId)
     { public List<FbxBakedMaterialMapExportResult> DerivedReports { get; init; } = []; }
     private sealed record FbxModelPlan(long Id, string Name, string Type, string? ParentKey,
-        long ParentModelId, FbxTrs Transform, GeometryNode? SourceNode, FbxPrimitivePlan? Primitive);
+        long ParentModelId, FbxTrs Transform, GeometryNode? SourceNode, FbxPrimitivePlan? Primitive)
+    { public FbxRotationOrder RotationOrder{get;init;}=FbxRotationOrder.Xyz; }
     private readonly record struct FbxAxis(int Index, int Sign);
     private readonly record struct FbxAxes(FbxAxis Right, FbxAxis Up, FbxAxis Front);
     private readonly record struct FbxTrs(Vector3 Translation, Vector3 EulerDegrees, Vector3 Scale)

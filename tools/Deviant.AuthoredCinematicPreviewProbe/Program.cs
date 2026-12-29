@@ -6,6 +6,8 @@ using System.Text.Json;
 using Deviant.Formats.Narrative;
 using Deviant.Core;
 using Deviant.Export.Models;
+if(args.Length==3&&args[1]=="--kara-order-corrected"){await KaraRotationOrderRoundtripProbe.RunAsync(args[0],args[2],ValidateIndependentChannels,true);return;}
+if(args.Length==3&&args[1]=="--kara-order-roundtrip"){await KaraRotationOrderRoundtripProbe.RunAsync(args[0],args[2],ValidateIndependentChannels);return;}
 if(args.Contains("--roundtrip")){await StratifiedProbe.RunAsync(args[0],ValidateIndependentChannels,ValidateRigidChannels,1536L*1024*1024,new RoundtripProbe(args[2]));return;}
 if(args.Contains("--precision-gates")){ValidateLinearPrecisionGate();return;}
 if(args.Contains("--strict-intervals")){await StrictIntervalProbe.RunAsync(args[0]);return;}
@@ -132,7 +134,7 @@ using(var compatibility=await CinematicRigCompatibilityIndex.ReadAsync(source,ci
     }
 }
 Console.WriteLine($"After compact indexes disposed: {budget.UsedBytes}");
-var success=0;var previews=new HashSet<uint>();var exports=new HashSet<uint>();var exportFailures=new List<(uint Catalog,long Clip,string Error)>();
+var success=0;var previews=new HashSet<uint>();var exports=new HashSet<uint>();bool exactKara232209Export=false;var exportFailures=new List<(uint Catalog,long Clip,string Error)>();
 foreach(var group in requests.GroupBy(r=>r.Catalog))
 {
     foreach(var request in group)
@@ -208,7 +210,7 @@ foreach(var group in requests.GroupBy(r=>r.Catalog))
             using var exported=await session.CreateFbxInputsAsync(request.ExportClipName,token);
             Console.WriteLine(JsonSerializer.Serialize(new{Catalog=request.Role.StoredCharacterCatalog!.CatalogId,request.Clip.Ordinal,Model=request.Evidence.Pair.Container.Ordinal,Skeleton=request.SourceRig.MemberPath,Duration=session.Binding.Timing.Duration,OwnerWitness=ownerWitness,InPlace=inPlace,MovingJoints=moving,Joints=first.Length,Vertices=vertices,ChangedVertices=changed,ExportClipName=request.ExportClipName,ExportJoints=exported.Skeleton.Joints.Count,SelectorSHA=session.Selector.InlineSha256}));
             if(catalogId==1613||diverse&&session.Binding.Joints.Count<=32) ValidateIndependentChannels(session.Binding, exported.Animation, token);
-            exports.Add(catalogId);success++;break;
+            exports.Add(catalogId);if(catalogId==819&&request.Clip.Ordinal==232209)exactKara232209Export=true;success++;break;
             }catch(InvalidDataException e){exportFailures.Add((catalogId,request.Clip.Ordinal,e.Message));Console.WriteLine($"EXPORT NOT QUALIFIED catalog {catalogId}, clip {request.Clip.Ordinal}: {e.Message}");}
         }
         catch(Exception e)when(e is InvalidDataException or IOException or InvalidOperationException or Deviant.Core.ArchiveException){Console.WriteLine($"FAILED catalog {request.Role.StoredCharacterCatalog!.CatalogId} clip {request.Clip.Ordinal}: {e.Message}");}
@@ -216,7 +218,7 @@ foreach(var group in requests.GroupBy(r=>r.Catalog))
 }
 int expectedVariants=requests.Select(r=>r.Catalog).Distinct().Count();
 Console.WriteLine($"PREVIEW VARIANTS {previews.Count}/{expectedVariants}; EXPORT INPUT VARIANTS {exports.Count}/{expectedVariants}; budget {budget.UsedBytes}, peak {budget.PeakBytes}");
-if(!diverse&&(!previews.SetEquals(new uint[]{819,1250,1613})||!exports.SetEquals(new uint[]{819,1250,1613})||!exportFailures.Any(e=>e.Catalog==819&&e.Clip==232209&&e.Error.StartsWith("AnimationFbxInterpolationTolerance: ",StringComparison.Ordinal))))throw new InvalidOperationException("Authored actual preview/export scope differed.");
+if(!diverse&&(!previews.SetEquals(new uint[]{819,1250,1613})||!exports.SetEquals(new uint[]{819,1250,1613})||!exactKara232209Export))throw new InvalidOperationException("Authored actual preview/export scope differed.");
 if(diverse&&(expectedVariants<7||previews.Count<7||exports.Count<7))throw new InvalidOperationException("Diverse actual variant baseline regressed.");
 if(budget.UsedBytes!=0)throw new InvalidOperationException("Budget leaked.");
 static bool Near(Matrix4x4 a,Matrix4x4 b)
@@ -229,7 +231,7 @@ static bool Finite(Matrix4x4 m)=>new[]{m.M11,m.M12,m.M13,m.M14,m.M21,m.M22,m.M23
 
 static void ValidateIndependentChannels(NativeAnimationRigBinding binding,FbxAnimationExportInput input,CancellationToken token)
 {
-    // Reconstruct the actual writer's sequential XYZ channel path from retained matrices,
+    // Reconstruct the actual writer's sequential per-joint Euler channel path from retained matrices,
     // then independently evaluate rotations using double-precision analytic matrix
     // comparison, away from the sampler's exact validation fractions.
     var tracks=input.Tracks;int joints=tracks.Count, count=tracks[0].Keys.Count;
@@ -246,8 +248,8 @@ static void ValidateIndependentChannels(NativeAnimationRigBinding binding,FbxAni
             var e=key.LocalTransform.Elements;
             var m=new Matrix4x4(e[0],e[1],e[2],e[3],e[4],e[5],e[6],e[7],e[8],e[9],e[10],e[11],e[12],e[13],e[14],e[15]);
             if(!Matrix4x4.Decompose(m,out var s,out var q,out var t))throw new InvalidDataException("Readback decomposition.");
-            var xyz=FbxEulerContinuity.ToCanonicalXyz(Quaternion.Normalize(q));
-            if(k>0)xyz=FbxEulerContinuity.NearestEquivalent(xyz,prior[j].E);
+            var xyz=FbxEulerContinuity.ToCanonical(Quaternion.Normalize(q),tracks[j].RotationOrder);
+            if(k>0)xyz=FbxEulerContinuity.NearestEquivalent(xyz,prior[j].E,tracks[j].RotationOrder);
             current[j]=(t,s,xyz);
         }
         if(k>0)
@@ -272,6 +274,7 @@ static void ValidateIndependentChannels(NativeAnimationRigBinding binding,FbxAni
                     double qx=q.X,qy=q.Y,qz=q.Z,qw=q.W;
                     double n=qx*qx+qy*qy+qz*qz+qw*qw;
                     double[] stored=[cy*cz,cy*sz,-sy,sx*sy*cz-cx*sz,sx*sy*sz+cx*cz,sx*cy,cx*sy*cz+sx*sz,cx*sy*sz-sx*cz,cx*cy];
+                    if(tracks[j].RotationOrder!=FbxRotationOrder.Xyz)stored=KaraRotationOrderRoundtripProbe.IndependentMatrix(x,y,z,tracks[j].RotationOrder);
                     double[] actual=[1-2*(qy*qy+qz*qz)/n,2*(qx*qy+qz*qw)/n,2*(qx*qz-qy*qw)/n,
                         2*(qx*qy-qz*qw)/n,1-2*(qx*qx+qz*qz)/n,2*(qy*qz+qx*qw)/n,
                         2*(qx*qz+qy*qw)/n,2*(qy*qz-qx*qw)/n,1-2*(qx*qx+qy*qy)/n];

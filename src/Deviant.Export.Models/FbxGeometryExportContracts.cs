@@ -149,7 +149,12 @@ public sealed record FbxSkeletonExportInput(ResourceIdentity Identity, SourceRev
 /// callers must sample their source interpolation to the required motion tolerance.</summary>
 public sealed record FbxJointAnimationKey(double TimeSeconds, SourceTransform LocalTransform);
 
-public sealed record FbxJointAnimationTrack(string JointKey, IReadOnlyList<FbxJointAnimationKey> Keys);
+/// <summary>FBX RotationOrder enum values; the legacy default is XYZ.</summary>
+public enum FbxRotationOrder { Xyz=0, Xzy=1, Yzx=2, Yxz=3, Zxy=4, Zyx=5 }
+public sealed record FbxJointAnimationTrack(string JointKey, IReadOnlyList<FbxJointAnimationKey> Keys)
+{
+    public FbxRotationOrder RotationOrder { get;init; }=FbxRotationOrder.Xyz;
+}
 
 /// <summary>One clip whose joint targets have been qualified against the exact exported skeleton.</summary>
 public sealed record FbxAnimationExportInput(ResourceIdentity Identity, SourceRevision Revision, string Name,

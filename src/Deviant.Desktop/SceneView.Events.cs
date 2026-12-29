@@ -11,6 +11,11 @@ public partial class SceneView
     private Task eventTask=Task.CompletedTask;
     private bool sceneEventsActive;
     private string eventDetailsBase="";
+    private EventRow? eventCallSource;
+    private SceneSectionDocument? eventCallDocument;
+    private IReadOnlyList<Lua51StoredEventCallMatch> eventCallMatches=[];
+    private sealed record EventCallRow(Lua51StoredEventCallMatch Value)
+    {public string Label=>$"{Value.Call.LiteralString} | arg[{Value.Call.ReceiverParameter}] (unbound) @ {Value.Call.Words.Offset} | {(Value.Target is null?"No unique same-frame match":"Stored event match")}";}
     private const int ComponentEventPageSize=64;
     private IReadOnlyList<SceneEventNodeLink> componentEventLinks=[];
     private int componentEventOffset;
@@ -47,7 +52,7 @@ public partial class SceneView
     private async Task CancelSceneEventsAsync(){eventCancellation?.Cancel();try{await eventTask;}catch(OperationCanceledException){}}
     private void ClearSceneEvents()
     {
-        ClearEventTargetOrigins();eventCancellation?.Cancel();eventDocument=null;eventInspection=null;RefreshComponentEventLinks();if(SceneEventRows is null)return;
+        ClearEventTargetOrigins();ClearEventCallMatches();eventCancellation?.Cancel();eventDocument=null;eventInspection=null;RefreshComponentEventLinks();if(SceneEventRows is null)return;
         SceneEventRows.ItemsSource=null;SceneEventTargets.ItemsSource=null;SceneEventDetails.Text=eventDetailsBase="";SceneEventStatus.Text="Load a scene to inspect its stored events.";UpdateEventButtons();
     }
     private void UpdateEventButtons()
@@ -56,7 +61,7 @@ public partial class SceneView
         if(InspectEventBytecodeButton is not null)InspectEventBytecodeButton.IsEnabled=!sceneEventsActive&&SceneEventRows.SelectedItem is EventRow&&ReferenceEquals(section?.Result.Value,eventDocument);
         ReadSceneEventsButton.IsEnabled=section?.Result.Value is not null&&!sceneEventsActive&&eventInspection is null;
         CancelSceneEventsButton.IsEnabled=sceneEventsActive;OpenEventTargetButton.IsEnabled=SceneEventTargets.SelectedItem is EventTargetRow row&&CanOpenEventTarget(row.Value); RefreshEventTargetOrigins();
-        UpdateComponentEventButtons();
+        UpdateComponentEventButtons();UpdateEventCallButton();
     }
     private bool ComponentEventsCurrent()=>componentNode is not null&&componentSource is not null&&
         ReferenceEquals(section?.Result.Value,componentSource)&&componentSource.Revision==session?.Revision;
@@ -129,7 +134,7 @@ public partial class SceneView
     private void CancelSceneEvents_Click(object sender,RoutedEventArgs e)=>eventCancellation?.Cancel();
     private void SceneEventSelection_Changed(object sender,SelectionChangedEventArgs e)
     {
-        if(SceneEventDetails is null)return;SceneEventTargets.ItemsSource=null;SceneEventDetails.Text=eventDetailsBase="";
+        if(SceneEventDetails is null)return;ClearEventCallMatches();SceneEventTargets.ItemsSource=null;SceneEventDetails.Text=eventDetailsBase="";
         if(SceneEventRows.SelectedItem is EventRow row&&ReferenceEquals(section?.Result.Value,eventDocument))
         {
             var f=row.Value.Frame;var ev=row.Value.Event;
@@ -143,6 +148,29 @@ public partial class SceneView
     {
         if(SceneEventTargets.SelectedItem is EventTargetRow row&&CanOpenEventTarget(row.Value)&&row.Value.Node is {} node&&section is {} current)TrySelectIdentity(current,node);
     }
+    private void ClearEventCallMatches()
+    {
+        eventCallSource=null;eventCallDocument=null;eventCallMatches=[];
+        if(EventCallPanel is null)return;
+        EventCallRows.ItemsSource=null;EventCallStatus.Text="";OpenEventCallMatchButton.IsEnabled=false;EventCallPanel.Visibility=Visibility.Collapsed;
+    }
+    private bool CurrentEventCalls()=>!sceneEventsActive&&eventCallSource is {} row&&eventCallDocument is {} doc&&
+        ReferenceEquals(SceneEventRows.SelectedItem,row)&&ReferenceEquals(section?.Result.Value,doc)&&ReferenceEquals(eventDocument,doc)&&
+        doc.Revision==session?.Revision&&eventInspection is {} current&&current.Revision==doc.Revision&&current.Container==doc.SourceContainer&&
+        current.Events.Any(e=>ReferenceEquals(e,row.Value));
+    private EventRow? ExactEventCallTarget(EventCallRow row)
+    {
+        if(!CurrentEventCalls()||row.Value.Target is not {} target||!eventCallMatches.Any(x=>ReferenceEquals(x,row.Value)))return null;
+        var matching=SceneEventRows.Items.Cast<EventRow>().Where(r=>ReferenceEquals(r.Value.Frame,eventCallSource!.Value.Frame)&&ReferenceEquals(r.Value.Event,target)).Take(2).ToArray();
+        return matching is [var exact]?exact:null;
+    }
+    private void UpdateEventCallButton(){if(OpenEventCallMatchButton is not null)OpenEventCallMatchButton.IsEnabled=EventCallRows.SelectedItem is EventCallRow row&&ExactEventCallTarget(row) is not null;}
+    private void EventCallSelection_Changed(object sender,SelectionChangedEventArgs e)=>UpdateEventCallButton();
+    private void OpenEventCallMatch_Click(object sender,RoutedEventArgs e)
+    {
+        if(EventCallRows.SelectedItem is EventCallRow row&&ExactEventCallTarget(row) is {} target)
+        {SceneEventRows.SelectedItem=target;SceneEventRows.ScrollIntoView(target);}
+    }
     private async void InspectEventBytecode_Click(object sender,RoutedEventArgs e)=>await InspectSelectedEventBytecodeAsync();
     public async Task InspectSelectedEventBytecodeAsync(CancellationToken token=default)
     {
@@ -153,10 +181,11 @@ public partial class SceneView
     }
     private async Task InspectEventBytecodeCoreAsync(EventRow row,SceneSectionDocument doc,CancellationTokenSource own)
     {
-        sceneEventsActive=true;UpdateEventButtons();UpdateLoadingProgress();
+        ClearEventCallMatches();sceneEventsActive=true;UpdateEventButtons();UpdateLoadingProgress();
         try
         {
-            var chunk=await Task.Run(()=>Lua51EventChunkReader.Read(row.Value.Frame,own.Token),own.Token);own.Token.ThrowIfCancellationRequested();
+            var selected=await Task.Run(()=>Lua51EventChunkReader.ReadSelectedEvent(row.Value.Frame,row.Value.Event,own.Token),own.Token);own.Token.ThrowIfCancellationRequested();
+            var chunk=selected.Chunk;
             if(!ReferenceEquals(section?.Result.Value,doc)||!ReferenceEquals(SceneEventRows.SelectedItem,row))return;
             var binding=chunk.Bindings.SingleOrDefault(b=>ReferenceEquals(b.Event,row.Value.Event));var b= new System.Text.StringBuilder(eventDetailsBase);
             b.AppendLine().AppendLine().AppendLine("Read-only LuaQ metadata (no execution or source reconstruction)");
@@ -171,6 +200,12 @@ public partial class SceneView
             b.AppendLine("Debug locals (first 128):");foreach(var l in p.Locals.Take(128))b.AppendLine($"{Preview(l.Name.Text)} [{l.StartPc},{l.EndPc})");
             b.AppendLine("Stored instruction words (first 256):");foreach(var w in p.Words.Take(256))b.AppendLine($"{w.Pc:D3}: {w.Raw:X8} {w.Kind} A={w.A} B={w.B} C={w.C} Bx={w.Bx} @ {w.Extent.Offset}");
             b.AppendLine("No argument-to-native-target mapping or runtime calls inferred.");SceneEventDetails.Text=b.ToString();
+            eventCallSource=row;eventCallDocument=doc;eventCallMatches=selected.Calls;
+            EventCallPanel.Visibility=Visibility.Visible;
+            EventCallStatus.Text=!selected.SourceBound?"No exact event-function binding; stored call matches unavailable.":selected.Calls.Count==0?"No qualified literal InvokeFXEventNow call patterns.":
+                $"{selected.Calls.Count:N0} stored literal call pattern(s), {selected.Calls.Count(c=>c.Target is not null):N0} exact same-frame name/binding matches.";
+            if(selected.Truncated)EventCallStatus.Text+=" Display limit reached; additional patterns not listed.";
+            EventCallRows.ItemsSource=selected.Calls.Select(c=>new EventCallRow(c)).ToArray();
         }
         catch(OperationCanceledException){}
         catch(Exception error){if(ReferenceEquals(SceneEventRows.SelectedItem,row)&&ReferenceEquals(section?.Result.Value,doc))SceneEventDetails.Text=eventDetailsBase+"\n\nBytecode unavailable (opaque preserved): "+error.Message;}

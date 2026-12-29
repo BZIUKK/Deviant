@@ -22,6 +22,7 @@ internal static partial class Program
         if (args.Length == 3 && args[0] == "--retention") return RunRetention(args[1],args[2]);
         if (args.Length == 3 && args[0] == "--transforms") return RunTransformPreview(args[1],args[2]);
         if (args.Length == 3 && args[0] == "--group-transform-frame") return RunGroupTransformFrame(args[1],args[2]);
+        if (args.Length == 3 && args[0] == "--group-recipe-frame") return RunGroupTransformFrame(args[1],args[2],true);
         var app = new Application { ShutdownMode = ShutdownMode.OnExplicitShutdown };
         app.Resources.MergedDictionaries.Add(new ResourceDictionary { Source = new Uri("pack://application:,,,/Deviant;component/ControlStyles.xaml") });
         int exit = 1;
@@ -45,7 +46,9 @@ internal static partial class Program
                 var resolved=Control<ListBox>("ComponentResolvedReferences");
                 var unresolved=Control<ListBox>("ComponentUnresolvedReferences");
                 var open=Control<Button>("OpenComponentTarget");
-                Check(cards.Items.Count==0 && details.Text=="" && !open.IsEnabled,"initial component controls empty");
+                var incoming=Control<ListBox>("ComponentIncomingRows");var incomingStatus=Control<TextBlock>("ComponentIncomingStatus");
+                var incomingOpen=Control<Button>("OpenComponentIncoming");
+                Check(cards.Items.Count==0 && details.Text=="" && !open.IsEnabled&&incoming.Items.Count==0&&!incomingOpen.IsEnabled,"initial component controls empty");
                 await view.LoadAsync(catalog,token);
                 var section=source.Result.Value!;
                 ResourceIdentity Node(uint id)=>section.Hierarchy.Nodes.Single(n=>n.Record.NativeId==id).Identity;
@@ -61,7 +64,51 @@ internal static partial class Program
                 toggle.IsChecked=true;
                 Check(arrowStatus.Text.Contains("Load the scene"),"structure-only viewport does not fabricate visible arrows");
                 toggle.IsChecked=false;
-                var sourceArrows=SceneComponentSpatialProjection.Build(section,new SceneComponentInspector(section),emitter).Edges;
+                var localInspector=new SceneComponentInspector(section);
+                var sourceCard=localInspector.ReadNode(emitter).Single();
+                var particleEdge=sourceCard.References.Single(x=>x.Field=="Particle");
+                var targetEmitter=particleEdge.Resolution.Candidates.Single();
+                var targetNode=source.EntitiesByNode.Single(p=>p.Value.Any(x=>x.Identity==targetEmitter)).Key;
+                var incomingPage=localInspector.ReadIncoming(targetNode,targetEmitter);
+                var exactIncoming=incomingPage.Rows.Single(x=>x.Source==sourceCard.Identity&&x.Field=="Particle"&&x.Target==targetEmitter);
+                Check(incomingPage.Complete&&exactIncoming.SourceNode==emitter&&exactIncoming.Extent==particleEdge.Extent&&exactIncoming.SourceType==2220&&exactIncoming.SourceId==40038,"actual particle reverse edge exact source, target, NODE and field extent");
+                await view.SelectResourceAsync(targetEmitter,token);
+                Check(incomingStatus.Text.Contains("exact stored references")&&incoming.Items.Count>0&&!incomingOpen.IsEnabled,"actual selected emitter shows compact reverse links");
+                object FindIncoming(SceneIncomingComponentReference reference)=>incoming.Items.Cast<object>().Single(x=>x.GetType().GetProperty("Reference")!.GetValue(x)!.Equals(reference));
+                incoming.SelectedItem=FindIncoming(exactIncoming);
+                Check(incomingOpen.IsEnabled&&incoming.SelectedItem.GetType().GetProperty("Label")!.GetValue(incoming.SelectedItem)!.ToString()!.Contains("2220/40038"),"exact reverse source is navigable");
+                incomingOpen.RaiseEvent(new RoutedEventArgs(Button.ClickEvent));
+                Check((view.SelectedIdentity==sourceCard.Identity||view.SelectedIdentity==emitter)&&details.Text.Contains("2220/40038")&&view.CurrentRenderSnapshot is null,"reverse navigation opens exact referencing component without geometry");
+                // Independent base reference from a different actual selected component, not a guessed subclass or alias.
+                var baseSource=localInspector.ReadNode(Node(486572)).Single();
+                var baseEdge=baseSource.References.FirstOrDefault(x=>x.Field.StartsWith("Reference",StringComparison.Ordinal)&&x.Resolution is {Status:ReferenceStatus.Unique,Candidates.Count:1}&&x.Resolution.Candidates[0]!=baseSource.Identity);
+                if(baseEdge is not null)
+                {
+                    var target=baseEdge.Resolution.Candidates[0];
+                    var nodeTarget=section.Hierarchy.Nodes.FirstOrDefault(n=>n.Identity==target)?.Identity??source.EntitiesByNode.FirstOrDefault(p=>p.Value.Any(e=>e.Identity==target)).Key;
+                    if(nodeTarget is not null)
+                    {
+                        var basePage=localInspector.ReadIncoming(nodeTarget,nodeTarget==target?null:target);
+                        Check(basePage.Rows.Any(r=>r.Source==baseSource.Identity&&r.Target==target&&r.Field==baseEdge.Field&&r.Extent==baseEdge.Extent),"independent actual TRANSFOR exact base reference inverse");
+                        Console.WriteLine($"BASE REFERENCE {baseSource.NativeType}/{baseSource.NativeId} {baseEdge.Field} {target.Key}");
+                    }
+                    else Console.WriteLine("No exact navigable target NODE for independent TRANSFOR base reference.");
+                }
+                else Console.WriteLine("No independent exact TRANSFOR base reference in this section.");
+                var cap=new SceneComponentInspector(section,token,0);
+                Check(!cap.ReadIncoming(targetNode,targetEmitter).Complete&&cap.ReadIncoming(targetNode,targetEmitter).Total==0&&cap.ReadNode(emitter).Count==1,"reverse index cap explicit partial; existing components preserved");
+                var f=section.Objects.Single(x=>x.Identity==sourceCard.Identity);
+                var duplicate= f with{Identity=f.Identity with{MemberPath="reverse-duplicate-source-test"}};
+                var duplicateSource=new SceneComponentInspector(section with{Objects=[..section.Objects,duplicate]});
+                Check(!duplicateSource.ReadIncoming(targetNode,targetEmitter).Rows.Any(r=>r.Source==sourceCard.Identity),"ambiguous source pair not published as inverse edge");
+                var targetFrame=section.Objects.Single(x=>x.Identity==targetEmitter);
+                var duplicateTarget=new SceneComponentInspector(section with{Objects=[..section.Objects,targetFrame with{Identity=targetFrame.Identity with{MemberPath="reverse-duplicate-target-test"}}]});
+                try{duplicateTarget.ReadIncoming(targetNode,targetEmitter);throw new InvalidOperationException("Ambiguous target accepted");}catch(ArgumentException){Check(true,"ambiguous selected target refused");}
+                try{localInspector.ReadIncoming(targetNode with{Ordinal=61016},targetEmitter);throw new InvalidOperationException("Foreign target accepted");}catch(ArgumentException){Check(true,"foreign target rejected");}
+                try{localInspector.ReadIncoming(targetNode,targetEmitter,token:new CancellationToken(true));throw new InvalidOperationException("Cancellation not honored");}catch(OperationCanceledException){Check(true,"incoming query cancellation publishes nothing");}
+                Check(localInspector.ReadIncoming(targetNode,targetEmitter,incomingPage.Total).Rows.Count==0&&incomingPage.Rows.Count<=SceneComponentInspector.MaximumIncomingPage,"bounded page end no duplicate rows");
+                await view.SelectResourceAsync(emitter,token);
+                var sourceArrows=SceneComponentSpatialProjection.Build(section,localInspector,emitter).Edges;
                 var camera=new HelixToolkit.Wpf.SharpDX.PerspectiveCamera
                 {
                     Position=new(-15,500,-105),LookDirection=new(0,-500,0),UpDirection=new(0,0,-1),
@@ -156,7 +203,7 @@ internal static partial class Program
                 Check(LayerEdges().Count==3,"explicit toggle restores only the selected source");
                 await view.UnloadAsync();
                 Check(LayerEdges().Count==0 && layer.Visibility==Visibility.Collapsed,"workspace unload clears viewport arrow data");
-                Check(cards.Items.Count==0 && details.Text=="" && !open.IsEnabled,"workspace unload releases selected inspector");
+                Check(cards.Items.Count==0 && details.Text=="" && !open.IsEnabled&&incoming.Items.Count==0&&!incomingOpen.IsEnabled,"workspace unload releases selected inspector and reverse links");
                 Console.WriteLine($"Scene component UI checks: {passed}");
                 exit=0;
             }

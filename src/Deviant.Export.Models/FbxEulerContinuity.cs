@@ -6,6 +6,40 @@ namespace Deviant.Export.Models;
 /// evaluate the same piecewise-linear Euler path, including crossings of ±90° pitch.</summary>
 public static class FbxEulerContinuity
 {
+    /// <summary>Physical X/Y/Z channel values in a fixed node rotation order.
+    /// For a non-XYZ order, use a right-handed signed axis permutation to map
+    /// into the existing XYZ inverse and retain the equivalent branch families.</summary>
+    public static Vector3 ToCanonical(Quaternion rotation,FbxRotationOrder order)
+    {
+        if(order==FbxRotationOrder.Xyz)return ToCanonicalXyz(rotation);
+        var basis=Basis(order);var q=ToVirtual(new(rotation.X,rotation.Y,rotation.Z),basis);
+        return FromVirtual(ToCanonicalXyz(new(q,rotation.W)),basis);
+    }
+    public static Vector3 NearestEquivalent(Vector3 canonical,Vector3 previous,FbxRotationOrder order)
+    {
+        if(order==FbxRotationOrder.Xyz)return NearestEquivalent(canonical,previous);
+        var basis=Basis(order);return FromVirtual(NearestEquivalent(ToVirtual(canonical,basis),ToVirtual(previous,basis)),basis);
+    }
+    public static Quaternion InterpolateRotation(Vector3 first,Vector3 last,double fraction,FbxRotationOrder order)
+    {
+        if(order==FbxRotationOrder.Xyz)return InterpolateRotation(first,last,fraction);
+        var basis=Basis(order);var virtualQ=InterpolateRotation(ToVirtual(first,basis),ToVirtual(last,basis),fraction);
+        return new(FromVirtual(new(virtualQ.X,virtualQ.Y,virtualQ.Z),basis),virtualQ.W);
+    }
+    public static Quaternion ToRotation(Vector3 degrees,FbxRotationOrder order)=>
+        order==FbxRotationOrder.Xyz?ToRotation(degrees):InterpolateRotation(degrees,degrees,0,order);
+    private static (int A,int B,int C,int Sign) Basis(FbxRotationOrder order)=>order switch
+    {
+        FbxRotationOrder.Xyz=>(0,1,2,1),FbxRotationOrder.Xzy=>(0,2,1,-1),
+        FbxRotationOrder.Yzx=>(1,2,0,1),FbxRotationOrder.Yxz=>(1,0,2,-1),
+        FbxRotationOrder.Zxy=>(2,0,1,1),FbxRotationOrder.Zyx=>(2,1,0,-1),
+        _=>throw new InvalidDataException("Unsupported FBX Euler rotation order.")
+    };
+    private static Vector3 ToVirtual(Vector3 v,(int A,int B,int C,int Sign) b)=>
+        new(v[b.A],v[b.B],b.Sign*v[b.C]);
+    private static Vector3 FromVirtual(Vector3 v,(int A,int B,int C,int Sign) b)
+    {Vector3 r=default;r[b.A]=v.X;r[b.B]=v.Y;r[b.C]=b.Sign*v.Z;return r;}
+
     public static Vector3 ToCanonicalXyz(Quaternion rotation)
     {
         // A float matrix loses roll/yaw precision close to a pitch singularity.

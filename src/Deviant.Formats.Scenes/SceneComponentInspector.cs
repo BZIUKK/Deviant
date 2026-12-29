@@ -5,6 +5,11 @@ using Deviant.Assets;
 
 namespace Deviant.Formats.Scenes;
 
+/// <summary>Exact stored local typed relationship only, never a script-owner or runtime edge.</summary>
+public sealed record SceneIncomingComponentReference(ResourceIdentity Source,uint SourceType,uint SourceId,ResourceIdentity? SourceNode,
+    string Field,ResourceIdentity Target,DecodedExtent Extent);
+public sealed record SceneIncomingComponentPage(IReadOnlyList<SceneIncomingComponentReference> Rows,int Total,bool Complete);
+
 /// <summary>
 /// Read-only view of components in one already-decoded section/directory. Only exact local native identities resolve.
 /// This does not classify common-prefix references as local, recursively discover script ownership, or execute anything.
@@ -13,6 +18,11 @@ public sealed class SceneComponentInspector
 {
     public const string Version = "scene-components-entity-v7-1";
     private const int MaximumObjects = 100_000;
+    public const int MaximumIncomingReferences=16384,MaximumIncomingPage=32;
+    public const long MaximumIncomingEstimatedBytes=8L*1024*1024;
+    private const int IncomingEstimatedBytesPerEdge=512;
+    private readonly Dictionary<ResourceIdentity,List<SceneIncomingComponentReference>> incomingByTarget=[];
+    private int incomingCount;private bool incomingComplete=true;
     private readonly ResourceIdentity container;
     private readonly SourceRevision revision;
     private readonly Dictionary<ResourceIdentity, NativeObjectFrame> frames = [];
@@ -24,7 +34,9 @@ public sealed class SceneComponentInspector
 
     public SceneComponentInspector(SceneSectionDocument section) : this(section, default) { }
     public SceneComponentInspector(SceneSectionDocument section, CancellationToken token)
-        : this(section.SourceContainer, section.Revision, section.Objects, token)
+        : this(section,token,MaximumIncomingReferences) { }
+    public SceneComponentInspector(SceneSectionDocument section,CancellationToken token,int maximumIncomingReferences)
+        : this(section.SourceContainer, section.Revision, section.Objects, token,maximumIncomingReferences)
     {
         if (section.Identity.IndexContentId != container.IndexContentId || section.Identity.Ordinal != container.Ordinal ||
             section.Hierarchy.Container != container || section.Hierarchy.Revision != revision)
@@ -33,11 +45,12 @@ public sealed class SceneComponentInspector
 
     public SceneComponentInspector(NativeObjectDirectoryDocument directory) : this(directory, default) { }
     public SceneComponentInspector(NativeObjectDirectoryDocument directory, CancellationToken token)
-        : this(directory.Identity, directory.Revision, directory.Objects, token) { }
+        : this(directory.Identity, directory.Revision, directory.Objects, token,MaximumIncomingReferences) { }
 
     private SceneComponentInspector(ResourceIdentity container, SourceRevision revision,
-        IReadOnlyList<NativeObjectFrame> objects, CancellationToken token)
+        IReadOnlyList<NativeObjectFrame> objects, CancellationToken token,int maximumIncomingReferences)
     {
+        if(maximumIncomingReferences<0||maximumIncomingReferences>MaximumIncomingReferences)throw new ArgumentOutOfRangeException(nameof(maximumIncomingReferences));
         token.ThrowIfCancellationRequested();
         if (container.MemberPath is not null || container.IndexContentId != revision.IndexContentId ||
             objects.Count > MaximumObjects)
@@ -61,14 +74,52 @@ public sealed class SceneComponentInspector
         foreach (var frame in objects)
         {
             token.ThrowIfCancellationRequested();
-            if (!entityReader.TryRead(frame, out var entity, out _, token) ||
-                entity?.Node is not { ResourceType: NodeRecordReader.NativeType } node) continue;
-            var resolution = Resolve(node);
-            if (resolution.Status != ReferenceStatus.Unique) continue;
-            var identity = resolution.Candidates[0];
-            if (!entitiesByNode.TryGetValue(identity, out var list)) entitiesByNode.Add(identity,list=[]);
-            list.Add(frame.Identity);
+            if (!entityReader.TryRead(frame, out var entity, out _, token)||entity is null)continue;
+            ResourceIdentity? sourceNode=null;
+            if(entity.Node is {ResourceType:NodeRecordReader.NativeType} node&&Resolve(node) is {Status:ReferenceStatus.Unique,Candidates.Count:1} resolution)
+            {
+                sourceNode=resolution.Candidates[0];
+                if(!entitiesByNode.TryGetValue(sourceNode,out var list))entitiesByNode.Add(sourceNode,list=[]);
+                list.Add(frame.Identity);
+            }
+            // Inverse relationships share this exact local ENTITY pass, not another source scan.
+            // Node is an existing association, not a duplicate reference row; unknown subclass fields are never inferred.
+            if(!incomingComplete||byPair[(frame.NativeType,frame.NativeId)].Count!=1)continue;
+            foreach(var name in new[]{"Reference1","Reference2","Reference3"})
+                AddIncoming(frame,sourceNode,name,checked((int)(entity.FieldExtents[name].Offset-frame.PayloadExtent.Offset)),maximumIncomingReferences);
+            int sub=entity.NextClassOffset;var raw=frame.RawPayload.Span;
+            if(frame.NativeType==2220&&entity.ClassCount==4&&sub<=raw.Length-20&&raw.Slice(sub,8).SequenceEqual("PEMITINS"u8)&&
+                BinaryPrimitives.ReadUInt32LittleEndian(raw[(sub+8)..])==1&&BinaryPrimitives.ReadUInt32LittleEndian(raw[(sub+12)..])==SceneParticleReader.EmitterType)
+                AddIncoming(frame,sourceNode,"Particle",sub+12,maximumIncomingReferences);
         }
+    }
+
+    private void AddIncoming(NativeObjectFrame frame,ResourceIdentity? sourceNode,string field,int at,int limit)
+    {
+        if(!incomingComplete)return;
+        var reference=SceneEntityReader.ReadReference(frame.RawPayload.Span,at,frame.Identity);
+        if(reference is null||Resolve(reference) is not {Status:ReferenceStatus.Unique,Candidates.Count:1} resolved)return;
+        var target=resolved.Candidates[0];
+        // A true self-edge is stored but provides no distinct referencing component.
+        if(target==frame.Identity)return;
+        if(incomingCount>=limit||checked((incomingCount+1L)*IncomingEstimatedBytesPerEdge)>MaximumIncomingEstimatedBytes)
+        {incomingComplete=false;return;}
+        if(!incomingByTarget.TryGetValue(target,out var rows))incomingByTarget.Add(target,rows=[]);
+        rows.Add(new(frame.Identity,frame.NativeType,frame.NativeId,sourceNode,field,target,new(container,checked(frame.PayloadExtent.Offset+at),8)));
+        incomingCount++;
+    }
+
+    public SceneIncomingComponentPage ReadIncoming(ResourceIdentity node,ResourceIdentity? component,int offset=0,int pageSize=MaximumIncomingPage,CancellationToken token=default)
+    {
+        token.ThrowIfCancellationRequested();
+        if(offset<0||pageSize<1||pageSize>MaximumIncomingPage||!frames.TryGetValue(node,out var nodeFrame)||nodeFrame.NativeType!=NodeRecordReader.NativeType||byPair[(nodeFrame.NativeType,nodeFrame.NativeId)].Count!=1)
+            throw new ArgumentException("Select one exact unique local NODE and bounded reference page.");
+        if(component is not null&&(!entitiesByNode.TryGetValue(node,out var attached)||!attached.Contains(component)||!frames.TryGetValue(component,out var member)||byPair[(member.NativeType,member.NativeId)].Count!=1))
+            throw new ArgumentException("Selected component is not uniquely associated with the exact local NODE.");
+        IReadOnlyList<SceneIncomingComponentReference> nodeRows=incomingByTarget.GetValueOrDefault(node)??[];
+        IReadOnlyList<SceneIncomingComponentReference> componentRows=component is null?[]:incomingByTarget.GetValueOrDefault(component)??[];
+        var rows=nodeRows.Concat(componentRows).Skip(offset).Take(pageSize).ToArray();token.ThrowIfCancellationRequested();
+        return new(Array.AsReadOnly(rows),checked(nodeRows.Count+componentRows.Count),incomingComplete);
     }
 
     public IReadOnlyList<SceneComponentCard> ReadNode(ResourceIdentity node, CancellationToken token = default)

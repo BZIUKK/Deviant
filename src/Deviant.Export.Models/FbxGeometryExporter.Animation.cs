@@ -11,7 +11,8 @@ public sealed partial class FbxGeometryExporter
     private const long AnimationTicksPerSecond = 46_186_158_000;
     private sealed record FbxAnimationCurve(long Id, string Channel, long[] Times, float[] Values);
     private sealed record FbxAnimationChannels(long Id, long JointId, string Property, FbxAnimationCurve[] Curves);
-    private sealed record AnimationSource(ResourceIdentity Identity,SourceRevision Revision,string Name,ResourceIdentity TargetIdentity,bool Rigid,double DurationSeconds,IReadOnlyList<FbxNodeAnimationTrack> Tracks,Func<CancellationToken,Task> ValidateSourceRevision);
+    private sealed record AnimationTrack(string NodeKey,IReadOnlyList<FbxJointAnimationKey> Keys,FbxRotationOrder RotationOrder);
+    private sealed record AnimationSource(ResourceIdentity Identity,SourceRevision Revision,string Name,ResourceIdentity TargetIdentity,bool Rigid,double DurationSeconds,IReadOnlyList<AnimationTrack> Tracks,Func<CancellationToken,Task> ValidateSourceRevision);
     private sealed record FbxAnimationPlan(long StackId, long LayerId, AnimationSource Source,
         long Stop, List<FbxAnimationChannels> Channels);
 
@@ -23,7 +24,7 @@ public sealed partial class FbxGeometryExporter
                 rigid.GeometryIdentity!=input.Geometry.Identity||rigid.GeometryRevision!=input.Geometry.Revision||
                 rigid.Revision!=input.Geometry.Revision||rigid.Identity.IndexContentId!=rigid.Revision.IndexContentId)
                 throw AnimationError("AnimationIdentityMismatch","Rigid clips require exact geometry hierarchy identity and matching revision, without skeleton or skins.");
-            return new(rigid.Identity,rigid.Revision,rigid.Name,rigid.GeometryIdentity,true,rigid.DurationSeconds,rigid.Tracks,rigid.ValidateSourceRevision);
+            return new(rigid.Identity,rigid.Revision,rigid.Name,rigid.GeometryIdentity,true,rigid.DurationSeconds,rigid.Tracks.Select(t=>new AnimationTrack(t.NodeKey,t.Keys,FbxRotationOrder.Xyz)).ToArray(),rigid.ValidateSourceRevision);
         }
         if(input.Animation is not {} clip)return null;
         if(input.Skeleton is not {} skeleton||clip.SkeletonIdentity!=skeleton.Identity||clip.SkeletonRevision!=skeleton.Revision||
@@ -31,7 +32,7 @@ public sealed partial class FbxGeometryExporter
             throw AnimationError("AnimationIdentityMismatch","Clip and skeleton require matching source revisions and a qualified skeleton identity.");
         ArgumentNullException.ThrowIfNull(clip.Tracks);
         return new(clip.Identity,clip.Revision,clip.Name,clip.SkeletonIdentity,false,clip.DurationSeconds,
-            clip.Tracks.Select(track=>new FbxNodeAnimationTrack(track.JointKey,track.Keys)).ToArray(),clip.ValidateSourceRevision);
+            clip.Tracks.Select(track=>new AnimationTrack(track.JointKey,track.Keys,track.RotationOrder)).ToArray(),clip.ValidateSourceRevision);
     }
 
     private static long EstimateAnimationPlanningBytes(FbxModelExportInput input,FbxGeometryExportOptions options,CancellationToken token)
@@ -54,6 +55,7 @@ public sealed partial class FbxGeometryExporter
             token.ThrowIfCancellationRequested();
             ArgumentNullException.ThrowIfNull(track);
             ArgumentNullException.ThrowIfNull(track.Keys);
+            if(!Enum.IsDefined(track.RotationOrder))throw AnimationError("AnimationRotationOrderInvalid","A joint has an unsupported Euler rotation order.");
             keys = checked(keys + track.Keys.Count);
             if (keys > options.MaximumAnimationKeys)
                 throw AnimationError("AnimationKeyLimit", "Animation samples exceed the configured key limit.");
@@ -90,6 +92,18 @@ public sealed partial class FbxGeometryExporter
             token.ThrowIfCancellationRequested();
             if (string.IsNullOrWhiteSpace(track.NodeKey) || !seen.Add(track.NodeKey) || !ids.TryGetValue(track.NodeKey, out var jointId))
                 throw AnimationError("AnimationJointInvalid", "Each animated transform must occur once and exist in the qualified hierarchy.");
+            if(!Enum.IsDefined(track.RotationOrder))throw AnimationError("AnimationRotationOrderInvalid","A joint has an unsupported Euler rotation order.");
+            if(track.RotationOrder!=FbxRotationOrder.Xyz)
+            {
+                if(animation.Rigid)throw AnimationError("AnimationRotationOrderInvalid","Alternate rotation order is not supported for rigid input.");
+                var joint=input.Skeleton!.Joints.Single(j=>j.Key==track.NodeKey);
+                int modelIndex=plan.Models.FindIndex(m=>m.Id==jointId&&m.Type=="LimbNode");
+                if(modelIndex<0)throw AnimationError("AnimationJointInvalid","Alternate-order joint has no exact model target.");
+                var model=plan.Models[modelIndex];
+                // The original pose and all bind/cluster matrices remain identical;
+                // only the node's equivalent Lcl Rotation representation changes.
+                plan.Models[modelIndex]=model with{Transform=ConvertTransform(joint.PoseLocal,asset.Coordinates,track.NodeKey,track.RotationOrder),RotationOrder=track.RotationOrder};
+            }
             if (track.Keys.Count < 2) throw AnimationError("AnimationTimeInvalid", "Transform tracks require first and last samples.");
             var times = new long[track.Keys.Count];
             var values = Enumerable.Range(0, 9).Select(_ => new float[track.Keys.Count]).ToArray();
@@ -106,14 +120,14 @@ public sealed partial class FbxGeometryExporter
                 previousSeconds = key.TimeSeconds;
                 times[i] = time;
                 ArgumentNullException.ThrowIfNull(key.LocalTransform);
-                var trs = ConvertTransform(key.LocalTransform, asset.Coordinates, track.NodeKey);
+                var trs = ConvertTransform(key.LocalTransform, asset.Coordinates, track.NodeKey,track.RotationOrder);
                 var rotation = trs.EulerDegrees;
                 if (i > 0)
                 {
-                    try { rotation=FbxEulerContinuity.NearestEquivalent(rotation,new(values[3][i-1],values[4][i-1],values[5][i-1])); }
+                    try { rotation=FbxEulerContinuity.NearestEquivalent(rotation,new(values[3][i-1],values[4][i-1],values[5][i-1]),track.RotationOrder); }
                     catch(InvalidDataException) { throw AnimationError("AnimationValueInvalid","Unwrapped rotation exceeds the finite channel range."); }
-                    if(FbxEulerContinuity.RotationError(FbxEulerContinuity.ToRotation(rotation),
-                        FbxEulerContinuity.ToRotation(trs.EulerDegrees))>0.0001)
+                    if(FbxEulerContinuity.RotationError(FbxEulerContinuity.ToRotation(rotation,track.RotationOrder),
+                        FbxEulerContinuity.ToRotation(trs.EulerDegrees,track.RotationOrder))>0.0001)
                         throw AnimationError("AnimationValueInvalid","Continuous Euler branch does not preserve the source endpoint orientation.");
                 }
                 values[0][i] = trs.Translation.X; values[1][i] = trs.Translation.Y; values[2][i] = trs.Translation.Z;

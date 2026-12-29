@@ -182,7 +182,7 @@ public partial class CinematicAnimationLibraryView
         {
             cutsceneCandidateLease=memory.Reserve(checked(4096L+result.Count*512L),"cutscene exact model choices");cutsceneCandidates=result.ToArray();
             bool old=updating;updating=true;try{CutsceneModels.ItemsSource=cutsceneCandidates;CutsceneModels.SelectedItem=null;}finally{updating=old;}
-            CutsceneCandidateStatus.Text=result.Count==0?"No qualified associated model/object for this stored action. It remains inspectable; preview is unavailable.":$"{result.Count:N0} eligible stored model/object {(result.Count==1?"candidate":"candidates")}. Choose one; actual motion is checked before preview or export.";
+            CutsceneCandidateStatus.Text=result.Count==0?(compatibility.ForAction(a,registry)?.ExternalReferenceBlockedReason(a)??"No qualified associated model/object for this stored action. It remains inspectable; preview is unavailable."):$"{result.Count:N0} eligible stored model/object {(result.Count==1?"candidate":"candidates")}. Choose one; actual motion is checked before preview or export.";
         }
         catch(ArchiveException ex)when(ex.Code=="AssetMemoryLimit"){ClearCutsceneCandidates();CutsceneCandidateStatus.Text="Associated choices exceed spare memory.";}
         UpdateButtons();

@@ -16,7 +16,10 @@ public sealed record Lua51Local(Lua51String Name,int StartPc,int EndPc,DecodedEx
 public sealed record Lua51Prototype(string Path,Lua51String Source,int FirstLine,int LastLine,byte Upvalues,byte Parameters,byte Vararg,byte Stack,
     IReadOnlyList<Lua51Word> Words,IReadOnlyList<Lua51Constant> Constants,IReadOnlyList<Lua51Prototype> Children,IReadOnlyList<uint> Lines,
     IReadOnlyList<Lua51Local> Locals,IReadOnlyList<Lua51String> UpvalueNames,DecodedExtent Extent);
-public sealed record Lua51DirectCall(int ReceiverParameter,string Method,string? LiteralArgument,DecodedExtent Words);
+public sealed record Lua51DirectCall(int ReceiverParameter,string Method,string? LiteralArgument,DecodedExtent Words)
+{public string? LiteralString{get;init;}}
+public sealed record Lua51StoredEventCallMatch(Lua51DirectCall Call,SceneEventRecord? Target);
+public sealed record Lua51SelectedEventInspection(Lua51EventChunk Chunk,IReadOnlyList<Lua51StoredEventCallMatch> Calls,bool SourceBound,bool Truncated);
 public sealed record Lua51EventBinding(string Table,string Name,Lua51Prototype Prototype,SceneEventRecord Event,DecodedExtent BindingWords);
 public sealed record Lua51EventChunk(ResourceIdentity Identity,SourceRevision Revision,DecodedExtent Extent,string Sha256,
     Lua51Prototype Root,IReadOnlyList<Lua51EventBinding> Bindings);
@@ -29,6 +32,7 @@ public static class Lua51EventChunkReader
     private static readonly UTF8Encoding Utf8=new(false,true);
     private static readonly string[] Opcodes="MOVE LOADK LOADBOOL LOADNIL GETUPVAL GETGLOBAL GETTABLE SETGLOBAL SETUPVAL SETTABLE NEWTABLE SELF ADD SUB MUL DIV MOD POW UNM NOT LEN CONCAT JMP EQ LT LE TEST TESTSET CALL TAILCALL RETURN FORLOOP FORPREP TFORLOOP SETLIST CLOSE CLOSURE VARARG".Split(' ');
     private const int MaximumBytes=2*1024*1024,MaximumDepth=32,MaximumPrototypes=2048,MaximumWords=100000,MaximumConstants=100000,MaximumDebug=200000,MaximumString=65536;
+    public const int MaximumStoredEventCallMatches=128;
     public static Lua51EventChunk Read(SceneEventFrame frame,CancellationToken token=default)
     {
         ArgumentNullException.ThrowIfNull(frame);token.ThrowIfCancellationRequested();var bytes=frame.EmbeddedChunk;var extent=frame.EmbeddedChunkExtent;
@@ -80,6 +84,31 @@ public static class Lua51EventChunkReader
         Lua51String String(){int start=at,n=Count(MaximumString,"string");Require(n);var raw=bytes.Slice(at,n);at+=n;if(n==0)return new(null,At(start,4),raw);
             if(raw.Span[^1]!=0)throw new InvalidDataException("Lua string terminator missing.");string? text;try{text=Utf8.GetString(raw.Span[..^1]);}catch(DecoderFallbackException){text=null;}return new(text,At(start,at-start),raw);}
     }
+    /// <summary>Literal InvokeFXEventNow call patterns with a same-frame name/binding match only. A matching
+    /// stored name is not proof that the receiver invokes that frame or that code ever executes.</summary>
+    public static Lua51SelectedEventInspection ReadSelectedEvent(SceneEventFrame frame,SceneEventRecord selected,CancellationToken token=default)
+    {
+        ArgumentNullException.ThrowIfNull(frame);ArgumentNullException.ThrowIfNull(selected);token.ThrowIfCancellationRequested();
+        if(frame.PayloadSha256.Length!=64||!frame.PayloadSha256.All(Uri.IsHexDigit)||frame.Events.Count(e=>ReferenceEquals(e,selected))!=1)throw new InvalidDataException("Selected event is not the exact current frame member.");
+        var chunk=Read(frame,token);
+        bool InExtent(DecodedExtent e,DecodedExtent owner)=>e.Container==owner.Container&&e.Offset>=owner.Offset&&e.Length>0&&owner.Length>=e.Length&&e.Offset-owner.Offset<=owner.Length-e.Length;
+        bool QualifiedBinding(Lua51EventBinding b)=>frame.Events.Count(e=>ReferenceEquals(e,b.Event))==1&&b.Name==b.Event.Name&&
+            InExtent(b.Event.Extent,frame.PayloadExtent)&&InExtent(b.Event.NameExtent,b.Event.Extent)&&InExtent(b.BindingWords,chunk.Extent)&&InExtent(b.Prototype.Extent,chunk.Extent);
+        var bound=chunk.Bindings.Where(QualifiedBinding).ToArray();
+        var sources=bound.Where(b=>ReferenceEquals(b.Event,selected)).Take(2).ToArray();
+        if(sources is not [var source])return new(chunk,[],false,false);
+        var candidates=ReadDirectCalls(source.Prototype,token).Where(c=>c.Method=="InvokeFXEventNow"&&c.LiteralString is not null&&InExtent(c.Words,source.Prototype.Extent)).Take(MaximumStoredEventCallMatches+1).ToArray();
+        var rows=new List<Lua51StoredEventCallMatch>(Math.Min(candidates.Length,MaximumStoredEventCallMatches));
+        foreach(var call in candidates.Take(MaximumStoredEventCallMatches))
+        {
+            token.ThrowIfCancellationRequested();
+            var ev=frame.Events.Where(e=>StringComparer.Ordinal.Equals(e.Name,call.LiteralString)).Take(2).ToArray();
+            var target=ev is [var unique]&&bound.Count(b=>ReferenceEquals(b.Event,unique))==1?unique:null;
+            rows.Add(new(call,target));
+        }
+        return new(chunk,rows.AsReadOnly(),true,candidates.Length>MaximumStoredEventCallMatches);
+    }
+
     /// <summary>Only the exact straight-line QDR.FX table initializer is recognized; unfamiliar code stays raw.</summary>
     private static IReadOnlyList<Lua51EventBinding> StaticBindings(Lua51Prototype root,SceneEventFrame frame,CancellationToken token)
     {
@@ -110,12 +139,12 @@ public static class Lua51EventChunkReader
         {
             token.ThrowIfCancellationRequested();int start=i;var self=words[i++];string? method=K(self.C-256);
             if(self.Kind!="SELF"||self.B>=p.Parameters||self.A<p.Parameters||self.A+1>=p.Stack||self.C<256||method is null||i>=words.Count-1)return [];
-            string? argument=null;bool hasArgument=false;var next=words[i];
+            string? argument=null,literalString=null;bool hasArgument=false;var next=words[i];
             if(next.Kind=="LOADBOOL"&&next.A==self.A+2&&next.B<=1&&next.C==0){argument=next.B==0?"false":"true";hasArgument=true;i++;}
-            else if(next.Kind=="LOADK"&&next.A==self.A+2&&K(next.Bx) is {} text){argument=$"string: {text}";hasArgument=true;i++;}
+            else if(next.Kind=="LOADK"&&next.A==self.A+2&&K(next.Bx) is {} text){argument=$"string: {text}";literalString=text;hasArgument=true;i++;}
             if(i>=words.Count-1||hasArgument&&self.A+2>=p.Stack)return [];
             var call=words[i++];if(call.Kind!="CALL"||call.A!=self.A||call.B!=(hasArgument?3:2)||call.C!=1)return [];
-            calls.Add(new(self.B,method,argument,new(self.Extent.Container,self.Extent.Offset,(i-start)*4)));
+            calls.Add(new(self.B,method,argument,new(self.Extent.Container,self.Extent.Offset,(i-start)*4)){LiteralString=literalString});
         }
         return calls.AsReadOnly();
     }

@@ -38,10 +38,13 @@ public partial class SceneView
         var active = SceneViewport.PreviewOccurrence;
         var activeGroup = SceneViewport.ActiveSubtreePreview;
         var temporary = SceneViewport.HasTemporaryPreview;
+        var staged=CurrentStagedRecipe();var savedLeaf=CurrentAppliedLeafRecipe();
         TransformPreviewApply.IsEnabled = !transformPreviewBusy && activeGroup is null &&
             (active is null ? selected is not null || group is not null : selected?.Key == active.Key);
-        TransformPreviewReset.IsEnabled = !transformPreviewBusy && temporary;
-        TransformPreviewPosition.IsEnabled = TransformPreviewRotation.IsEnabled = TransformPreviewScale.IsEnabled = !transformPreviewBusy && activeGroup is null;
+        TransformPreviewReset.IsEnabled = !transformPreviewBusy && (temporary||staged is not null);
+        SavePreviewRecipe.IsEnabled=!transformPreviewBusy&&RecipeSourceAvailable()&&(activeGroup is not null||savedLeaf is not null);
+        LoadPreviewRecipe.IsEnabled=!transformPreviewBusy&&!temporary&&RecipeSourceAvailable();
+        TransformPreviewPosition.IsEnabled = TransformPreviewRotation.IsEnabled = TransformPreviewScale.IsEnabled = !transformPreviewBusy && activeGroup is null&&staged is null;
         ExportPanel.IsEnabled = !transformPreviewBusy && !temporary;
         ExportSelectionButton.IsEnabled = ExportPanel.IsEnabled && selectedOccurrence is not null && SceneViewport.SelectedMeshes.Count > 0 && renderSnapshot is { IncompletePreviewReason: null };
         if(activeGroup is not null)
@@ -49,6 +52,7 @@ public partial class SceneView
             TransformPreviewStatus.Text = $"Group preview active: {activeGroup.Entries.Length:N0} exact rendered objects. Reset before selecting another transform or exporting. No source changes.";
             TransformPreviewMatrix.Text = "Common world transform delta:\n"+FormatMatrix(activeGroup.Delta);
         }
+        else if(staged is not null)ShowStagedRecipe(staged);
         else if (active is null)
         {
             TransformPreviewPosition.Text = "0 0 0"; TransformPreviewRotation.Text = "0 0 0"; TransformPreviewScale.Text = "1 1 1";
@@ -92,6 +96,7 @@ public partial class SceneView
         if (transformPreviewBusy) return;
         transformPreviewBusy = true;
         TransformPreviewApply.IsEnabled = TransformPreviewReset.IsEnabled = false;
+        SavePreviewRecipe.IsEnabled=LoadPreviewRecipe.IsEnabled=false;
         TransformPreviewPosition.IsEnabled = TransformPreviewRotation.IsEnabled = TransformPreviewScale.IsEnabled = false;
         ExportPanel.IsEnabled = ExportSelectionButton.IsEnabled = false;
         string? error = null;
@@ -101,7 +106,12 @@ public partial class SceneView
             var source = renderSnapshot ?? throw new InvalidOperationException("Load a scene first.");
             if (renderLoadingActive || sectionLoadingActive || scenePipelineActive || regionsLoadingActive || exportActive || section?.Result.Revision != source.Revision || session?.Revision != source.Revision)
                 throw new InvalidOperationException("Finish the current scene operation first.");
-            if(SceneViewport.ActiveSubtreePreview is { } activeGroup)
+            if(CurrentStagedRecipe() is {} staged)
+            {
+                if(reset){stagedPreviewRecipe=null;return;}
+                await ApplyStagedRecipeAsync(staged,source,requestGeneration,lifetime.Token);
+            }
+            else if(SceneViewport.ActiveSubtreePreview is { } activeGroup)
             {
                 if(!reset)throw new InvalidOperationException("Reset the active group preview first.");
                 RequireGroupPresentation();
@@ -122,9 +132,12 @@ public partial class SceneView
             {
                 var original = reset && SceneViewport.PreviewOccurrenceKey is { } active ? SceneOccurrencePreview.FindLeaf(source, active) : PreviewSelection();
                 if (original is null) throw new InvalidOperationException("Select one exact rendered leaf or parent group.");
-                var changed = reset ? original : SceneOccurrencePreview.Transform(original, PreviewVector(TransformPreviewPosition.Text),
-                    PreviewVector(TransformPreviewRotation.Text), PreviewVector(TransformPreviewScale.Text));
-                await SceneViewport.SetOccurrencePreviewAsync(source, original, changed, lifetime.Token);
+                var position=reset?Vector3.Zero:PreviewVector(TransformPreviewPosition.Text);
+                var rotation=reset?Vector3.Zero:PreviewVector(TransformPreviewRotation.Text);
+                var scale=reset?Vector3.One:PreviewVector(TransformPreviewScale.Text);
+                var changed=reset?original:SceneOccurrencePreview.Transform(original,position,rotation,scale);
+                await SceneViewport.SetOccurrencePreviewAsync(source,original,changed,lifetime.Token);
+                if(reset)appliedLeafRecipe=null;else RecordLeafRecipe(source,requestGeneration,original.Key,position,rotation,scale);
             }
         }
         catch (OperationCanceledException) { error = "Preview cancelled or scene changed."; }

@@ -34,6 +34,26 @@ internal static class Program
                 var offCalls=Lua51EventChunkReader.ReadDirectCalls(off);var onCalls=Lua51EventChunkReader.ReadDirectCalls(on);Check(offCalls.Count==6&&offCalls.Take(3).All(c=>c.Method=="SetActive"&&c.LiteralArgument=="false")&&offCalls.Skip(3).All(c=>c.Method=="Clear"&&c.LiteralArgument is null)&&onCalls.Count==3&&onCalls.All(c=>c.LiteralArgument=="true"),"qualified complete direct call pattern summaries");
                 var registerCalls=Lua51EventChunkReader.ReadDirectCalls(lua.Bindings[^1].Prototype);Check(registerCalls.Select(c=>c.LiteralArgument).SequenceEqual(new[]{"string: Evt_SNOW_CAM_CLASSIC_OFF","string: Evt_SNOW_CAM_CYCLO_ON"}),"qualified literal event invocation strings, no runtime action");
                 SceneEventFrame Chunk(byte[] b)=>frame with{EmbeddedChunk=b,EmbeddedChunkExtent=frame.EmbeddedChunkExtent with{Length=b.Length},EmbeddedChunkSha256=Convert.ToHexString(System.Security.Cryptography.SHA256.HashData(b)).ToLowerInvariant()};
+                var registered=lua.Bindings.Single(b=>b.Event.Name.EndsWith("onRegister",StringComparison.Ordinal));
+                var matched=Lua51EventChunkReader.ReadSelectedEvent(frame,registered.Event,token);
+                Check(matched.SourceBound&&!matched.Truncated&&matched.Calls.Count==2&&matched.Calls.Select(c=>c.Call.LiteralString).SequenceEqual(new[]{"Evt_SNOW_CAM_CLASSIC_OFF","Evt_SNOW_CAM_CYCLO_ON"})&&
+                    matched.Calls.All(c=>c.Target is not null&&ReferenceEquals(c.Target,frame.Events.Single(e=>e.Name==c.Call.LiteralString)))&&matched.Calls[0].Call.Words.Offset<matched.Calls[1].Call.Words.Offset,
+                    "actual same-frame literal stored call matches in instruction order (receiver unbound)");
+                Check(Lua51EventChunkReader.ReadSelectedEvent(frame,lua.Bindings.First(b=>!ReferenceEquals(b.Event,registered.Event)).Event,token).Calls.Count==0,"unrelated event does not acquire call matches");
+                var literal=registered.Prototype.Constants.Single(c=>c.String?.Text=="Evt_SNOW_CAM_CLASSIC_OFF").String!;
+                byte[] missingCall=frame.EmbeddedChunk.ToArray();int literalAt=checked((int)(literal.Extent.Offset-frame.EmbeddedChunkExtent.Offset+4));
+                missingCall[literalAt]=(byte)'Z';var missingResult=Lua51EventChunkReader.ReadSelectedEvent(Chunk(missingCall),registered.Event,token);
+                Check(missingResult.SourceBound&&missingResult.Calls.Count==2&&missingResult.Calls[0].Target is null&&missingResult.Calls[1].Target?.Name=="Evt_SNOW_CAM_CYCLO_ON","missing literal target remains unlinked while valid same-frame match survives");
+                var dupe=frame with{Events=[..frame.Events,frame.Events.Single(x=>x.Name=="Evt_SNOW_CAM_CLASSIC_OFF")]};
+                Check(!Lua51EventChunkReader.ReadSelectedEvent(dupe,registered.Event,token).SourceBound,"duplicate target name invalidates static binding; no inferred link");
+                var altered=frame with{Events=frame.Events.Select(x=>x.Name=="Evt_SNOW_CAM_CLASSIC_OFF"?x with{NameExtent=x.NameExtent with{Offset=0}}:x).ToArray()};
+                var badExtent=Lua51EventChunkReader.ReadSelectedEvent(altered,registered.Event,token);
+                Check(badExtent.SourceBound&&badExtent.Calls[0].Target is null&&badExtent.Calls[1].Target is not null,"foreign target extent cannot navigate, unrelated matching event preserved");
+                Reject(()=>Lua51EventChunkReader.ReadSelectedEvent(frame,registered.Event with{},token),"stale copied event is not exact frame member");
+                Reject(()=>Lua51EventChunkReader.ReadSelectedEvent(frame with{Identity=frame.Identity with{Ordinal=frame.Identity.Ordinal+1}},registered.Event,token),"foreign frame cannot attach same literal name");
+                Reject(()=>Lua51EventChunkReader.ReadSelectedEvent(Chunk(frame.EmbeddedChunk[..^1].ToArray()),registered.Event,token),"truncated call source cannot publish links");
+                Reject(()=>Lua51EventChunkReader.ReadSelectedEvent(frame with{EmbeddedChunkSha256=new string('0',64)},registered.Event,token),"unverified chunk SHA refuses call matches");
+                try{Lua51EventChunkReader.ReadSelectedEvent(frame,registered.Event,new CancellationToken(true));throw new InvalidOperationException("Cancellation not honored");}catch(OperationCanceledException){Check(true,"literal call match cancellation");}
                 var changed=frame.EmbeddedChunk.ToArray();changed[6]=0;Reject(()=>Lua51EventChunkReader.Read(Chunk(changed)),"unsupported byte order remains opaque");
                 Reject(()=>Lua51EventChunkReader.Read(Chunk(frame.EmbeddedChunk[..^1].ToArray())),"truncated Lua debug endpoint rejected");
                 Reject(()=>Lua51EventChunkReader.Read(Chunk([..frame.EmbeddedChunk.ToArray(),0])),"unexpected Lua trailing data rejected");
@@ -94,10 +114,19 @@ internal static class Program
                 var reverse=Control<ListBox>("ComponentEventRows");var openReverse=Control<Button>("OpenComponentEventButton");
                 var readReverse=Control<Button>("ReadComponentEventsButton");var reverseStatus=Control<TextBlock>("ComponentEventStatus");
                 var inspectorTabs=Control<TabControl>("SceneInspectorTabs");var eventTab=Control<TabItem>("SceneEventsTab");
+                var callPanel=Control<FrameworkElement>("EventCallPanel");var callRows=Control<ListBox>("EventCallRows");var callStatus=Control<TextBlock>("EventCallStatus");var callOpen=Control<Button>("OpenEventCallMatchButton");
                 await view.LoadAsync(catalog,token);await view.SelectResourceAsync(doc.Hierarchy.Nodes.First().Identity,token);
                 Check(events.Items.Count==0&&view.CurrentEvents is null&&reverse.Items.Count==0&&readReverse.IsEnabled&&!openReverse.IsEnabled,"event and reverse inspection on demand");using(var cancel=new CancellationTokenSource()){cancel.Cancel();await view.ReadSceneEventsAsync(cancel.Token);Check(view.CurrentEvents is null,"pre-cancel no state published");}
                 bool active=false;view.ActivityProgressChanged+=(_,p)=>active|=p.IsActive&&p.Stage=="Reading scene events";await view.ReadSceneEventsAsync(token);
                 Check(active&&!view.ActivityProgress.IsActive&&events.Items.Count==5,"actual UI events and processing settles");
+                object EventItem(string name)=>events.Items.Cast<object>().Single(x=>x.GetType().GetProperty("Label")!.GetValue(x)!.ToString()!.StartsWith(name,StringComparison.Ordinal));
+                events.SelectedItem=EventItem(registered.Event.Name);
+                using(var stopped=new CancellationTokenSource()){stopped.Cancel();await view.InspectSelectedEventBytecodeAsync(stopped.Token);Check(callPanel.Visibility==Visibility.Collapsed&&callRows.Items.Count==0&&!callOpen.IsEnabled,"pre-cancel literal call inspection no publication");}
+                await view.InspectSelectedEventBytecodeAsync(token);
+                Check(callPanel.Visibility==Visibility.Visible&&callRows.Items.Count==2&&callStatus.Text.Contains("2 exact same-frame")&&!callOpen.IsEnabled&&targets.Items.Count==0,"actual onRegister displays exact stored literal call matches independently of typed targets");
+                callRows.SelectedIndex=1;Check(callOpen.IsEnabled&&callRows.SelectedItem.GetType().GetProperty("Label")!.GetValue(callRows.SelectedItem)!.ToString()!.Contains("unbound"),"same-frame call match selection, explicit unbound receiver");
+                callOpen.RaiseEvent(new RoutedEventArgs(Button.ClickEvent));
+                Check(ReferenceEquals(events.SelectedItem,EventItem("Evt_SNOW_CAM_CYCLO_ON"))&&targets.Items.Count==3&&callRows.Items.Count==0&&!callOpen.IsEnabled&&callPanel.Visibility==Visibility.Collapsed,"open matching stored event and existing typed targets; old calls retired");
                 events.SelectedIndex=2;Check(targets.Items.Count==3&&details.Text.Contains("FX_EVNT v3")&&details.Text.Contains("opaque"),"actual event provenance and exact target list");targets.SelectedIndex=0;
                 await view.InspectSelectedEventBytecodeAsync(token);Check(details.Text.Contains("prototype 0.2")&&details.Text.Contains("Stored constants")&&details.Text.Contains("SetActive")&&details.Text.Contains("LOADBOOL")&&details.Text.Contains("No argument-to-native-target mapping"),"actual Events bytecode view reveals qualified prototype and instruction table");
                 Check(open.IsEnabled,"exact target selection enabled");open.RaiseEvent(new RoutedEventArgs(Button.ClickEvent));Check(view.SelectedIdentity==selectedNode,"actual event selects exact local NODE");
@@ -109,14 +138,14 @@ internal static class Program
                 var noMatch=doc.Hierarchy.Nodes.First(n=>!result.NodeReferences.ContainsKey(n.Identity)).Identity;
                 await view.SelectResourceAsync(noMatch,token);
                 Check(reverse.Items.Count==0&&!openReverse.IsEnabled&&reverseStatus.Text.Contains("No exact stored"),"node with no qualified stored refs shows honest empty result");
-                await view.SelectResourceAsync(outside.Result.Value!.Hierarchy.Nodes.First().Identity,token);Check(view.CurrentEvents is null&&events.Items.Count==0&&!open.IsEnabled&&reverse.Items.Count==0&&!openReverse.IsEnabled,"scene switch clears stale event and reverse selection");
+                await view.SelectResourceAsync(outside.Result.Value!.Hierarchy.Nodes.First().Identity,token);Check(view.CurrentEvents is null&&events.Items.Count==0&&!open.IsEnabled&&reverse.Items.Count==0&&!openReverse.IsEnabled&&callRows.Items.Count==0&&!callOpen.IsEnabled,"scene switch clears stale event, literal calls and reverse selection");
                 var secondScene=otherSections.First(entry=>entry.Events.NodeReferences.Count>0);
                 var secondNode=secondScene.Events.NodeReferences.First();
                 await view.SelectResourceAsync(secondNode.Key,token);await view.ReadSceneEventsAsync(token);
                 Check(reverse.Items.Count==Math.Min(64,secondNode.Value.Count)&&reverseStatus.Text.Contains("exact stored"),"independent actual scene selected-node reverse list");
                 reverse.SelectedIndex=0;openReverse.RaiseEvent(new RoutedEventArgs(Button.ClickEvent));
                 Check(details.Text.Contains(secondNode.Value[0].Row.Event.Name)&&open.IsEnabled&&ReferenceEquals(inspectorTabs.SelectedItem,eventTab),"independent actual scene reverse navigation selects same event target");
-                await view.UnloadAsync();Check(view.CurrentEvents is null&&targets.Items.Count==0&&reverse.Items.Count==0&&!openReverse.IsEnabled,"unload clears event and reverse data");
+                await view.UnloadAsync();Check(view.CurrentEvents is null&&targets.Items.Count==0&&reverse.Items.Count==0&&!openReverse.IsEnabled&&callRows.Items.Count==0&&!callOpen.IsEnabled,"unload clears event, literal calls and reverse data");
                 Console.WriteLine($"Scene event checks: {passed}");exit=0;
             }catch(Exception e){Console.Error.WriteLine(e);}finally{if(view is not null)await view.DisposeAsync();app.Shutdown(exit);}
         });app.Run();return exit;

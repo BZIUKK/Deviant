@@ -1,4 +1,5 @@
 using System.Numerics;
+using System.Diagnostics;
 using Deviant.Assets;
 using Deviant.Export.Models;
 
@@ -90,7 +91,11 @@ public sealed class NativeModelAnimationFbxInputs : IDisposable
         token.ThrowIfCancellationRequested();
         var reservations = new List<IDisposable>();
         var frames = new SortedDictionary<double, SampledFrame>();
-        string lastMismatch = "";int lastMismatchNode=-1;double lastMismatchFraction=0;
+        string lastMismatch = "";int lastMismatchNode=-1;double lastMismatchFraction=0;bool lastMismatchRotationOnly=false;
+        var orders=new FbxRotationOrder[keys.Length];
+        const int MaximumAlternateNodes=4;
+        int alternateNodes=0;Stopwatch? alternateClock=null;
+        var alternateOrderCandidates=new[]{FbxRotationOrder.Xzy,FbxRotationOrder.Yzx,FbxRotationOrder.Yxz,FbxRotationOrder.Zxy,FbxRotationOrder.Zyx};
         try
         {
             // Keep the native/30Hz base timeline. Higher sampling ceiling permits refinement only where the same error limits require it.
@@ -103,25 +108,38 @@ public sealed class NativeModelAnimationFbxInputs : IDisposable
             for (int i = 1; i < timing.Count; i++) { token.ThrowIfCancellationRequested(); double t = i * (double)timing.Period; AddTime(t); }
             for (long i = 1; i < regularCount; i++) { token.ThrowIfCancellationRequested(); double t = i * step; AddTime(t); }
             if (times.Count > maximumFrames) throw new InvalidDataException("AnimationFbxKeyLimit");
-            SampledFrame? previous = null;
-            Vector3[]? previousEuler = null;
-            // Refine in chronological order with the same branch choices the writer will emit.
-            // Refining from an independently canonical first endpoint can accept a segment
-            // that fails once preceding keys unwrap it.
-            foreach (var time in times)
+            // First try the ordinary XYZ path unchanged. A terminal rotation-only
+            // failure can qualify one fixed alternative order for that exact joint.
+            // Retire the whole attempted timeline and repeat chronological validation;
+            // preceding branch choices must agree with the emitted final channels.
+            while(true)
             {
-                var current = Retain(time);
-                previousEuler = previous is null
-                    ? current.Values.Select(value => value.Euler).ToArray()
-                    : Refine(previous, current, previousEuler!, 0);
-                previous = current;
+                SampledFrame? previous = null;
+                Vector3[]? previousEuler = null;
+                try
+                {
+                    foreach(var time in times)
+                    {
+                        var current=Retain(time);
+                        previousEuler=previous is null
+                            ? current.Values.Select((value,node)=>Euler(value,node)).ToArray()
+                            : Refine(previous,current,previousEuler!,0);
+                        previous=current;
+                    }
+                    break;
+                }
+                catch(RetryRotationOrder)
+                {
+                    for(int i=reservations.Count-1;i>=0;i--)reservations[i].Dispose();
+                    reservations.Clear();frames.Clear();
+                }
             }
             var tracks = new FbxJointAnimationTrack[keys.Length];
             for (int node = 0; node < keys.Length; node++)
             {
                 token.ThrowIfCancellationRequested();
                 tracks[node] = new(keys[node], Array.AsReadOnly(frames.Values.Select(frame =>
-                    new FbxJointAnimationKey(frame.Time, frame.Transforms[node])).ToArray()));
+                    new FbxJointAnimationKey(frame.Time, frame.Transforms[node])).ToArray())){RotationOrder=orders[node]};
             }
             await skeleton.ValidateSourceRevision(token).ConfigureAwait(false);
             await validateClipSourceRevision(token).ConfigureAwait(false);
@@ -173,11 +191,12 @@ public sealed class NativeModelAnimationFbxInputs : IDisposable
                 for (int sampleIndex = 1; sampleIndex < 16; sampleIndex++)
                 {
                     double fraction=sampleIndex/16d;
+                    if(alternateNodes>0&&alternateClock!.Elapsed>=TimeSpan.FromSeconds(20))throw new InvalidDataException("AnimationFbxInterpolationTolerance: Alternate rotation-order work limit.");
                     var actual = Sample(first.Time + (last.Time - first.Time) * fraction);
                     for (int node = 0; node < keys.Length; node++)
                     {
                         var a = first.Values[node]; var b = last.Values[node]; var c = actual.Values[node];
-                        var predicted = FbxEulerContinuity.InterpolateRotation(firstEuler[node],lastEuler[node],fraction);
+                        var predicted = FbxEulerContinuity.InterpolateRotation(firstEuler[node],lastEuler[node],fraction,orders[node]);
                         double rotationError = FbxEulerContinuity.RotationError(predicted, c.Rotation);
                         var translation = AnimationFbxLinearChannels.Measure(a.Translation,b.Translation,c.Translation,fraction);
                         double translationError=translation.Exact;
@@ -185,14 +204,16 @@ public sealed class NativeModelAnimationFbxInputs : IDisposable
                         // Leave a small conservative margin for extrema between the
                         // discrete probes. The public tolerance remains unchanged.
                         const double interpolationSafetyMargin = .95;
-                        if (!double.IsFinite(rotationError) || !double.IsFinite(translationError) || !double.IsFinite(scaleError) ||
-                            rotationError > options.MaximumRotationErrorRadians * interpolationSafetyMargin ||
-                            translationError > options.MaximumTranslationError * interpolationSafetyMargin ||
-                            scaleError > options.MaximumScaleError * interpolationSafetyMargin ||
+                        bool rotationFailed=!double.IsFinite(rotationError)||rotationError>options.MaximumRotationErrorRadians*interpolationSafetyMargin;
+                        bool linearFailed=!double.IsFinite(translationError)||!double.IsFinite(scaleError)||
+                            translationError>options.MaximumTranslationError*interpolationSafetyMargin||
+                            scaleError>options.MaximumScaleError*interpolationSafetyMargin||
                             !double.IsFinite(translation.Rounded)||!double.IsFinite(scale.Rounded)||
-                            translation.Rounded>options.MaximumTranslationError||scale.Rounded>options.MaximumScaleError)
+                            translation.Rounded>options.MaximumTranslationError||scale.Rounded>options.MaximumScaleError;
+                        if(rotationFailed||linearFailed)
                         {
                             lastMismatchNode=node;lastMismatchFraction=fraction;
+                            lastMismatchRotationOnly=rotationFailed&&double.IsFinite(rotationError)&&!linearFailed;
                             lastMismatch = FormattableString.Invariant($"joint {keys[node]}, seconds {first.Time:G9}..{last.Time:G9}, fraction {fraction:G3}, rotation {rotationError:G9} rad, translation {translationError:G9}, scale {scaleError:G9}, final-rounded T/S {translation.Rounded:G9}/{scale.Rounded:G9}; refinement guard 95% of tolerance");
                             matches = false; break;
                         }
@@ -204,10 +225,25 @@ public sealed class NativeModelAnimationFbxInputs : IDisposable
             Vector3[] Refine(SampledFrame first, SampledFrame last, Vector3[] firstEuler, int depth)
             {
                 var lastEuler = last.Values.Select((value,node) =>
-                    FbxEulerContinuity.NearestEquivalent(value.Euler,firstEuler[node])).ToArray();
+                    FbxEulerContinuity.NearestEquivalent(Euler(value,node),firstEuler[node],orders[node])).ToArray();
                 if (SegmentMatches(first,last,firstEuler,lastEuler)) return lastEuler;
                 if (depth >= 16 || last.Time - first.Time <= 1d / options.MaximumSamplesPerSecond)
                 {
+                    if(lastMismatchRotationOnly&&lastMismatchNode>=0&&orders[lastMismatchNode]==FbxRotationOrder.Xyz&&alternateNodes<MaximumAlternateNodes)
+                    {
+                        int failed=lastMismatchNode;
+                        alternateClock??=Stopwatch.StartNew();
+                        foreach(var candidate in alternateOrderCandidates)
+                        {
+                            token.ThrowIfCancellationRequested();
+                            if(alternateClock.Elapsed>=TimeSpan.FromSeconds(20))break;
+                            if(QualifyAlternate(failed,candidate))
+                            {
+                                orders[failed]=candidate;alternateNodes++;
+                                throw new RetryRotationOrder();
+                            }
+                        }
+                    }
                     if(AnimationFbxFailureDiagnostics.IsActive&&lastMismatchNode>=0)
                     {
                         int n=lastMismatchNode;
@@ -220,6 +256,68 @@ public sealed class NativeModelAnimationFbxInputs : IDisposable
                 var middleEuler = Refine(first, middle, firstEuler, depth + 1);
                 return Refine(middle, last, middleEuler, depth + 1);
             }
+            Vector3 Euler(LocalTrs value,int node)
+            {
+                if(orders[node]==FbxRotationOrder.Xyz)return value.Euler;
+                var e=FbxEulerContinuity.ToCanonical(value.Rotation,orders[node]);
+                if(FbxEulerContinuity.RotationError(FbxEulerContinuity.ToRotation(e,orders[node]),value.Rotation)>options.MaximumRotationErrorRadians)
+                    throw new InvalidDataException("AnimationFbxEulerInvalid");
+                return e;
+            }
+
+            bool QualifyAlternate(int node,FbxRotationOrder order)
+            {
+                // A candidate is only a bounded whole-joint preflight. The final
+                // full-skeleton sampler rechecks every accepted interval after
+                // the normal timeline is rebuilt with this fixed order.
+                const double guard=.95;
+                int retainedFrames=1;
+                bool WithinTime()=>alternateClock!.Elapsed<TimeSpan.FromSeconds(20);
+                LocalTrs JointAt(double time)
+                {
+                    token.ThrowIfCancellationRequested();
+                    var matrix=binding.LocalPose((float)time)[node];
+                    if(binding.Joints[node].ParentOrdinal is null)matrix*=binding.RootLocalAt((float)time);
+                    return Decompose(matrix);
+                }
+                var first=JointAt(times.Min);
+                var prior=(Time:times.Min,Value:first,Angles:FbxEulerContinuity.ToCanonical(first.Rotation,order));
+                foreach(double t in times.Skip(1))
+                {
+                    var b=JointAt(t);
+                    if(!RefineJoint(prior,t,b,0,out prior))return false;
+                }
+                return true;
+                bool RefineJoint((double Time,LocalTrs Value,Vector3 Angles) a,double t,LocalTrs b,int depth,
+                    out (double Time,LocalTrs Value,Vector3 Angles) result)
+                {
+                    token.ThrowIfCancellationRequested();result=default;
+                    if(!WithinTime())return false;
+                    var e=FbxEulerContinuity.NearestEquivalent(FbxEulerContinuity.ToCanonical(b.Rotation,order),a.Angles,order);
+                    if(FbxEulerContinuity.RotationError(FbxEulerContinuity.ToRotation(e,order),b.Rotation)>options.MaximumRotationErrorRadians)return false;
+                    bool matched=true;
+                    for(int i=1;i<16;i++)
+                    {
+                        if(!WithinTime())return false;
+                        double f=i/16d;var c=JointAt(a.Time+(t-a.Time)*f);
+                        double re=FbxEulerContinuity.RotationError(FbxEulerContinuity.InterpolateRotation(a.Angles,e,f,order),c.Rotation);
+                        var tr=AnimationFbxLinearChannels.Measure(a.Value.Translation,b.Translation,c.Translation,f);
+                        var sc=AnimationFbxLinearChannels.Measure(a.Value.Scale,b.Scale,c.Scale,f);
+                        if(!double.IsFinite(re)||!double.IsFinite(tr.Exact)||!double.IsFinite(sc.Exact)||!double.IsFinite(tr.Rounded)||!double.IsFinite(sc.Rounded)||
+                            re>options.MaximumRotationErrorRadians*guard||tr.Exact>options.MaximumTranslationError*guard||sc.Exact>options.MaximumScaleError*guard||
+                            tr.Rounded>options.MaximumTranslationError||sc.Rounded>options.MaximumScaleError)
+                        {matched=false;break;}
+                    }
+                    if(matched)
+                    {
+                        if(++retainedFrames>maximumFrames)return false;
+                        result=(t,b,e);return true;
+                    }
+                    if(depth>=16||t-a.Time<=1d/options.MaximumSamplesPerSecond)return false;
+                    double mid=(a.Time+t)/2;
+                    return RefineJoint(a,mid,JointAt(mid),depth+1,out var middle)&&RefineJoint(middle,t,b,depth+1,out result);
+                }
+            }
         }
         catch
         {
@@ -227,6 +325,7 @@ public sealed class NativeModelAnimationFbxInputs : IDisposable
             throw;
         }
     }
+    private sealed class RetryRotationOrder:Exception {}
     private sealed record SampledFrame(double Time, SourceTransform[] Transforms, LocalTrs[] Values);
     private readonly record struct LocalTrs(Vector3 Translation, Vector3 Scale, Quaternion Rotation, Vector3 Euler);
     private static bool Positive(double value) => double.IsFinite(value) && value > 0;

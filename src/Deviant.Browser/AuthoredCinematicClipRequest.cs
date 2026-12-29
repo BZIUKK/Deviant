@@ -22,7 +22,7 @@ public sealed class AuthoredCinematicClipRequest
     public string ExportFileLabel=>$"{Safe(Role.DeclarationLabel,$"Catalog {Role.StoredCharacterCatalog!.CatalogId}")} - {ExportClipName}";
     private static string Safe(string? value,string fallback)=>!string.IsNullOrWhiteSpace(value)&&!value.Any(char.IsControl)&&System.Text.Encoding.UTF8.GetByteCount(value)<=1024?value:fallback;
     public static bool CanAttempt(CinematicRegistryRoleEvidence? role,CinematicRigCompatibility? evidence)=>
-        role is {HasStoredCharacterCatalog:true,Model.HasUniqueRigDirectoryCandidate:true}&&evidence is {Status:CinematicRigKeyStatus.PrimaryKeysMatch,TrackFlagsQualified:true,RootRelativeFlag:false,SkeletonIdentity:not null,NodeArrayIdentity:not null};
+        role is {HasStoredCharacterCatalog:true,Model.HasUniqueRigDirectoryCandidate:true}&&evidence is {Status:CinematicRigKeyStatus.PrimaryKeysMatch,TrackFlagsQualified:true,RootRelativeFlag:false,ExternalReference:null,SkeletonIdentity:not null,NodeArrayIdentity:not null};
     public static AuthoredCinematicClipRequest Create(ArchiveSnapshot source,MovieCinematicBulkIndex cinematic,CinematicRegistryRoleIndex registry,CinematicRigCompatibilityIndex compatibility,CinematicActionReference action)
     {
         cinematic.EnsureCurrent(source);registry.EnsureCurrent(source);
