@@ -1,12 +1,15 @@
 using System.Buffers.Binary;
+using System.Text;
 using Deviant.Assets;
 
 namespace Deviant.Formats.Narrative;
 public sealed record CameraBankCommonReference(uint Type,uint Id,byte Trailer,DecodedExtent Extent);
+public sealed record CameraBankStoredPair(uint Type,uint Id,DecodedExtent Extent);
+public sealed record CameraBankFirstZone(string Name,DecodedExtent NameExtent,byte SafeLoadRaw,uint ScriptRawWord,CameraBankStoredPair StoredMPAReference,DecodedExtent PrefixExtent,DecodedExtent RemainingUnknown);
 public sealed record CameraSystemBankHeader(ResourceIdentity Identity,SourceRevision Revision,uint Version,DecodedExtent CommonExtent,
     IReadOnlyList<CameraBankCommonReference> CommonReferences,DecodedExtent LoadExtent,DecodedExtent BankExtent,ulong RawWord290,uint? RawWord2A0,
     int DeclaredZoneEntries,DecodedExtent CountExtent,uint? FirstObjectType,uint? FirstObjectClassCount,DecodedExtent? FirstObjectHeader,
-    DecodedExtent UnqualifiedNestedPayload,DecodedExtent TrailingExtent);
+    DecodedExtent UnqualifiedNestedPayload,DecodedExtent TrailingExtent){public CameraBankFirstZone? FirstZone{get;init;}public string? FirstZoneDiagnostic{get;init;}}
 
 /// <summary>Metadata-only camera-system bank profile. Does not decode nested unframed objects, resolve TagExpression,
 /// identify scene cameras or assert runtime behavior. Raw extents retain access to the source bytes.</summary>
@@ -40,10 +43,30 @@ public static class CameraSystemBankReader
             if(firstType==0||firstClasses is <1 or >64)throw new InvalidDataException("Unqualified first camera bank object header.");
             firstHeader=At(nestedAt,8);}
         token.ThrowIfCancellationRequested();
+        CameraBankFirstZone? firstZone=null;string? firstDiagnostic=null;
+        if(firstType==CameraZoneType&&firstClasses==9)try{firstZone=ReadFirstZone(bytes,identity,nestedAt,end,token);}catch(InvalidDataException e){firstDiagnostic=e.Message;}
         return new(identity,revision,version,At(0,16+common.Length),Array.AsReadOnly(list),At(at,16),At(bankAt,16+bank.Length),raw290,raw2A0,(int)zones,At(countAt,4),
-            firstType,firstClasses,firstHeader,At(nestedAt,end-nestedAt),At(end,storedLength-end));
+            firstType,firstClasses,firstHeader,At(nestedAt,end-nestedAt),At(end,storedLength-end)){FirstZone=firstZone,FirstZoneDiagnostic=firstDiagnostic};
         DecodedExtent At(long offset,long length)=>new(identity,offset,length);
     }
+    private static CameraBankFirstZone ReadFirstZone(ReadOnlySpan<byte> data,ResourceIdentity identity,int start,long end,CancellationToken token)
+    {
+        int at=start+8;Tag(data,ref at,end,"COM_CONT"u8,6);uint refs=BoundedWord(data,ref at,end);
+        if(refs>MaximumCommonReferences)throw new InvalidDataException("Unqualified first-zone common reference count.");
+        RequireZone(data,at,checked((int)refs*9),end);at+=checked((int)refs*9);
+        Tag(data,ref at,end,"LOADCONT"u8,2);Tag(data,ref at,end,"SFE_LOAD"u8,2);RequireZone(data,at,1,end);byte safe=data[at++];
+        Tag(data,ref at,end,"SCPT_DAT"u8,2);uint n=BoundedWord(data,ref at,end);
+        if(n>4096)throw new InvalidDataException("Unqualified first-zone name count.");RequireZone(data,at,(int)n,end);int nameAt=at;string name;
+        try{name=new UTF8Encoding(false,true).GetString(data.Slice(at,(int)n));}catch(DecoderFallbackException){throw new InvalidDataException("Unqualified first-zone name encoding.");}
+        at+=(int)n;uint word=BoundedWord(data,ref at,end);Tag(data,ref at,end,"MPA_CHK_"u8,2);int pairAt=at;uint type=BoundedWord(data,ref at,end),id=BoundedWord(data,ref at,end);
+        Tag(data,ref at,end,"SENT_CHK"u8,16);token.ThrowIfCancellationRequested();
+        return new(name,new(identity,nameAt,n),safe,word,new(type,id,new(identity,pairAt,8)),new(identity,start,at-start),new(identity,at,end-at));
+    }
+    private static void Tag(ReadOnlySpan<byte> data,ref int at,long end,ReadOnlySpan<byte> tag,uint version)
+    {RequireZone(data,at,12,end);if(!data.Slice(at,8).SequenceEqual(tag)||Word(data,at+8)!=version)throw new InvalidDataException($"Unsupported first-zone class at +{at}.");at+=12;}
+    private static uint BoundedWord(ReadOnlySpan<byte> data,ref int at,long end){RequireZone(data,at,4,end);uint v=Word(data,at);at+=4;return v;}
+    private static void RequireZone(ReadOnlySpan<byte> data,int at,int n,long end)
+    {if(at>end-n)throw new InvalidDataException("First-zone prefix exceeds declared bank extent.");Require(data,at,n);}
     private static (long Length,uint Version) Header(ReadOnlySpan<byte> bytes,long total,int at,ReadOnlySpan<byte> tag,uint version)
     {
         Require(bytes,at,16);if(!bytes.Slice(at,8).SequenceEqual(tag)||Word(bytes,at+8)!=version)throw new InvalidDataException($"Unsupported camera bank header at +{at}.");

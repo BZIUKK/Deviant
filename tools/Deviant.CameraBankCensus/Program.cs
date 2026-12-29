@@ -28,6 +28,18 @@ foreach(uint version in new uint[]{9,11})
 Reject(()=>Read(Fixture(10)),"unsupported version");Reject(()=>Read(Fixture(),type:2007),"foreign type");Reject(()=>Read(Fixture(),rev:new SourceRevision("foreign","stamp")),"foreign source revision");
 Reject(()=>Read(Fixture(zones:uint.MaxValue)),"bounded declared count");var malformed=Fixture();BinaryPrimitives.WriteUInt32LittleEndian(malformed.AsSpan(16),uint.MaxValue);Reject(()=>Read(malformed),"malformed required common count");Reject(()=>Read(Fixture()[..^1]),"declared bank extent outside source");
 using(var stop=new CancellationTokenSource()){stop.Cancel();try{CameraSystemBankReader.Read(4254,id,revision,Fixture().Length,Fixture(),stop.Token);throw new InvalidOperationException("cancel missed");}catch(OperationCanceledException){Check(true,"cancellation");}}
+byte[] NamedFirstZone()
+{
+    using var s=new MemoryStream();using var w=new BinaryWriter(s);w.Write(Fixture()[..^4]);
+    void Tag(string tag,uint version){w.Write(Encoding.ASCII.GetBytes(tag));w.Write(version);}
+    Tag("COM_CONT",6);w.Write(0u);Tag("LOADCONT",2);Tag("SFE_LOAD",2);w.Write((byte)0);
+    Tag("SCPT_DAT",2);w.Write(5u);w.Write("INTRO"u8);w.Write(7u);Tag("MPA_CHK_",2);w.Write(4203u);w.Write(uint.MaxValue);
+    Tag("SENT_CHK",16);w.Write(new byte[3]);var result=s.ToArray();BinaryPrimitives.WriteUInt32LittleEndian(result.AsSpan(57),(uint)(result.Length-61));return result;
+}
+var firstZone=Read(NamedFirstZone()).FirstZone??throw new InvalidOperationException("exact first prefix not decoded");
+Check(firstZone.Name=="INTRO"&&firstZone.StoredMPAReference is {Type:4203,Id:uint.MaxValue}&&firstZone.ScriptRawWord==7&&firstZone.RemainingUnknown.Length==3,"exact first-zone name, raw word, pair and unknown tail");
+var malformedZone=NamedFirstZone();malformedZone[85]=0;var partial=Read(malformedZone);
+Check(partial.FirstZone is null&&partial.FirstZoneDiagnostic is not null&&partial.DeclaredZoneEntries==2,"unsupported optional first-zone schema retains bank header");
 if(args.Length==0)return;
 var snapshot=await new ArchiveReader().OpenAsync(args[0]);using var cancel=new CancellationTokenSource(TimeSpan.FromMinutes(2));var budget=new AssetMemoryBudget(512L*1024*1024);
 using(var census=await CameraSystemBankIndex.ReadAsync(snapshot,budget,cancel.Token))
@@ -37,6 +49,8 @@ using(var census=await CameraSystemBankIndex.ReadAsync(snapshot,budget,cancel.To
     Check(census.Candidates==68&&census.Banks.Count==68&&census.Diagnostics.Count==0&&census.Banks.Count(b=>b.Version==11)==67&&census.Banks.Count(b=>b.Version==9)==1,"all68 exact actual camera bank headers");
     Check(census.Banks.Sum(b=>b.DeclaredZoneEntries)==1862&&census.Banks.All(b=>b.FirstObjectType==4203&&b.FirstObjectClassCount==9&&b.UnqualifiedNestedPayload.Length>0&&b.TrailingExtent.Length==0),"actual declared zone collection and all first nested headers; body remains unknown");
     var refs=census.Banks.SelectMany(b=>b.CommonReferences).GroupBy(r=>r.Type).ToDictionary(g=>g.Key,g=>g.Count());Check(refs.Count==3&&refs[19000]==67&&refs[2173]==1&&refs[3]==1,"exact stored common reference counts");
+    Check(census.Banks.Count(b=>b.FirstZone!=null)==68&&census.Banks.Select(b=>b.FirstZone!.Name).Distinct(StringComparer.Ordinal).Count()==50&&census.Banks.All(b=>b.FirstZone!.StoredMPAReference is {Type:4203,Id:uint.MaxValue}),"all68 qualified first-zone names, 50 distinct, exact sentinel pairs");
+    try{census.EnsureCurrent(snapshot with{PhysicalSourceStamp="foreign"});throw new InvalidOperationException("foreign source accepted");}catch(Deviant.Core.ArchiveException error) when(error.Code=="SourceChanged"){Check(true,"foreign census revision rejected");}
     Check(census.PhysicalBytesRead<16*1024*1024&&budget.UsedBytes>0,"bounded metadata reads and retained budget");
 }
 Check(budget.UsedBytes==0,"reservation released");

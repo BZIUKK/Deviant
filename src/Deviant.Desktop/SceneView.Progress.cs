@@ -134,7 +134,7 @@ public partial class SceneView
             total = exportProgress?.Total ?? 0;
             known = total > 0;
         }
-        else if(schemaActive){stage="Indexing scene schema";completed=schemaProgress?.Visited??0;total=schemaProgress?.Total??0;known=total>0;}
+        else if(schemaActive){stage=cameraBankActive?"Indexing camera-system bank headers":"Indexing scene schema";completed=schemaProgress?.Visited??0;total=schemaProgress?.Total??0;known=total>0;}
         else if(sceneEventsActive){stage="Reading scene events";completed=total=0;known=false;}
         else if(linkedScriptsActive){stage=linkedProgress?.Stage??"Indexing linked scripts";completed=linkedProgress?.Completed??0;total=linkedProgress?.Total??0;known=total>0;}
         else if (renderLoadingActive)

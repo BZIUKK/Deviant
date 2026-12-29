@@ -42,7 +42,7 @@ public partial class SceneView
         catch(Exception error){SceneSchemaStatus.Text=$"Schema census unavailable: {error.Message}";}
         finally{candidate?.Dispose();schemaActive=false;schemaProgress=null;UpdateSchemaButtons();UpdateLoadingProgress();}
     }
-    private async Task CancelSchemaAsync(bool release=false){schemaCancellation?.Cancel();try{await schemaTask;}catch(OperationCanceledException){}if(release)ReleaseSchemaIndex();}
+    private async Task CancelSchemaAsync(bool release=false){schemaCancellation?.Cancel();try{await schemaTask;}catch(OperationCanceledException){}if(release){ReleaseSchemaIndex();ReleaseCameraBanks();}}
     private void ReleaseSchemaIndex()
     {
         schemaIndex?.Dispose();schemaIndex=null;schemaFiltered=[];schemaPage=0;if(SceneSchemaRows is null)return;SceneSchemaRows.ItemsSource=null;SceneSchemaDetails.Text="";SceneSchemaStatus.Text="Index the archive's exact scene-root class profiles on demand.";UpdateSchemaButtons();
@@ -53,7 +53,7 @@ public partial class SceneView
         schemaFiltered=schemaIndex?.Rows.Select(r=>new SchemaRow(r)).Where(r=>term.Length==0||r.Label.Contains(term,StringComparison.OrdinalIgnoreCase)||r.Value.Profile.Decoder.Contains(term,StringComparison.OrdinalIgnoreCase)).ToArray()??[];schemaPage=0;ShowSchemaPage();
     }
     private void ShowSchemaPage(){SceneSchemaRows.ItemsSource=schemaFiltered.Skip(schemaPage*SchemaPageSize).Take(SchemaPageSize).ToArray();SceneSchemaRange.Text=$"{(schemaFiltered.Length==0?0:schemaPage*SchemaPageSize+1)}–{Math.Min((schemaPage+1)*SchemaPageSize,schemaFiltered.Length)} / {schemaFiltered.Length}";UpdateSchemaButtons();}
-    private void UpdateSchemaButtons(){if(IndexSceneSchemaButton is null||SceneSchemaNext is null)return;IndexSceneSchemaButton.IsEnabled=session is not null&&!schemaActive&&schemaIndex is null;CancelSceneSchemaButton.IsEnabled=schemaActive;SceneSchemaPrevious.IsEnabled=schemaPage>0;SceneSchemaNext.IsEnabled=(schemaPage+1)*SchemaPageSize<schemaFiltered.Length;}
+    private void UpdateSchemaButtons(){if(IndexSceneSchemaButton is null||SceneSchemaNext is null)return;IndexSceneSchemaButton.IsEnabled=session is not null&&!schemaActive&&schemaIndex is null;CancelSceneSchemaButton.IsEnabled=schemaActive;SceneSchemaPrevious.IsEnabled=schemaPage>0;SceneSchemaNext.IsEnabled=(schemaPage+1)*SchemaPageSize<schemaFiltered.Length;UpdateCameraBankButtons();}
     private async void IndexSceneSchema_Click(object sender,RoutedEventArgs e)=>await ReadGlobalSceneSchemaAsync();
     private void CancelSceneSchema_Click(object sender,RoutedEventArgs e)=>schemaCancellation?.Cancel();
     private void SceneSchemaSearch_Changed(object sender,TextChangedEventArgs e)=>FilterSchemaRows();

@@ -5,12 +5,19 @@ using Deviant.Formats.Narrative;
 namespace Deviant.Browser;
 public sealed class CameraSystemBankCensus:IDisposable
 {
-    private readonly AssetMemoryBudget.Reservation retained;
-    internal CameraSystemBankCensus(SourceRevision revision,int candidates,IReadOnlyList<CameraSystemBankHeader> banks,long bytes,IReadOnlyList<string> diagnostics,AssetMemoryBudget.Reservation retained)
-    {Revision=revision;Candidates=candidates;Banks=banks;PhysicalBytesRead=bytes;Diagnostics=diagnostics;this.retained=retained;}
+    private readonly AssetMemoryBudget.Reservation retained;private readonly ArchiveSnapshot source;private readonly HashSet<uint> packages;private bool disposed;
+    internal CameraSystemBankCensus(ArchiveSnapshot source,HashSet<uint> packages,SourceRevision revision,int candidates,IReadOnlyList<CameraSystemBankHeader> banks,long bytes,IReadOnlyList<string> diagnostics,AssetMemoryBudget.Reservation retained)
+    {this.source=source;this.packages=packages;Revision=revision;Candidates=candidates;Banks=banks;PhysicalBytesRead=bytes;Diagnostics=diagnostics;this.retained=retained;}
     public SourceRevision Revision{get;}public int Candidates{get;}public IReadOnlyList<CameraSystemBankHeader> Banks{get;}
     public long PhysicalBytesRead{get;}public IReadOnlyList<string> Diagnostics{get;}
-    public void Dispose()=>retained.Dispose();
+    public void EnsureCurrent(ArchiveSnapshot expected)
+    {
+        ObjectDisposedException.ThrowIf(disposed,this);
+        var provider=new FileRevisionProvider();
+        if(expected.IndexContentId!=Revision.IndexContentId||expected.PhysicalSourceStamp!=Revision.PhysicalSourceStamp||provider.Capture(source.IndexPath)!=source.IndexStamp||
+            source.Volumes.Where(v=>packages.Contains(v.Package)).Any(v=>provider.Capture(v.FilePath)!=v.Stamp))throw new ArchiveException("SourceChanged","Camera bank source changed.");
+    }
+    public void Dispose(){if(disposed)return;disposed=true;retained.Dispose();}
 }
 
 /// <summary>Opt-in exact camera bank metadata; bounded source prefixes, no raw asset copies or disk caches.</summary>
@@ -56,7 +63,7 @@ public static class CameraSystemBankIndex
         }
         token.ThrowIfCancellationRequested();
         var packages=rows.Select(r=>r.Package).ToHashSet();if(provider.Capture(snapshot.IndexPath)!=snapshot.IndexStamp||snapshot.Volumes.Where(v=>packages.Contains(v.Package)).Any(v=>provider.Capture(v.FilePath)!=v.Stamp))throw new ArchiveException("SourceChanged","Camera bank source changed.");
-        return new(revision,rows.Length,banks.AsReadOnly(),bytes,diagnostics.AsReadOnly(),retained);
+        return new(snapshot,packages,revision,rows.Length,banks.AsReadOnly(),bytes,diagnostics.AsReadOnly(),retained);
         }catch{retained.Dispose();throw;}
     }
 }
