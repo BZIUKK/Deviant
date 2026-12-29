@@ -27,12 +27,17 @@ public sealed class SceneNativeSchemaIndex:IDisposable
     public SourceRevision Revision{get;}public int Candidates{get;}public int QualifiedSections=>Sections.Count;
     public long Frames{get;}public long PhysicalBytesRead{get;}public IReadOnlyList<SceneSchemaCensusRow> Rows{get;}
     public IReadOnlyList<SceneSchemaSectionReceipt> Sections{get;}public IReadOnlyList<string> Diagnostics{get;}
+    public ParticleProfileCensus? ParticleCoverage=>particleCensus;
+    public IReadOnlyList<ParticleEmitterIndexRow> ParticleRows{get;private set;}=[];
+    public long ParticleInstancePrefixCount=>Rows.Where(r=>r.Profile.Key.NativeType==2220&&r.Profile.Key.Chain=="COM_CONT:6/LOADCONT:2/ENTITY  :7/PEMITINS:1"&&r.Profile.Key.DeclaredClasses==4&&r.Profile.Key.ObservedClasses==4).Sum(r=>r.Instances);
     private SceneNativeSchemaIndex(ArchiveSnapshot snapshot,FileStamp depStamp,HashSet<uint> packages,int candidates,long frames,long physical,
         IReadOnlyList<SceneSchemaCensusRow> rows,IReadOnlyList<SceneSchemaSectionReceipt> sections,IReadOnlyList<string> diagnostics,AssetMemoryBudget.Reservation retained)
     {this.snapshot=snapshot;dependencyStamp=depStamp;this.packages=packages;Candidates=candidates;Frames=frames;PhysicalBytesRead=physical;Rows=rows;Sections=sections;Diagnostics=diagnostics;this.retained=retained;Revision=new(snapshot.IndexContentId,snapshot.PhysicalSourceStamp);}
     private sealed class CountRow(SceneNativeSchemaProfile profile){public SceneNativeSchemaProfile Profile=profile;public long Instances;public int Scenes;public List<SceneSchemaExample> Examples=[];}
     public static Task<SceneNativeSchemaIndex> ReadAsync(ArchiveSnapshot snapshot,AssetMemoryBudget budget,CancellationToken token=default,IProgress<SceneSchemaCensusProgress>? progress=null)
         =>ReadCoreAsync(snapshot,budget,token,progress,false,false);
+    public static Task<SceneNativeSchemaIndex> ReadParticleIndexAsync(ArchiveSnapshot snapshot,AssetMemoryBudget budget,CancellationToken token=default,IProgress<SceneSchemaCensusProgress>? progress=null)
+        =>ReadCoreAsync(snapshot,budget,token,progress,true,false);
     public static async Task<ParticleProfileCensus> VerifyParticleProfilesAsync(ArchiveSnapshot snapshot,AssetMemoryBudget budget,CancellationToken token=default,IProgress<SceneSchemaCensusProgress>? progress=null)
     {using var index=await ReadCoreAsync(snapshot,budget,token,progress,true,false).ConfigureAwait(false);return index.particleCensus!;}
     public static async Task<LightProfileCensus> VerifyLightProfilesAsync(ArchiveSnapshot snapshot,AssetMemoryBudget budget,CancellationToken token=default,IProgress<SceneSchemaCensusProgress>? progress=null)
@@ -56,7 +61,7 @@ public sealed class SceneNativeSchemaIndex:IDisposable
         }
         if(owners.Count>MaximumRoots)throw new InvalidDataException("Scene schema root count exceeds bound.");
         var entries=new Dictionary<SceneNativeSchemaKey,CountRow>();var sections=new List<SceneSchemaSectionReceipt>();var diagnostics=new List<string>();var packages=new HashSet<uint>();long frames=0;
-        using var scratch=budget.Reserve(8L*1024*1024,"scene schema streamed prefix scratch and summaries");
+        using var scratch=budget.Reserve(8L*1024*1024+(verifyParticles?8L*1024*1024:0),"scene schema streamed prefix scratch and summaries");
         using var pinned=ArchiveSourceSession.Acquire(snapshot,(size,category)=>budget.Reserve(size,category));var resolver=new ArchiveResourceResolver(snapshot);
         var particleTotals=verifyParticles?new ParticleTotals():null;var lights=verifyLights?new LightTotals():null;var cameras=verifyCameras?new CameraTotals():null;int visited=0;
         foreach(int ord in owners.OrderBy(o=>snapshot.Records[o].Package).ThenBy(o=>snapshot.Records[o].Offset))
@@ -91,17 +96,20 @@ public sealed class SceneNativeSchemaIndex:IDisposable
         }
         token.ThrowIfCancellationRequested();progress?.Report(new(owners.Count,owners.Count));
         var rows=entries.Values.Select(e=>new SceneSchemaCensusRow(e.Profile,e.Instances,e.Scenes,e.Examples.AsReadOnly())).OrderByDescending(e=>e.Instances).ThenBy(e=>e.Profile.Key.NativeType).ToArray();
-        var memory=budget.Reserve(checked(4096L+rows.Length*2048L+sections.Count*256L+diagnostics.Sum(s=>256L+s.Length*2L)),"scene schema retained summary");
+        var particleRows=particleTotals is null?Array.Empty<ParticleEmitterIndexRow>():SceneParticleIndex.Join(particleTotals.Frames);
+        var memory=budget.Reserve(checked(4096L+rows.Length*2048L+sections.Count*256L+diagnostics.Sum(s=>256L+s.Length*2L)+
+            (particleTotals?.Frames.Count??0)*1024L+particleRows.Count*256L),"scene schema retained summary");
         var index=new SceneNativeSchemaIndex(snapshot,stamp,packages,owners.Count,frames,physical,Array.AsReadOnly(rows),sections.AsReadOnly(),diagnostics.AsReadOnly(),memory);
-        if(particleTotals is not null)index.particleCensus=particleTotals.Result(physical,diagnostics);if(lights is not null)index.lightCensus=lights.Result(physical,diagnostics);if(cameras is not null)index.cameraCensus=cameras.Result(physical,diagnostics);
+        if(particleTotals is not null){index.particleCensus=particleTotals.Result(physical,diagnostics);index.ParticleRows=particleRows;}if(lights is not null)index.lightCensus=lights.Result(physical,diagnostics);if(cameras is not null)index.cameraCensus=cameras.Result(physical,diagnostics);
         try{index.EnsureCurrent(snapshot);return index;}catch{index.Dispose();throw;}
     }
     private sealed class ParticleTotals
     {
         public int Sections,Emitters,QualifiedEmitters,Shapes,QualifiedShapes,ExactShapeLinks,ExactShaderLinks,AbsentShapeLinks,AbsentShaderLinks,OtherShapeLinks,OtherShaderLinks,UnknownSuffixes;
         private readonly List<string> diagnostics=[];
+        public readonly List<ParticleIndexFrame> Frames=[];
         public void Note(string message){if(diagnostics.Count<4096)diagnostics.Add(message);}
-        public void Add(ParticleTotals p){if(p.Emitters+p.Shapes>0)Sections++;Emitters+=p.Emitters;QualifiedEmitters+=p.QualifiedEmitters;Shapes+=p.Shapes;QualifiedShapes+=p.QualifiedShapes;ExactShapeLinks+=p.ExactShapeLinks;ExactShaderLinks+=p.ExactShaderLinks;AbsentShapeLinks+=p.AbsentShapeLinks;AbsentShaderLinks+=p.AbsentShaderLinks;OtherShapeLinks+=p.OtherShapeLinks;OtherShaderLinks+=p.OtherShaderLinks;UnknownSuffixes+=p.UnknownSuffixes;foreach(var d in p.diagnostics)Note(d);}
+        public void Add(ParticleTotals p){if(Frames.Count>SceneParticleIndex.MaximumFrames-p.Frames.Count)throw new InvalidDataException("Particle index census frame cap.");Frames.AddRange(p.Frames);if(p.Emitters+p.Shapes>0)Sections++;Emitters+=p.Emitters;QualifiedEmitters+=p.QualifiedEmitters;Shapes+=p.Shapes;QualifiedShapes+=p.QualifiedShapes;ExactShapeLinks+=p.ExactShapeLinks;ExactShaderLinks+=p.ExactShaderLinks;AbsentShapeLinks+=p.AbsentShapeLinks;AbsentShaderLinks+=p.AbsentShaderLinks;OtherShapeLinks+=p.OtherShapeLinks;OtherShaderLinks+=p.OtherShaderLinks;UnknownSuffixes+=p.UnknownSuffixes;foreach(var d in p.diagnostics)Note(d);}
         public ParticleProfileCensus Result(long bytes,IReadOnlyList<string> rootDiagnostics)=>new(Sections,Emitters,QualifiedEmitters,Shapes,QualifiedShapes,ExactShapeLinks,ExactShaderLinks,AbsentShapeLinks,AbsentShaderLinks,OtherShapeLinks,OtherShaderLinks,UnknownSuffixes,bytes,Array.AsReadOnly(rootDiagnostics.Concat(diagnostics).Take(4096).ToArray()));
     }
     private sealed class LightTotals
@@ -130,7 +138,9 @@ public sealed class SceneNativeSchemaIndex:IDisposable
         if(!dh.AsSpan(0,8).SequenceEqual("DC_DATA "u8)||v is not (22 or 23))throw new InvalidDataException("Unqualified DC_DATA header.");
         long at=dataAt+16,end=checked(at+size);if(end>source.Length||source.Direct&&end!=source.Length)throw new InvalidDataException("Invalid DC_DATA extent.");
         var nativePairs=particles is null&&lights is null&&cameras is null?null:new Dictionary<(uint,uint),int>();
-        if(nativePairs is not null)for(int i=0;i<count;i++){var pair=(Word(directory,i*8),Word(directory,i*8+4));nativePairs[pair]=nativePairs.GetValueOrDefault(pair)+1;}
+        var nativePositions=particles is null?null:new Dictionary<(uint,uint),int>();
+        if(nativePairs is not null)for(int i=0;i<count;i++){var pair=(Word(directory,i*8),Word(directory,i*8+4));nativePairs[pair]=nativePairs.GetValueOrDefault(pair)+1;
+            if(nativePositions is not null&&pair.Item1 is 2002 or 2019 or 2020 or 2133)nativePositions.TryAdd(pair,i);}
         int environments=0;bool qualifiedEnvironment=false;var summaries=new Dictionary<SceneNativeSchemaKey,Local>();
         for(int i=0;i<count;i++)
         {
@@ -142,6 +152,10 @@ public sealed class SceneNativeSchemaIndex:IDisposable
             if(particles is not null&&type is SceneParticleReader.EmitterType or SceneParticleReader.ShapeType)
             {
                 if(type==SceneParticleReader.EmitterType)particles.Emitters++;else particles.Shapes++;
+                if(particles.Frames.Count>=SceneParticleIndex.MaximumFrames)throw new InvalidDataException("Particle index census frame cap.");
+                var memberIdentity=identity with{MemberPath=$"dc-object/{i}/{type}/{native}"};
+                bool uniqueSource=nativePairs!.GetValueOrDefault((type,native))==1;
+                var captured=new ParticleIndexFrame(memberIdentity,type,native,new(identity,at,payload),false,uniqueSource,null,null,null,null,null,null,0);
                 try
                 {
                     if(payload>16*1024*1024)throw new InvalidDataException("Particle frame exceeds selected payload bound.");
@@ -152,10 +166,21 @@ public sealed class SceneNativeSchemaIndex:IDisposable
                     var decoded=SceneParticleReader.Read(member,revision,token);if(decoded.UnknownBytes.Length>0)particles.UnknownSuffixes++;
                     var reference=type==SceneParticleReader.EmitterType?decoded.References.Single(r=>r.NativeObjectOffset==0x468):decoded.References.Single(r=>r.NativeObjectOffset==0x220);
                     bool unique=nativePairs!.GetValueOrDefault((reference.Type,reference.Id))==1;
+                    var relation=SceneParticleIndex.Resolve(identity,reference.Type,reference.Id,type==SceneParticleReader.EmitterType?SceneParticleReader.ShapeType:2133,nativePairs!,nativePositions!);
+                    ParticleIndexLink? node=null;
+                    if(type==SceneParticleReader.EmitterType&&new SceneEntityReader().TryRead(member,out var entity,out _,token)&&entity is not null)
+                    {
+                        int pos=checked((int)(entity.FieldExtents["Node"].Offset-at));
+                        node=SceneParticleIndex.Resolve(identity,Word(content,pos),Word(content,pos+4),NodeRecordReader.NativeType,nativePairs!,nativePositions!);
+                    }
+                    float? Field(string label)=>decoded.Fields.SingleOrDefault(f=>f.Name==label)?.Float;
+                    captured=captured with{Qualified=true,Node=node,Relation=relation,LifeTime=Field("LifeTime"),WindStrength=Field("WindStrength"),
+                        SpawnVel=Field("SpawnVel"),MaxParticleSize=Field("MaxParticleSize"),UnknownBytes=decoded.UnknownBytes.Length};
                     if(type==SceneParticleReader.EmitterType){particles.QualifiedEmitters++;if(reference.Type==0&&reference.Id==0)particles.AbsentShapeLinks++;else if(reference.Type==SceneParticleReader.ShapeType&&unique)particles.ExactShapeLinks++;else{particles.OtherShapeLinks++;particles.Note($"Scene {identity.Ordinal} emitter {native}: shape {reference.Type}/{reference.Id} missing, foreign or ambiguous.");}}
                     else {particles.QualifiedShapes++;if(reference.Type==0&&reference.Id==0)particles.AbsentShaderLinks++;else if(reference.Type==2133&&unique)particles.ExactShaderLinks++;else{particles.OtherShaderLinks++;particles.Note($"Scene {identity.Ordinal} shape {native}: shader {reference.Type}/{reference.Id} missing, other or ambiguous.");}}
                 }
                 catch(InvalidDataException error) when(!error.Message.Contains("census",StringComparison.OrdinalIgnoreCase)&&!error.Message.Contains("cap",StringComparison.OrdinalIgnoreCase)){particles.Note($"Scene {identity.Ordinal} particle {type}/{native}: {error.Message}");}
+                particles.Frames.Add(captured);
             }
             if(lights is not null&&SceneLightReader.IsLightType(type))
             {

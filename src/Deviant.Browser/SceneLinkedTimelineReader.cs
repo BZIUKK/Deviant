@@ -101,11 +101,26 @@ public static class SceneLinkedTimelineReader
             actions=checked(actions+document.Actions.Count);
             if(actions>MaximumActions)throw new InvalidDataException("Selected script exceeds the timeline action summary cap.");
             var summaries=document.Actions.Select(a=>new SceneLinkedTimelineAction(FriendlyKind(a.ClassId),
-                SafeText(a.InvokeFxEvent?.FXEventName,512)??SafeText(a.InvokeFxEvent?.FXFullPath,512)??SafeText(a.CameraSystemEvent?.TagExpressionText??a.ScriptTop?.StringId??a.StoredScriptName,512),a.StoredStart,a.StoredEnd)).ToArray();
+                ShotDisplay(a.Shot)??ClothDisplay(a.ClothState)??SafeText(a.InvokeFxEvent?.FXEventName,512)??SafeText(a.InvokeFxEvent?.FXFullPath,512)??SafeText(a.CameraSystemEvent?.TagExpressionText??a.ScriptTop?.StringId??a.StoredScriptName,512),a.StoredStart,a.StoredEnd)).ToArray();
             lists.Add(new(p,document.ListEnd,SafeText(document.StoredMovieName,65536),document.ListSha256,
                 document.DeclaredActionCount,summaries,document.Complete));
         }
         token.ThrowIfCancellationRequested();return(lists.AsReadOnly(),rejected);
+    }
+    private static string? ShotDisplay(MovieShotAction? value)
+    {
+        if(value is null)return null;
+        if(value.Shots.Count==0)return "No stored shot entries";
+        var shot=value.Shots[0];string name=SafeText(shot.Primary.Name,256)??"Unnamed shot";
+        int keys=shot.Primary.Curves.Sum(c=>c.Keys.Count);
+        return $"{name} ({shot.Primary.Curves.Count} channels, {keys} keys; {shot.Secondary.Count} secondary groups)"+
+            (value.Shots.Count>1?$" + {value.Shots.Count-1} other entries":"");
+    }
+    private static string? ClothDisplay(MovieClothState? value)
+    {
+        if(value is null)return null;
+        var setup=SafeText(value.Setup,256);var state=SafeText(value.State,256);
+        return setup is null?state:state is null?setup:setup+" / "+state;
     }
     private static string? SafeText(string? text,int cap)
     {
@@ -115,7 +130,7 @@ public static class SceneLinkedTimelineReader
     private static string FriendlyKind(uint id)=>id switch
     {
         0xfba=>"Animation",0x10bf=>"Go to movie condition",0xfd8=>"Time control",
-        0xfbd=>"Sound",0x1195=>"Script marker",0x10f7=>"Script condition",0x1250=>"Parameter control",0xff7=>"Camera system event",0x1240=>"FX event",
+        0xfbd=>"Sound",0x1195=>"Script marker",0x10f7=>"Script condition",0x1250=>"Parameter control",0xff7=>"Camera system event",0x1240=>"FX event",0x1030=>"Cloth state",0xfbc=>"Shot",
         _=>"Stored action"
     };
 }

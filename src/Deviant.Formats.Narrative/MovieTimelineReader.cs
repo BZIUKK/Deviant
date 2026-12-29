@@ -24,6 +24,19 @@ public sealed record MovieCameraSystemEvent(ReadOnlyMemory<byte> TagExpression,s
 public sealed record MovieInvokeFxEvent(ulong TargetKey,ReadOnlyMemory<byte> FXEventNameBytes,string? FXEventName,
     MovieTypedReference StoredPair,ReadOnlyMemory<byte> UnknownTextBytes,string? UnknownText,
     ReadOnlyMemory<byte> FXFullPathBytes,string? FXFullPath,int PayloadOffset);
+public sealed record MovieClothState(ulong EntityKey,int StoredDurationRaw,uint FadeInDurationRaw,
+    ReadOnlyMemory<byte> SetupBytes,string? Setup,ReadOnlyMemory<byte> StateBytes,string? State,
+    uint ExecutionRaw,float FadeInDistance,int PayloadOffset);
+public sealed record MovieShotCurve(byte PresentRaw,ReadOnlyMemory<byte> NameBytes,string? Name,IReadOnlyList<MovieCurveKey> Keys);
+public sealed record MovieShotCurveBlock(byte PresentRaw,ReadOnlyMemory<byte> IdentifierBytes,string? Identifier,
+    ReadOnlyMemory<byte> NameBytes,string? Name,IReadOnlyList<MovieShotCurve> Curves);
+public sealed record MovieShotSecondary(MovieShotCurveBlock CurveBlock,byte HelperVersion,IReadOnlyList<ulong> RawThreeKeys,
+    byte RawFlag,uint RawWord,IReadOnlyList<ulong> RawKeys,IReadOnlyList<float> RawFirstSixFloats,byte RawMiddleFlag,
+    IReadOnlyList<float> RawNextNineFloats,byte RawFinalFlag1,byte RawFinalFlag2,ulong RawFinalKey);
+public sealed record MovieShotEntry(ulong RawKey1,ulong RawKey2,MovieShotCurveBlock Primary,byte HelperVersion,
+    byte RawFlag1,byte RawFlag2,IReadOnlyList<MovieShotSecondary> Secondary,IReadOnlyList<uint> RawFourWords,
+    ulong RawKey,uint RawWord,IReadOnlyList<ulong> RawKeys);
+public sealed record MovieShotAction(byte OptionalShotRaw,IReadOnlyList<MovieShotEntry> Shots,int PayloadOffset);
 public sealed record MovieTimelineBlock(int Index,int Offset,uint? ClassId,uint? Sections,string Diagnostic);
 public sealed record MovieTimelineAction(int Index,int StartOffset,int EndOffset,uint ClassId,string NativeClass,
     uint SectionCount,float StoredStart,float StoredMiddleUnknown,float StoredEnd,
@@ -37,6 +50,8 @@ public sealed record MovieTimelineAction(int Index,int StartOffset,int EndOffset
     public MovieParameterControl? ParameterControl { get; init; }
     public MovieCameraSystemEvent? CameraSystemEvent { get; init; }
     public MovieInvokeFxEvent? InvokeFxEvent { get; init; }
+    public MovieClothState? ClothState { get; init; }
+    public MovieShotAction? Shot { get; init; }
     // The role of the second alias varies; preserve both values without assuming scene or attachment semantics.
     public MovieAnimationAliasKeys? StoredAliasKeys { get; init; }
     // ANIM v15 runtime+0x118, named MotionGraphSource by the native property writer.
@@ -56,7 +71,7 @@ public sealed record MovieTimelineDocument(int MovieOffset,int ListOffset,int Li
 /// <summary>
 /// Exact contiguous MOV_MISC v7/MOV_ELEM v1 subset, no tag scans.
 /// Qualified native classes: MOVIE_PLAY_ANIM_ACTION, MOVIE_GO_TO_MOVIE_CONDITION, TIME_CONTROL_ACTION,
-/// PLAY_SCRIPT_TOP, MOVIE_SCRIPT_CONDITION, PLAY_PARAMETER_CONTROL_ACTION, MOVIE_EVENT_CAMERA_SYSTEM helper3, TYPE_INVOKE_FX_EVENT_ACTION v4, and the qualified empty nested-curve subset of MOVIE_PLAY_SOUND_ACTION.
+/// PLAY_SCRIPT_TOP, MOVIE_SCRIPT_CONDITION, PLAY_PARAMETER_CONTROL_ACTION, MOVIE_EVENT_CAMERA_SYSTEM helper3, TYPE_INVOKE_FX_EVENT_ACTION v4, CLOTH_STATE_ACTION v3, MOVIE_PLAY_SHOT_ACTION helper7/11, and the qualified empty nested-curve subset of MOVIE_PLAY_SOUND_ACTION.
 /// Serialized field widths proven by native callbacks; middle field/sentinels and
 /// time units are not asserted. No playback semantics or unknown-class skipping.
 /// </summary>
@@ -145,6 +160,8 @@ public sealed class MovieTimelineReader
                 0x1250 when sections==6=>"PLAY_PARAMETER_CONTROL_ACTION",
                 0xff7 when sections==6=>"MOVIE_EVENT_CAMERA_SYSTEM",
                 0x1240 when sections==6=>"TYPE_INVOKE_FX_EVENT_ACTION",
+                0x1030 when sections==6=>"CLOTH_STATE_ACTION",
+                0xfbc when sections==6=>"MOVIE_PLAY_SHOT_ACTION",
                 _=>throw new InvalidDataException($"Unsupported movie action class 0x{cls:X} / {sections} sections at byte {start}.")
         };
         c.Tag("COM_CONT"u8,6);c.Zero(4,"nested COM_CONT references");
@@ -164,12 +181,98 @@ public sealed class MovieTimelineReader
         var parameterControl=cls==0x1250?ReadParameterControl(c,token):null;
         var cameraEvent=cls==0xff7?ReadCameraSystemEvent(c):null;
         var fxEvent=cls==0x1240?ReadInvokeFxEvent(c):null;
+        var clothState=cls==0x1030?ReadClothState(c):null;
+        var shot=cls==0xfbc?ReadShot(c,token):null;
         var dur=to-from;
         float? duration=from>=0&&to>=from&&float.IsFinite(dur)?dur:null;
         return new(index,start,c.Position,cls,label,sections,from,middle,to,duration,animation?.Reference,
                 data.AsMemory(start,c.Position-start))
-                {StoredScriptName=scriptName,StoredAliasKeys=animation?.Keys,MotionGraphSource=animation?.Graph,MotionGraphSourceOffset=animation?.GraphOffset,TimeControl=timeControl,SoundControl=soundControl,ScriptTop=scriptTop,ScriptCondition=scriptCondition,ParameterControl=parameterControl,CameraSystemEvent=cameraEvent,InvokeFxEvent=fxEvent};
+                {StoredScriptName=scriptName,StoredAliasKeys=animation?.Keys,MotionGraphSource=animation?.Graph,MotionGraphSourceOffset=animation?.GraphOffset,TimeControl=timeControl,SoundControl=soundControl,ScriptTop=scriptTop,ScriptCondition=scriptCondition,ParameterControl=parameterControl,CameraSystemEvent=cameraEvent,InvokeFxEvent=fxEvent,ClothState=clothState,Shot=shot};
 
+    }
+    private static MovieShotAction ReadShot(Cursor c,CancellationToken token)
+    {
+        // Native MOV_SHOT v3 reader 0x140ADB490. Only actual observed
+        // optional-shot flag0, helper7 and secondary helper11 qualify here.
+        // Primary/secondary blocks use native 0x1405E7B60 counted curves;
+        // 0x140601490/0x1405E7030 six finite f32 per exact stored key.
+        c.Tag("MOV_SHOT"u8,3);int offset=c.Position;byte optional=c.Take(1)[0];
+        if(optional!=0)throw new InvalidDataException($"Unsupported optional shot profile {optional} (expected 0).");
+        const int maxShots=128,maxSecondary=128,maxCurves=4096,maxKeys=50_000,maxRawKeys=16_384;
+        int shotCount=BinaryPrimitives.ReadUInt16LittleEndian(c.Take(2));
+        if(shotCount>maxShots)throw new InvalidDataException("Shot entry count exceeds bound.");
+        int curveTotal=0,keyTotal=0,rawKeyTotal=0,secondaryTotal=0;
+        ulong U64()=>BinaryPrimitives.ReadUInt64LittleEndian(c.Take(8));
+        int Bounded(int maximum,string field)
+        {
+            uint n=c.Word();if(n>(uint)maximum)throw new InvalidDataException($"{field} count exceeds bound.");
+            return (int)n;
+        }
+        IReadOnlyList<ulong> RawKeys()
+        {
+            int n=Bounded(maxRawKeys-rawKeyTotal,"Shot raw key");rawKeyTotal+=n;
+            var keys=new ulong[n];
+            for(int i=0;i<n;i++){token.ThrowIfCancellationRequested();keys[i]=U64();}
+            return Array.AsReadOnly(keys);
+        }
+        IReadOnlyList<float> Floats(int n)
+        {var values=new float[n];for(int i=0;i<n;i++)values[i]=c.Finite();return Array.AsReadOnly(values);}
+        MovieShotCurveBlock CurveBlock()
+        {
+            token.ThrowIfCancellationRequested();byte present=c.Take(1)[0];
+            // Native helper consumes no extra body unless flag == 1.
+            if(present!=1)return new(present,ReadOnlyMemory<byte>.Empty,null,ReadOnlyMemory<byte>.Empty,null,[]);
+            var identifier=c.String().ToArray();var name=c.String().ToArray();
+            int n=Bounded(maxCurves-curveTotal,"Shot curve");curveTotal+=n;
+            var curves=new MovieShotCurve[n];
+            for(int i=0;i<n;i++)
+            {
+                token.ThrowIfCancellationRequested();byte curvePresent=c.Take(1)[0];
+                if(curvePresent!=1){curves[i]=new(curvePresent,ReadOnlyMemory<byte>.Empty,null,[]);continue;}
+                var channel=c.String().ToArray();int k=Bounded(Math.Min(MaximumEntries,maxKeys-keyTotal),"Shot curve key");keyTotal+=k;
+                var keys=new MovieCurveKey[k];
+                for(int j=0;j<k;j++)
+                {token.ThrowIfCancellationRequested();keys[j]=new(c.Finite(),c.Finite(),c.Finite(),c.Finite(),c.Finite(),c.Finite());}
+                curves[i]=new(curvePresent,channel,OptionalText(channel),Array.AsReadOnly(keys));
+            }
+            return new(present,identifier,OptionalText(identifier),name,OptionalText(name),Array.AsReadOnly(curves));
+        }
+        MovieShotSecondary Secondary()
+        {
+            var block=CurveBlock();byte helper=c.Take(1)[0];
+            if(helper!=11)throw new InvalidDataException($"Unsupported shot secondary helper {helper} (expected 11).");
+            // Native helper0x14073A1A0, subtype11 at0x14073A637; all
+            // unqualified parameter semantics retain their exact raw fields.
+            var three=Array.AsReadOnly(new[]{U64(),U64(),U64()});byte flag=c.Take(1)[0];uint word=c.Word();
+            var keys=RawKeys();var first=Floats(6);byte middle=c.Take(1)[0];var next=Floats(9);
+            byte end1=c.Take(1)[0],end2=c.Take(1)[0];ulong final=U64();
+            return new(block,helper,three,flag,word,keys,first,middle,next,end1,end2,final);
+        }
+        var shots=new MovieShotEntry[shotCount];
+        for(int i=0;i<shotCount;i++)
+        {
+            token.ThrowIfCancellationRequested();ulong key1=U64(),key2=U64();var primary=CurveBlock();byte helper=c.Take(1)[0];
+            if(helper!=7)throw new InvalidDataException($"Unsupported shot helper {helper} (expected 7).");
+            // Native helper0x14083A0A0, version7 at0x14083A5A8.
+            byte flag1=c.Take(1)[0],flag2=c.Take(1)[0];int n=Bounded(maxSecondary-secondaryTotal,"Shot secondary");secondaryTotal+=n;
+            var secondary=new MovieShotSecondary[n];for(int j=0;j<n;j++)secondary[j]=Secondary();
+            var four=Array.AsReadOnly(new[]{c.Word(),c.Word(),c.Word(),c.Word()});ulong raw=U64();uint word=c.Word();var keys=RawKeys();
+            shots[i]=new(key1,key2,primary,helper,flag1,flag2,Array.AsReadOnly(secondary),four,raw,word,keys);
+        }
+        token.ThrowIfCancellationRequested();return new(optional,Array.AsReadOnly(shots),offset);
+    }
+    private static MovieClothState ReadClothState(Cursor c)
+    {
+        c.Tag("CLO_ST_A"u8,3);var offset=c.Position;
+        // Native reader 0x140AAA920/writer 0x140AAAA30; property path
+        // 0x140AAB400 names Entity, FadeInDuration, FadeInDistance, Setup,
+        // State, Execution. Stored duration is native truncated end-start.
+        // Preserve values without inferring units, model ownership, or execution.
+        var entity=BinaryPrimitives.ReadUInt64LittleEndian(c.Take(8));
+        int duration=unchecked((int)c.Word());uint fadeDuration=c.Word();
+        var setup=c.String().ToArray();var state=c.String().ToArray();
+        uint execution=c.Word();float fadeDistance=c.Finite();
+        return new(entity,duration,fadeDuration,setup,OptionalText(setup),state,OptionalText(state),execution,fadeDistance,offset);
     }
     private static MovieInvokeFxEvent ReadInvokeFxEvent(Cursor c)
     {

@@ -98,7 +98,48 @@ public partial class MovieTimelineInspectionView : UserControl
         a.ParameterControl is {} parameter?ParameterSummary(parameter,linked):
         a.CameraSystemEvent is {} camera?CameraEventSummary(camera):
         a.InvokeFxEvent is {} fx?InvokeFxEventSummary(fx):
+        a.ClothState is {} cloth?ClothStateSummary(cloth):
+        a.Shot is {} shot?ShotSummary(shot):
         a.MotionGraphSource is {} g?$"MotionGraphSource {g.Type}:{g.Id}":"-";
+    private static string ShotSummary(MovieShotAction shot)
+    {
+        static string Label(string? text,ReadOnlyMemory<byte> raw)=>string.IsNullOrWhiteSpace(text)||text.Any(char.IsControl)?
+            $"Unavailable ({raw.Length} raw bytes)":text.Length<=128?text:text[..128]+"…";
+        static string Block(MovieShotCurveBlock block,bool sample)
+        {
+            string label=Label(block.Name,block.NameBytes),id=Label(block.Identifier,block.IdentifierBytes);
+            if(block.PresentRaw!=1)return $"Absent curve block, raw flag {block.PresentRaw}";
+            string details=string.Join("; ",block.Curves.Take(16).Select(curve=>{
+                if(curve.PresentRaw!=1)return $"absent channel (flag {curve.PresentRaw})";
+                string points=sample?string.Join(" ",curve.Keys.Take(2).Select(k=>
+                    $"Pos({F(k.PositionTime)}, {F(k.PositionValue)}) TanIn({F(k.TanInTime)}, {F(k.TanInValue)}) TanOut({F(k.TanOutTime)}, {F(k.TanOutValue)})")):"";
+                return $"{Label(curve.Name,curve.NameBytes)}: {curve.Keys.Count} keys {points}"+(sample&&curve.Keys.Count>2?" (more stored)":"");
+            }));
+            if(block.Curves.Count>16)details+=$"; {block.Curves.Count-16} further channels";
+            return $"{label} [{id}] {block.Curves.Count} channels: {details}";
+        }
+        var summaries=shot.Shots.Take(2).Select(entry=>
+            $"Raw keys 0x{entry.RawKey1:X16}/0x{entry.RawKey2:X16}; helper {entry.HelperVersion}; flags {entry.RawFlag1}/{entry.RawFlag2}; "+
+            $"Primary {Block(entry.Primary,true)}; {entry.Secondary.Count} secondary groups: "+
+            string.Join("; ",entry.Secondary.Take(4).Select(s=>$"{Block(s.CurveBlock,false)} (helper {s.HelperVersion}, raw key list {s.RawKeys.Count})"))+
+            (entry.Secondary.Count>4?$"; {entry.Secondary.Count-4} further groups":"")+
+            $"; four raw words ({string.Join(", ",entry.RawFourWords.Select(w=>$"0x{w:X8}"))}), raw key 0x{entry.RawKey:X16}, word {entry.RawWord}, raw key list {entry.RawKeys.Count}");
+        return $"Stored shot entries {shot.Shots.Count}, optional flag {shot.OptionalShotRaw}. "+string.Join(" | ",summaries)+
+            (shot.Shots.Count>2?$" | {shot.Shots.Count-2} further entries":"")+
+            ". Raw curve key samples and tangents; units, basis, scene camera target and playback remain unqualified.";
+    }
+    private static string ClothStateSummary(MovieClothState cloth)
+    {
+        static string Display(string? value,ReadOnlyMemory<byte> raw)
+        {
+            if(raw.IsEmpty)return "(empty)";
+            if(string.IsNullOrWhiteSpace(value)||value.Any(char.IsControl))return $"unavailable ({raw.Length} raw bytes)";
+            return value.Length<=512?value:value[..512]+"… (stored bytes preserved)";
+        }
+        return $"Entity raw 0x{cloth.EntityKey:X16}; Setup {Display(cloth.Setup,cloth.SetupBytes)}; State {Display(cloth.State,cloth.StateBytes)}; "+
+            $"stored duration raw {cloth.StoredDurationRaw}; FadeInDuration raw {cloth.FadeInDurationRaw}; Execution raw {cloth.ExecutionRaw}; "+
+            $"FadeInDistance {F(cloth.FadeInDistance)} (units unqualified). Stored cloth state only; no simulation or resolved model/actor target.";
+    }
     private static string InvokeFxEventSummary(MovieInvokeFxEvent fx)
     {
         static string Display(string? value,ReadOnlyMemory<byte> raw)

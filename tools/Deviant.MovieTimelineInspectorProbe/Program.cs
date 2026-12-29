@@ -101,8 +101,8 @@ Console.WriteLine(JsonSerializer.Serialize(new{Ordinal=232613,condition=conditio
 var funFairEvent=await inspector.ReadAsync(snapshot,funFair,16919,Math.Min(funFairRow.StoredSize,16919+1024*1024L),allowPrefix:true);
 var camera=funFairEvent.Actions.First().Action;
 Assert(funFairEvent.Document.StoredMovieName=="LookForFunFair"&&funFairEvent.Document.DeclaredActionCount==86&&
- funFairEvent.Actions.Count==9&&funFairEvent.Document.BlockedAction is {Index:9,ClassId:0x1030} block&&block.Offset+16919==19419,
- "actual LookForFunFair exact 9/86 contiguous; stops before class1030 at19419");
+ funFairEvent.Actions.Count==18&&funFairEvent.Document.BlockedAction is {Index:18,ClassId:0x1034} block&&block.Offset+16919==24152,
+ "actual LookForFunFair exact 18/86 contiguous; stops before class1034 at24152");
 Assert(camera.StartOffset+16919==16994&&camera.EndOffset+16919==17220&&camera.StoredScriptName=="CamSys Event"&&
  camera.CameraSystemEvent is {TagExpressionText:"introparc",CamSysInterpolationRaw:0,UseZoningRaw:0,HelperVersion:3,Mode:0,AngleYaw:0,AnglePitch:0,SnapToQuarterRaw:0,QuarterAngleOffset:0} ev&&
  ev.PayloadOffset+16919==17171&&ev.GlobalPosComponents.Count==4&&ev.GlobalPosComponents.All(v=>v==0)&&ev.TagExpression.Span.SequenceEqual("introparc"u8)&&
@@ -120,8 +120,27 @@ Assert(hoodOff.StartOffset+16919==19003&&hoodOff.EndOffset+16919==19212&&hoodOn.
  hoodOff.InvokeFxEvent is {TargetKey:0x66C13C05F53E1BD0,FXEventName:"HOOD_OFF",StoredPair:{Type:0,Id:0},FXFullPath:""}&&
  hoodOn.InvokeFxEvent is {TargetKey:0x66C13C05F53E1BD0,FXEventName:"HOOD_ON",StoredPair:{Type:0,Id:0},FXFullPath:""},
  "actual two contiguous FX event invocations exact target, names, absent pair and boundary");
+var dynamicCloth=funFairEvent.Actions[9].Action;var skinCloth=funFairEvent.Actions[10].Action;
+Assert(dynamicCloth.StartOffset+16919==19419&&dynamicCloth.EndOffset+16919==19633&&skinCloth.StartOffset+16919==19633&&skinCloth.EndOffset+16919==19841&&
+ dynamicCloth.ClothState is {EntityKey:0xE24E912719812319,StoredDurationRaw:3333,FadeInDurationRaw:0,Setup:"BAG",State:"dynamic",ExecutionRaw:0,FadeInDistance:0}&&
+ skinCloth.ClothState is {EntityKey:0xE24E912719812319,StoredDurationRaw:3566,FadeInDurationRaw:0,Setup:"BAG",State:"skin",ExecutionRaw:0,FadeInDistance:0},
+ "actual two exact BAG states, raw entity/durations/fade/Execution and contiguous ends");
+Assert(funFairEvent.Actions.Skip(11).Take(5).All(a=>a.Action.InvokeFxEvent is {TargetKey:0xDF0192C5669018ED,FXEventName:""} fx&&
+ fx.FXFullPath!.StartsWith("_FUN_FAIR_OUTSIDE_:qdInstance1|_FXS_FUNFAIROUTSIDE_:qdInstance1|Evt_SNOWSTEP_"))&&
+ funFairEvent.Actions[16].Action is {ScriptCondition:{RawConditionKey1:0xE9575D350C4BD69F,RawConditionKey2:0xA573E1544813BEC1}} conditionAction&&
+ conditionAction.StartOffset+16919==21366&&conditionAction.EndOffset+16919==21594,
+ "five explicit full-path FX invocations and condition now contiguous; no inferred event target");
+var marcheAction=funFairEvent.Actions[17].Action;
+var marche=marcheAction.Shot!.Shots.Single();
+Assert(marcheAction.StartOffset+16919==21594&&marcheAction.EndOffset+16919==24152&&marcheAction.StoredScriptName=="Shot - MS1"&&
+ marche is {RawKey1:0,RawKey2:0,HelperVersion:7,Primary:{Name:"MARCHE2",Identifier:"{9b9081fd-ae02-45c7-8395-46737e7c0a11}"}}&&
+ marche.Primary.Curves.Select(c=>c.Name).SequenceEqual(new[]{"Pos X","Pos Y","Pos Z","Rot X","Rot Y","Rot Z","Fov","Focus Plane","F-Stop","Additional CU Intensity"})&&
+ marche.Primary.Curves.Sum(c=>c.Keys.Count)==18&&marche.Primary.Curves[2].Keys[0].PositionValue==-260.9272766113281f&&
+ marche.Primary.Curves[2].Keys[1].PositionValue==-258.0469970703125f&&marche.Primary.Curves[2].Keys[1].PositionTime==4.133335113525391f&&
+ marche.Secondary.Select(s=>s.CurveBlock.Name).SequenceEqual(new[]{"RIM","MOON","FILL"})&&marche.Secondary.All(s=>s.HelperVersion==11),
+ "actual MARCHE2 exact stored shot UUID/name, ten channels/18 keys, sample positions/time values and three secondary groups");
 var signatures=new byte[]{0x40,0x12,0,0,6,0,0,0,0x43,0x4f,0x4d,0x5f,0x43,0x4f,0x4e,0x54};
-int fxTotal=0;
+int fxTotal=0,shotTotal=0,shotEntries=0,primaryCurves=0,primaryKeys=0,secondaryGroups=0,secondaryCurves=0,secondaryKeys=0,shotAnchors=0,shotStandaloneZero=0;
 foreach(var (ordinal,expected,expectedSha) in new[]{(232613,7,"75e332e1cdffdc81d5a36cc1d48dde04626603a3c5c992fc456e8bec166ec71b"),
  (39431,4,"fdd8f5996979f20eab6c3df157e5659b86898ed84ea0d2e164ab0cd1542e67ea"),
  (232195,20,"76979aee2cbc283756ba75223276003c34fa266d05a5841660cef7e5bf0268a4")})
@@ -141,11 +160,55 @@ foreach(var (ordinal,expected,expectedSha) in new[]{(232613,7,"75e332e1cdffdc81d
   directed.Add(fxFrame);
  }
  Assert(directed.Count==expected,"directed independently framed FX count "+ordinal);
+ var clothSignature=new byte[]{0x30,0x10,0,0,6,0,0,0,0x43,0x4f,0x4d,0x5f,0x43,0x4f,0x4e,0x54};
+ var clothFrames=new List<MovieTimelineAction>();scan=0;
+ while(scan<=data.Length-clothSignature.Length)
+ {
+  int rel=data.AsSpan(scan).IndexOf(clothSignature);if(rel<0)break;
+  int at=scan+rel;scan=at+clothSignature.Length;
+  var frame=timelineReader.DecodeActionFromSnapshot(4288,data,at);
+  Assert(frame.ClothState is not null&&frame.EndOffset+16<=data.Length&&data.AsSpan(frame.EndOffset+8,8).SequenceEqual("COM_CONT"u8),
+   "directed exact cloth frame end and next object "+ordinal+":"+at);
+  clothFrames.Add(frame);
+ }
+ Assert(clothFrames.Count==(ordinal==232613?2:0),"directed cloth class count (other scripts are negative controls) "+ordinal);
+ var shotSignature=new byte[]{0xbc,0x0f,0,0,6,0,0,0,0x43,0x4f,0x4d,0x5f,0x43,0x4f,0x4e,0x54};
+ var shotFrames=new List<MovieTimelineAction>();scan=0;
+ while(scan<=data.Length-shotSignature.Length)
+ {
+  int rel=data.AsSpan(scan).IndexOf(shotSignature);if(rel<0)break;
+  int at=scan+rel;scan=at+shotSignature.Length;
+  var frame=timelineReader.DecodeActionFromSnapshot(4288,data,at);
+  Assert(frame.Shot is {OptionalShotRaw:0}&&frame.EndOffset+16<=data.Length,"directed exact v3 shot action "+ordinal+":"+at);
+  if(data.AsSpan(frame.EndOffset+8,8).SequenceEqual("COM_CONT"u8))shotAnchors++;
+  else
+  {
+   Assert(ordinal==232613&&at==60406&&frame.EndOffset==61075&&data[frame.EndOffset]==0&&
+    data.AsSpan(frame.EndOffset+1,16).SequenceEqual(new byte[]{0xbf,0x0f,0,0,6,0,0,0,0x43,0x4f,0x4d,0x5f,0x43,0x4f,0x4e,0x54}),
+    "exact shot end leaves standalone zero before FBF; no extra byte consumed");
+   shotStandaloneZero++;
+  }
+  var entries=frame.Shot!.Shots;
+  shotEntries+=entries.Count;primaryCurves+=entries.Sum(e=>e.Primary.Curves.Count);
+  primaryKeys+=entries.Sum(e=>e.Primary.Curves.Sum(c=>c.Keys.Count));secondaryGroups+=entries.Sum(e=>e.Secondary.Count);
+  secondaryCurves+=entries.Sum(e=>e.Secondary.Sum(g=>g.CurveBlock.Curves.Count));
+  secondaryKeys+=entries.Sum(e=>e.Secondary.Sum(g=>g.CurveBlock.Curves.Sum(c=>c.Keys.Count)));
+  shotFrames.Add(frame);
+ }
+ Assert(shotFrames.Count==(ordinal==232613?10:ordinal==39431?6:31),"directed complete shot action count "+ordinal);
+ if(ordinal==39431)
+  Assert(shotFrames.Single(a=>a.StartOffset==3699) is {EndOffset:8468,Shot.Shots.Count:1} flyer&&
+   flyer.Shot!.Shots[0] is {Primary.Name:"MPARflyer",Secondary.Count:6},"independent actual MPARflyer exact shot extent and six secondary groups");
+ if(ordinal==232195)
+  Assert(shotFrames.Single(a=>a.StartOffset==12104) is {EndOffset:12768,Shot.Shots.Count:1} simple&&
+   simple.Shot!.Shots[0] is {Primary.Name:"1",Secondary.Count:0}&&shotFrames.Count(a=>a.Shot!.Shots.Count==0)==4,
+   "independent actual simple shot and four explicit empty shot arrays");
+ shotTotal+=shotFrames.Count;
  if(ordinal==232613)
  {
   var full=directed.Single(a=>a.StartOffset==19841);
   Assert(full.EndOffset==20152&&full.InvokeFxEvent is {TargetKey:0xDF0192C5669018ED,FXEventName:"",FXFullPath:"_FUN_FAIR_OUTSIDE_:qdInstance1|_FXS_FUNFAIROUTSIDE_:qdInstance1|Evt_SNOWSTEP_FADE_ON_TO_OFF"},
-   "exact OUTSIDE full-path event and raw target; not contiguous timeline or resolved NODE");
+   "independent exact OUTSIDE full-path event and raw target; no resolved NODE");
   Assert(directed.Count(a=>a.InvokeFxEvent!.FXFullPathBytes.Length>0)==5,"five actual stored full-path events in directed OUTSIDE script");
  }
  if(ordinal==232195)
@@ -155,6 +218,8 @@ foreach(var (ordinal,expected,expectedSha) in new[]{(232613,7,"75e332e1cdffdc81d
  fxTotal+=directed.Count;
 }
 Assert(fxTotal==31,"31 exact independently framed FX controls across three directed scripts");
+Assert(shotTotal==47&&shotEntries==43&&primaryCurves==449&&primaryKeys==1182&&secondaryGroups==145&&secondaryCurves==1450&&secondaryKeys==1470&&shotAnchors==46&&shotStandaloneZero==1,
+ "47 exact directed shot actions,43 entries,449 primary channels/1182 keys,145 secondary groups/1450 channels/1470 keys,46 object anchors and one standalone zero");
 Console.WriteLine(JsonSerializer.Serialize(new{LookForFunFair=funFairEvent.Document.StoredMovieName,Known=funFairEvent.Actions.Count,Declared=funFairEvent.Document.DeclaredActionCount,Stop=funFairEvent.RangeStart+funFairEvent.Document.ListEnd,Tag=camera.CameraSystemEvent!.TagExpressionText,OtherTag=otherCamera.CameraSystemEvent!.TagExpressionText}));
 if(args.Length>1&&args[1]=="--bulk")
  await TimelineBulkCensus.RunAsync(snapshot);

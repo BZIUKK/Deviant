@@ -195,6 +195,15 @@
       </TextBlock>
      </StackPanel></ScrollViewer></TabItem>
      <TabItem Header="Components"><ScrollViewer VerticalScrollBarVisibility="Auto"><StackPanel Margin="0,0,4,0">
+      <Expander Header="Find particle emitters" IsExpanded="False" Margin="0,0,0,8"><StackPanel>
+       <TextBlock x:Name="ParticleIndexStatus" Text="Find stored particle emitters across recognized scene roots on demand." TextWrapping="Wrap" Margin="0,0,0,4"/>
+       <WrapPanel Margin="0,0,0,4"><Button x:Name="FindParticleEmittersButton" Content="Find particle emitters" Click="FindParticleEmitters_Click" IsEnabled="False" Margin="0,0,5,0"/><Button x:Name="CancelParticleSearchButton" Content="Cancel" Click="CancelParticleSearch_Click" IsEnabled="False"/></WrapPanel>
+       <TextBox x:Name="ParticleIndexSearch" TextChanged="ParticleIndexSearch_Changed" AutomationProperties.Name="Filter particle emitters by scene, ID or shape" Margin="0,0,0,4"/>
+       <WrapPanel Margin="0,0,0,4"><Button x:Name="ParticlePreviousButton" Content="Previous" Click="ParticlePrevious_Click" IsEnabled="False"/><TextBlock x:Name="ParticleIndexRange" VerticalAlignment="Center" Margin="5,0"/><Button x:Name="ParticleNextButton" Content="Next" Click="ParticleNext_Click" IsEnabled="False"/></WrapPanel>
+       <ListBox x:Name="ParticleIndexRows" DisplayMemberPath="Label" SelectionChanged="ParticleIndexSelection_Changed" MaxHeight="200" VirtualizingPanel.IsVirtualizing="True" Margin="0,0,0,4"/>
+       <TextBox x:Name="ParticleIndexDetails" IsReadOnly="True" TextWrapping="Wrap" MaxHeight="180" VerticalScrollBarVisibility="Auto" Margin="0,0,0,4"/>
+       <Button x:Name="OpenParticleEmitterButton" Content="Open exact emitter" Click="OpenParticleEmitter_Click" IsEnabled="False" HorizontalAlignment="Left"/>
+      </StackPanel></Expander>
       <TextBlock x:Name="ComponentSelectionStatus" Text="Select an exact scene node." TextWrapping="Wrap" Margin="0,0,0,8"/>
       <CheckBox x:Name="ShowComponentArrows" Content="Debug reference arrows" IsChecked="False" Checked="ComponentArrows_Changed" Unchecked="ComponentArrows_Changed" ToolTip="Show only exact selected-object native links with known world positions. No script links are inferred." Margin="0,0,0,4"/>
       <TextBlock x:Name="ComponentArrowStatus" Text="Debug arrows off." TextWrapping="Wrap" Opacity=".8" Margin="0,0,0,8"/>

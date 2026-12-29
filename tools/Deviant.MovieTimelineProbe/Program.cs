@@ -8,12 +8,12 @@ var reader=new MovieTimelineReader();
 var passed=0;
 void Check(bool v,string name){if(!v)throw new InvalidOperationException(name);Console.WriteLine($"PASS {name}");passed++;}
 void Reject(Action a,string name){try{a();}catch(InvalidDataException){Check(true,name);return;}throw new InvalidOperationException(name);}
-byte[] Fixture(uint cls=0x10bf,float end=3,bool optional=false,uint graphType=0,uint graphId=0,uint soundNestedCount=0,bool unknownTopName=false,byte curveFlag=1,uint curveCount=2,bool curveNonfinite=false,byte cameraHelper=3,uint cameraVersion=1,bool cameraInvalidText=false,bool cameraNonfinite=false,uint fxVersion=4,bool fxAdditions=false,bool fxInvalidText=false)
+byte[] Fixture(uint cls=0x10bf,float end=3,bool optional=false,uint graphType=0,uint graphId=0,uint soundNestedCount=0,bool unknownTopName=false,byte curveFlag=1,uint curveCount=2,bool curveNonfinite=false,byte cameraHelper=3,uint cameraVersion=1,bool cameraInvalidText=false,bool cameraNonfinite=false,uint fxVersion=4,bool fxAdditions=false,bool fxInvalidText=false,uint clothVersion=3,bool clothInvalidText=false,bool clothNonfinite=false,uint shotVersion=3,byte shotOptional=0,ushort shotCount=1,byte shotHelper=7,byte secondaryHelper=11,bool shotNonfinite=false,bool shotInvalidLabel=false,uint shotCurveCount=2,uint shotKeyCount=2,uint shotSecondaryCount=1,uint shotRawKeyCount=1)
 {
  using var m=new MemoryStream();using var w=new BinaryWriter(m);
  void T(ReadOnlySpan<byte> t,uint v){w.Write(t);w.Write(v);}
  T("MOV_MISC"u8,7);w.Write(0u);w.Write(new byte[29]);
- T("MOV_ELEM"u8,1);w.Write(1u);w.Write(cls);w.Write(cls is 0xfba or 0xfd8 or 0xfbd or 0x1195 or 0x10f7 or 0x1250 or 0xff7 or 0x1240?6u:5u);
+ T("MOV_ELEM"u8,1);w.Write(1u);w.Write(cls);w.Write(cls is 0xfba or 0xfd8 or 0xfbd or 0x1195 or 0x10f7 or 0x1250 or 0xff7 or 0x1240 or 0x1030 or 0xfbc?6u:5u);
  T("COM_CONT"u8,6);w.Write(0u);T("LOADCONT"u8,2);
  T("SCRIPT  "u8,5);w.Write(1u);w.Write((byte)255);w.Write(new byte[5]);
  T("SC_FRM_W"u8,0);w.Write(new byte[12]);T("MOVIEABC"u8,6);
@@ -46,6 +46,38 @@ byte[] Fixture(uint cls=0x10bf,float end=3,bool optional=false,uint graphType=0,
   w.Write(fxAdditions?777u:0u);w.Write(fxAdditions?123456u:0u);
   Bytes(fxAdditions?"unknown-extra"u8.ToArray():[]);
   Bytes(fxAdditions?"_SCENE_:qdInstance1|Evt_TEST"u8.ToArray():[]);
+ }
+ if(cls==0x1030)
+ {
+  T("CLO_ST_A"u8,clothVersion);w.Write(0xE24E912719812319ul);w.Write(-5);w.Write(3333u);
+  void Bytes(byte[] text){w.Write((uint)text.Length);w.Write(text);}
+  Bytes(clothInvalidText?[0xff,0xfe]:"BAG"u8.ToArray());Bytes("dynamic"u8.ToArray());
+  w.Write(0xffffffffu);w.Write(clothNonfinite?float.NaN:0.25f);
+ }
+ if(cls==0xfbc)
+ {
+  T("MOV_SHOT"u8,shotVersion);w.Write(shotOptional);w.Write(shotCount);
+  if(shotCount==1)
+  {
+   void Bytes(byte[] text){w.Write((uint)text.Length);w.Write(text);}
+   void CurveBlock(bool secondary)
+   {
+    w.Write((byte)1);Bytes("{00000000-0000-0000-0000-000000000000}"u8.ToArray());
+    Bytes(secondary?"RIM"u8.ToArray():shotInvalidLabel?[0xff,0xfe]:"MARCHE2"u8.ToArray());
+    w.Write(secondary?1u:shotCurveCount);
+    if(!secondary&&shotCurveCount>2)return;
+    w.Write((byte)1);Bytes(secondary?"ColorR"u8.ToArray():"Pos X"u8.ToArray());
+    uint keyCount=secondary?1u:shotKeyCount;w.Write(keyCount);
+    if(keyCount<=2)for(int n=0;n<keyCount;n++){w.Write((float)n);w.Write(shotNonfinite&&!secondary?float.NaN:n+1f);w.Write(-.25f);w.Write(-.5f);w.Write(.25f);w.Write(.5f);}
+    if(!secondary&&shotCurveCount==2)w.Write((byte)2);
+   }
+   w.Write(7ul);w.Write(8ul);CurveBlock(false);w.Write(shotHelper);
+   w.Write((byte)0x80);w.Write((byte)1);w.Write(shotSecondaryCount);CurveBlock(true);w.Write(secondaryHelper);
+   w.Write(9ul);w.Write(10ul);w.Write(11ul);w.Write((byte)0x81);w.Write(12u);w.Write(shotRawKeyCount);w.Write(13ul);
+   for(int n=0;n<6;n++)w.Write((float)n);w.Write((byte)2);
+   for(int n=0;n<9;n++)w.Write(n+.5f);w.Write((byte)3);w.Write((byte)4);w.Write(14ul);
+   for(int n=0;n<3;n++)w.Write(n+.25f);w.Write(0x7fc00001u);w.Write(15ul);w.Write(16u);w.Write(1u);w.Write(17ul);
+  }
  }
  w.Flush();return m.ToArray();
 }
@@ -118,11 +150,11 @@ BinaryPrimitives.WriteUInt32LittleEndian(oversizeEvent.AsSpan(evtag+12),65537);
 Reject(()=>reader.Decode(4288,oversizeEvent,0),"camera tag counted extent bounded");
 var wrongSections=(byte[])eventFixture.Clone();BinaryPrimitives.WriteUInt32LittleEndian(wrongSections.AsSpan(65),5);
 Reject(()=>reader.Decode(4288,wrongSections,0),"camera event wrong section count rejected");
-var afterEvent=eventFixture.Concat(Fixture(cls:0x1195)[61..]).Concat(Fixture(cls:0x1030)[61..]).ToArray();
+var afterEvent=eventFixture.Concat(Fixture(cls:0x1195)[61..]).Concat(Fixture(cls:0x1034)[61..]).ToArray();
 BinaryPrimitives.WriteUInt32LittleEndian(afterEvent.AsSpan(57),3);
 var cameraPrefix=reader.DecodePrefix(4288,afterEvent,0);
 Check(cameraPrefix.Actions.Count==2&&cameraPrefix.Actions[0].EndOffset==cameraPrefix.Actions[1].StartOffset&&
- cameraPrefix.BlockedAction is {Index:2,ClassId:0x1030},"camera event advances to exact next supported frame; does not skip next unknown");
+ cameraPrefix.BlockedAction is {Index:2,ClassId:0x1034},"camera event advances to exact next supported frame; does not skip next unknown");
 var fxFixture=Fixture(cls:0x1240,optional:true);
 var fxAction=reader.Decode(4288,fxFixture,0).Actions.Single();
 Check(fxAction.NativeClass=="TYPE_INVOKE_FX_EVENT_ACTION"&&fxAction.EndOffset==fxFixture.Length&&fxAction.AnimationReference is null&&
@@ -143,12 +175,72 @@ BinaryPrimitives.WriteUInt32LittleEndian(oversizedFx.AsSpan(fxTag+20),65537);
 Reject(()=>reader.Decode(4288,oversizedFx,0),"bounded FX name count rejects oversized extent");
 var wrongFxSections=(byte[])fxFixture.Clone();BinaryPrimitives.WriteUInt32LittleEndian(wrongFxSections.AsSpan(65),5);
 Reject(()=>reader.Decode(4288,wrongFxSections,0),"wrong FX class sections rejected");
-var afterFx=eventFixture.Concat(fxFixture[61..]).Concat(Fixture(cls:0x1030)[61..]).ToArray();
+var afterFx=eventFixture.Concat(fxFixture[61..]).Concat(Fixture(cls:0x1034)[61..]).ToArray();
 BinaryPrimitives.WriteUInt32LittleEndian(afterFx.AsSpan(57),3);
 var fxPrefix=reader.DecodePrefix(4288,afterFx,0);
 Check(fxPrefix.Actions.Count==2&&fxPrefix.Actions[0].CameraSystemEvent is not null&&fxPrefix.Actions[1].InvokeFxEvent is not null&&
- fxPrefix.Actions[0].EndOffset==fxPrefix.Actions[1].StartOffset&&fxPrefix.BlockedAction is {Index:2,ClassId:0x1030},
+ fxPrefix.Actions[0].EndOffset==fxPrefix.Actions[1].StartOffset&&fxPrefix.BlockedAction is {Index:2,ClassId:0x1034},
  "camera then FX events advance exactly and do not skip next unsupported class");
+var clothFixture=Fixture(cls:0x1030,optional:true);
+var clothAction=reader.Decode(4288,clothFixture,0).Actions.Single();
+Check(clothAction.NativeClass=="CLOTH_STATE_ACTION"&&clothAction.EndOffset==clothFixture.Length&&clothAction.AnimationReference is null&&
+ clothAction.ClothState is {EntityKey:0xE24E912719812319,StoredDurationRaw:-5,FadeInDurationRaw:3333,Setup:"BAG",State:"dynamic",ExecutionRaw:0xffffffff,FadeInDistance:0.25f} cloth&&
+ cloth.SetupBytes.Span.SequenceEqual("BAG"u8)&&cloth.StateBytes.Span.SequenceEqual("dynamic"u8)&&
+ clothAction.EncodedAction.Span.SequenceEqual(clothFixture.AsSpan(clothAction.StartOffset)),
+ "v3 cloth state exact native raw words, signed duration, unknown execution enum, setup/state/fade and preserved optional body");
+var invalidCloth=reader.Decode(4288,Fixture(cls:0x1030,clothInvalidText:true),0).Actions.Single().ClothState!;
+Check(invalidCloth.Setup is null&&invalidCloth.SetupBytes.Span.SequenceEqual(new byte[]{0xff,0xfe})&&invalidCloth.State=="dynamic",
+ "optional invalid setup text retained; valid state remains available");
+foreach(uint version in new uint[]{1,2,4})Reject(()=>reader.Decode(4288,Fixture(cls:0x1030,clothVersion:version),0),"unqualified cloth version "+version+" rejected");
+Reject(()=>reader.Decode(4288,Fixture(cls:0x1030,clothNonfinite:true),0),"nonfinite required cloth fade distance rejected");
+Reject(()=>reader.Decode(4288,clothFixture[..^1],0),"truncated required cloth body rejected");
+var oversizedCloth=(byte[])clothFixture.Clone();int clothTag=oversizedCloth.AsSpan().IndexOf("CLO_ST_A"u8);
+BinaryPrimitives.WriteUInt32LittleEndian(oversizedCloth.AsSpan(clothTag+28),65537);
+Reject(()=>reader.Decode(4288,oversizedCloth,0),"bounded cloth setup count rejects oversized extent");
+var wrongClothSections=(byte[])clothFixture.Clone();BinaryPrimitives.WriteUInt32LittleEndian(wrongClothSections.AsSpan(65),5);
+Reject(()=>reader.Decode(4288,wrongClothSections,0),"wrong cloth class section count rejected");
+var afterCloth=eventFixture.Concat(fxFixture[61..]).Concat(clothFixture[61..]).Concat(Fixture(cls:0x1034)[61..]).ToArray();
+BinaryPrimitives.WriteUInt32LittleEndian(afterCloth.AsSpan(57),4);
+var clothPrefix=reader.DecodePrefix(4288,afterCloth,0);
+Check(clothPrefix.Actions.Count==3&&clothPrefix.Actions[2].ClothState is not null&&clothPrefix.Actions[1].EndOffset==clothPrefix.Actions[2].StartOffset&&
+ clothPrefix.BlockedAction is {Index:3,ClassId:0x1034},"camera then FX then cloth advances exactly; next unknown class still blocks");
+var shotFixture=Fixture(cls:0xfbc,optional:true);
+var shotAction=reader.Decode(4288,shotFixture,0).Actions.Single();
+var shot=shotAction.Shot!.Shots.Single();
+Check(shotAction.NativeClass=="MOVIE_PLAY_SHOT_ACTION"&&shotAction.EndOffset==shotFixture.Length&&shotAction.AnimationReference is null&&
+ shot is {RawKey1:7,RawKey2:8,HelperVersion:7,RawFlag1:0x80,RawFlag2:1,Primary:{Name:"MARCHE2"},RawKey:15,RawWord:16}&&
+ shot.Primary.Curves.Count==2&&shot.Primary.Curves[0] is {Name:"Pos X",PresentRaw:1}&&
+ shot.Primary.Curves[0].Keys.SequenceEqual(new[]{new MovieCurveKey(0,1,-.25f,-.5f,.25f,.5f),new MovieCurveKey(1,2,-.25f,-.5f,.25f,.5f)})&&
+ shot.Primary.Curves[1] is {PresentRaw:2,Name:null,Keys.Count:0}&&shot.RawKeys.SequenceEqual(new ulong[]{17})&&
+ shot.RawFourWords.SequenceEqual(new uint[]{BitConverter.SingleToUInt32Bits(.25f),BitConverter.SingleToUInt32Bits(1.25f),BitConverter.SingleToUInt32Bits(2.25f),0x7fc00001u})&&shotAction.EncodedAction.Span.SequenceEqual(shotFixture.AsSpan(shotAction.StartOffset)),
+ "v3 shot primary curves, absent raw channel, six-float keys, raw tail, exact end and original optional data");
+var sec=shot.Secondary.Single();
+Check(sec is {HelperVersion:11,RawFlag:0x81,RawWord:12,RawMiddleFlag:2,RawFinalFlag1:3,RawFinalFlag2:4,RawFinalKey:14,CurveBlock:{Name:"RIM"}}&&
+ sec.RawThreeKeys.SequenceEqual(new ulong[]{9,10,11})&&sec.RawKeys.SequenceEqual(new ulong[]{13})&&
+ sec.RawFirstSixFloats.SequenceEqual(new[]{0f,1f,2f,3f,4f,5f})&&sec.RawNextNineFloats.SequenceEqual(Enumerable.Range(0,9).Select(n=>n+.5f))&&
+ sec.CurveBlock.Curves.Single().Keys.Single()==new MovieCurveKey(0,1,-.25f,-.5f,.25f,.5f),
+ "v11 secondary exact nested curves and all raw fields retained");
+Check(reader.Decode(4288,Fixture(cls:0xfbc,shotCount:0),0).Actions.Single().Shot is {OptionalShotRaw:0,Shots.Count:0},"explicit empty shot array retained");
+var weirdShot=reader.Decode(4288,Fixture(cls:0xfbc,shotInvalidLabel:true),0).Actions.Single().Shot!.Shots.Single();
+Check(weirdShot.Primary.Name is null&&weirdShot.Primary.NameBytes.Span.SequenceEqual(new byte[]{0xff,0xfe}),"invalid optional shot label kept raw while valid curves retained");
+Reject(()=>reader.Decode(4288,Fixture(cls:0xfbc,shotVersion:4),0),"unsupported shot version rejected");
+Reject(()=>reader.Decode(4288,Fixture(cls:0xfbc,shotOptional:1),0),"unqualified optional shot profile rejected");
+Reject(()=>reader.Decode(4288,Fixture(cls:0xfbc,shotHelper:6),0),"unsupported shot helper rejected");
+Reject(()=>reader.Decode(4288,Fixture(cls:0xfbc,secondaryHelper:10),0),"unsupported secondary helper rejected");
+Reject(()=>reader.Decode(4288,Fixture(cls:0xfbc,shotCount:129),0),"bounded shot array count");
+Reject(()=>reader.Decode(4288,Fixture(cls:0xfbc,shotCurveCount:4097),0),"bounded shot curve count");
+Reject(()=>reader.Decode(4288,Fixture(cls:0xfbc,shotKeyCount:10001),0),"bounded shot curve key count");
+Reject(()=>reader.Decode(4288,Fixture(cls:0xfbc,shotSecondaryCount:129),0),"bounded aggregate shot secondary count");
+Reject(()=>reader.Decode(4288,Fixture(cls:0xfbc,shotRawKeyCount:16385),0),"bounded aggregate shot raw key count");
+Reject(()=>reader.Decode(4288,Fixture(cls:0xfbc,shotNonfinite:true),0),"nonfinite shot curve key rejected");
+Reject(()=>reader.Decode(4288,shotFixture[..^1],0),"truncated required shot tail rejected");
+var badShotSections=(byte[])shotFixture.Clone();BinaryPrimitives.WriteUInt32LittleEndian(badShotSections.AsSpan(65),5);
+Reject(()=>reader.Decode(4288,badShotSections,0),"wrong shot class section count rejected");
+var afterShot=clothFixture.Concat(shotFixture[61..]).Concat(Fixture(cls:0x1034)[61..]).ToArray();
+BinaryPrimitives.WriteUInt32LittleEndian(afterShot.AsSpan(57),3);
+var shotPrefix=reader.DecodePrefix(4288,afterShot,0);
+Check(shotPrefix.Actions.Count==2&&shotPrefix.Actions[1].Shot is not null&&shotPrefix.Actions[0].EndOffset==shotPrefix.Actions[1].StartOffset&&
+ shotPrefix.BlockedAction is {Index:2,ClassId:0x1034},"exact shot frame advances to next unknown without resync");
 var reference=action.AnimationReference!.Value;
 Check(MovieTimelineReader.ResolveAnimation(reference,"idx",[new("idx",1,2033,42),new("idx",2,2212,42),new("other",3,2033,42)]).Candidates.Single().Ordinal==1,"typed unique excludes wrong namespace/type");
 Check(MovieTimelineReader.ResolveAnimation(reference,"idx",[]).Status==MovieReferenceStatus.Missing,"missing typed candidate");

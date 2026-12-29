@@ -48,7 +48,38 @@ internal static class Program
                 await view.LoadAsync(catalog,token);await view.SelectResourceAsync(cyclo.Hierarchy.Nodes.Single(n=>n.Record.NativeId==486569).Identity,token);var details=Control<TextBox>("ComponentDetails");
                 Check(details.Text.Contains("Selected particle emitter")&&details.Text.Contains("PARTICLE v28")&&details.Text.Contains("SpawnVel")&&details.Text.Contains("Opaque shader block"),"actual selected emitter displays exact shape values/read-only shader metadata");
                 await view.SelectResourceAsync(cyclo.Hierarchy.Nodes.Single(n=>n.Record.NativeId==486573).Identity,token);Check(details.Text.Contains("PEMITINS")&&details.Text.Contains("Exact Particle reference (emitter)")&&details.Text.Contains("PARTICLE v28"),"existing emitter instance resolves exact emitter and shape from same local directory");
-                await view.UnloadAsync();Check(details.Text=="","unload clears particle details");Console.WriteLine($"Particle schema checks: {passed}");exit=0;
+                var globalBudget=new AssetMemoryBudget(512L*1024*1024);view.LinkedScriptBudgetProvider=()=>globalBudget;
+                var globalRows=Control<ListBox>("ParticleIndexRows");var search=Control<TextBox>("ParticleIndexSearch");var range=Control<TextBlock>("ParticleIndexRange");var globalStatus=Control<TextBlock>("ParticleIndexStatus");var globalDetails=Control<TextBox>("ParticleIndexDetails");
+                var open=Control<Button>("OpenParticleEmitterButton");var next=Control<Button>("ParticleNextButton");
+                Check(view.CurrentParticleIndex is null&&globalRows.Items.Count==0&&!open.IsEnabled,"global browser starts empty on demand");
+                using(var stopped=new CancellationTokenSource()){stopped.Cancel();await view.ReadGlobalParticleIndexAsync(stopped.Token);Check(view.CurrentParticleIndex is null&&globalBudget.UsedBytes==0,"pre-cancel does not retain partial index");}
+                bool active=false;view.ActivityProgressChanged+=(_,p)=>active|=p.IsActive&&p.Stage=="Finding particle emitters";
+                await view.ReadGlobalParticleIndexAsync(token);
+                var index=view.CurrentParticleIndex??throw new InvalidOperationException("Global particle index unavailable: "+globalStatus.Text);
+                Check(active&&!view.ActivityProgress.IsActive&&index.ParticleRows.Count==240&&index.ParticleCoverage?.QualifiedShapes==112&&index.ParticleCoverage.Sections==42,"actual bounded global discovery of all exact emitter/shape definitions");
+                Check(globalRows.Items.Count==32&&range.Text=="1-32 / 240"&&globalStatus.Text.Contains("23,331")&&globalStatus.Text.Contains("not verified instance links"),"paged list and separate class-prefix count");
+                next.RaiseEvent(new RoutedEventArgs(Button.ClickEvent));Check(range.Text=="33-64 / 240","next page changes list without scanning");
+                search.Text="#64905";Check(globalRows.Items.Count==4&&range.Text=="1-4 / 4","filter exact scene scope");
+                globalRows.SelectedItem=globalRows.Items.Cast<object>().Single(r=>r.GetType().GetProperty("Label")!.GetValue(r)!.ToString()!.Contains("Emitter 8574"));
+                Check(open.IsEnabled&&globalDetails.Text.Contains("Shape LifeTime: 3")&&globalDetails.Text.Contains("SpawnVel")&&globalDetails.Text.Contains("Shader: 2133/85665 (Unique)"),"selected real emitter/shape/shader compact stored fields");
+                await view.OpenSelectedParticleEmitterAsync(token);Check(view.SelectedIdentity==cyclo.Hierarchy.Nodes.Single(n=>n.Record.NativeId==486569).Identity&&details.Text.Contains("Selected particle emitter")&&view.CurrentRenderSnapshot is null,"open exact emitter validates actual section and selects node without rendering");
+                search.Text="#61016";globalRows.SelectedItem=globalRows.Items.Cast<object>().Single(r=>r.GetType().GetProperty("Label")!.GetValue(r)!.ToString()!.Contains("Emitter 8300"));
+                await view.OpenSelectedParticleEmitterAsync(token);
+                Check(view.SelectedIdentity==index.ParticleRows.Single(r=>r.SceneOrdinal==61016&&r.Emitter.NativeId==8300).Emitter.Node!.Target&&ReferenceEquals(index,view.CurrentParticleIndex)&&view.CurrentRenderSnapshot is null,"independent scene navigation preserves global index, no geometry loaded");
+                var indexed=index.ParticleRows.Single(r=>r.SceneOrdinal==64905&&r.Emitter.NativeId==8574);
+                Check(SceneParticleIndex.CanOpen(indexed,scenes[0],cyclo.Revision)&&!SceneParticleIndex.CanOpen(indexed,scenes[1],cyclo.Revision),"exact source navigation rejects foreign scene");
+                Check(!SceneParticleIndex.CanOpen(indexed,scenes[0],new("foreign","stamp")),"stale revision navigation rejected");
+                Check(!SceneParticleIndex.CanOpen(indexed with{Emitter=indexed.Emitter with{UniqueSource=false}},scenes[0],cyclo.Revision),"duplicate emitter pair disables navigation");
+                var counts=new Dictionary<(uint,uint),int>{{(2002,10),2},{(2002,11),1}};var positions=new Dictionary<(uint,uint),int>{{(2002,10),0},{(2002,11),1}};
+                var sceneIdentity=cyclo.SourceContainer;
+                Check(SceneParticleIndex.Resolve(sceneIdentity,2002,10,2002,counts,positions).Status==ReferenceStatus.Ambiguous&&
+                    SceneParticleIndex.Resolve(sceneIdentity,2002,12,2002,counts,positions).Status==ReferenceStatus.Missing&&
+                    SceneParticleIndex.Resolve(sceneIdentity,2019,11,2002,counts,positions).Target is null,"ambiguous missing and wrong typed references do not acquire ownership");
+                var shapeSummary=indexed.Shape!;var foreign=shapeSummary with{Identity=shapeSummary.Identity with{Ordinal=61016}};
+                Check(SceneParticleIndex.Join([indexed.Emitter,foreign]).Single().Shape is null,"foreign shape remains unavailable");
+                Reject(()=>SceneParticleIndex.Join(Enumerable.Repeat(indexed.Emitter,SceneParticleIndex.MaximumFrames+1).ToArray()),"compact frame cap refuses silent truncation");
+                search.Text="definitely-no-match";Check(globalRows.Items.Count==0&&!open.IsEnabled&&range.Text=="0-0 / 0","empty filter not truncated or stale");
+                await view.UnloadAsync();Check(details.Text==""&&view.CurrentParticleIndex is null&&globalRows.Items.Count==0&&globalBudget.UsedBytes==0,"unload clears particle details and releases compact index");Console.WriteLine($"Particle schema checks: {passed}");exit=0;
             }catch(Exception e){Console.Error.WriteLine(e);}finally{if(view is not null)await view.DisposeAsync();app.Shutdown(exit);}
         });app.Run();return exit;
     }
