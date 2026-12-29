@@ -61,6 +61,31 @@ class Program
       if(cache.Count!=1||cache.Find(a) is not null||cacheMemory.UsedBytes!=32768)throw new Exception("Alternate eviction proof failed.");
     }
     if(cacheMemory.UsedBytes!=0)throw new Exception("Alternate cache disposal leaked.");
+    var gridClock=MoviePhysicalTiming.FromRaw(220266.65625f,0,234133.328125f);
+    var gridSpec=new AuthoredCinematicSegmentSpec(gridClock,new MovieAnimationTiming(1,1,0,416));
+    float period=1f/30f;var sourceTiming=new Deviant.Formats.Animation.AnimationVersion14Timing(417,period,417*period);
+    var corrected=gridSpec.Bind(sourceTiming)??throw new Exception("Proven integer 30fps terminal normalization refused.");
+    if(!corrected.UsesNativeGridTerminalNormalization||corrected.SourceSeconds(0)!=0||corrected.SourceSeconds(corrected.Duration)!=416*period||corrected.SourceSeconds(Math.BitDecrement(corrected.Duration))!=416*period)throw new Exception("Proven terminal representation did not normalize to exact authored frame.");
+    double interior=corrected.Duration*.4;float rawInterior=((float)((corrected.TimelineStart+interior)*1000)-(float)(corrected.TimelineStart*1000))/1000f;
+    if(corrected.SourceSeconds(interior)!=rawInterior)throw new Exception("Normalization changed ordinary interior native chronology.");
+    var oneFrameTooLong=MoviePhysicalTiming.FromRaw(220266.65625f,0,234166.65625f);
+    double nonGridEnd=gridClock.EndSeconds!.Value+0.0000001;var nonGrid=gridClock with{EndSeconds=nonGridEnd,DurationSeconds=nonGridEnd-gridClock.StartSeconds!.Value};
+    var negativeProfiles=new[]{
+      new AuthoredCinematicSegmentSpec(oneFrameTooLong,gridSpec.Animation),gridSpec with{Clock=nonGrid},
+      gridSpec with{Animation=gridSpec.Animation with{EndFrame=415}},
+      gridSpec with{Animation=gridSpec.Animation with{EndFrame=415.99f}},
+      gridSpec with{Animation=gridSpec.Animation with{Speed=MathF.BitIncrement(1f)}},
+      gridSpec with{Animation=gridSpec.Animation with{Speed=-1f}},
+      gridSpec with{Animation=gridSpec.Animation with{Loops=2}},
+      gridSpec with{Clock=gridClock with{LocalOffsetSeconds=.000001d}},
+      gridSpec with{Clock=gridClock with{EndSeconds=null,DurationSeconds=null}},
+      gridSpec with{Clock=gridClock with{LocalOffsetSeconds=null}}
+    };
+    if(negativeProfiles.Any(s=>s.Bind(sourceTiming) is not null)||gridSpec.Bind(sourceTiming with{Period=MathF.BitDecrement(period)}) is not null||gridSpec.Bind(sourceTiming with{Count=416}) is not null||gridSpec.Bind(sourceTiming with{Duration=13f}) is not null)throw new Exception("Terminal normalization admitted non-grid, genuine overflow, wrong period/count/duration/speed/offset, loop, reverse or unknown profile.");
+    try{_=corrected.SourceSeconds(Math.BitIncrement(corrected.Duration));throw new Exception("Out-of-window elapsed time accepted.");}catch(ArgumentOutOfRangeException){}
+    var ordinaryGrid=new AuthoredCinematicSegmentSpec(MoviePhysicalTiming.FromRaw(0,0,1000),new MovieAnimationTiming(1,1,0,60)).Bind(new(61,period,61*period));
+    if(ordinaryGrid is null||ordinaryGrid.UsesNativeGridTerminalNormalization||ordinaryGrid.SourceSeconds(.5)!=.5f)throw new Exception("Ordinary valid profile changed.");
+    Console.WriteLine("PASS native grid terminal proof: exact integer frames/period/endpoints and ULP-only correction, interior unchanged, genuine and unsupported overflow still rejected.");
     Console.WriteLine("PASS alternate cache exact identity, single slot eviction-before-load, refusal, late cancellation, budget cleanup.");
     Console.WriteLine("PASS rank metadata: full-width roles, distinct GUID, exact half-open overlap, conflicting unknown/ineligible action, cap and ledger.");
     Console.WriteLine("PASS pure exact role interval sweep: partial overlaps, half-open boundary, zero length, unknown role/end, capacity and cancellation; no archive opened.");exit=0;return;
@@ -343,7 +368,7 @@ class Program
     var batchRows=new Dictionary<int,CinematicCutsceneActionClock>();
     var batchPlan=new List<(double Start,double End,int?[] Expected)>();
     long batchExplicitUpper=0,batchModelExtentSum=0;
-    if(args.Contains("--batch-manifest")||args.Contains("--batch-lazy-alternate"))
+    if(args.Contains("--batch-manifest")||args.Contains("--batch-lazy-alternate")||args.Contains("--refusal-diagnostics"))
     {
       if(alternate.Entry.Script.Ordinal!=274040||alternate.Entry.ListStart!=24581||alternate.Entry.DisplayName!="mCyc_2"||alternate.Entry.Activity is not {} activity)throw new Exception("Exact batch source changed; do not substitute.");
       var allActions=activity.Actions.ToDictionary(a=>a.ActionIndex);
@@ -416,7 +441,7 @@ class Program
       cutsceneList.SelectedItem=cutsceneList.Items.Cast<CinematicAnimationLibraryView.CutsceneChoice>().Single(r=>ReferenceEquals(r.Entry,alternate.Entry));
       bool qualifiedAlternate=false;view.ScriptRoles.SequenceProvider=async(request,ct)=>{
         if(!ReferenceEquals(request.Entry,alternate.Entry))throw new Exception("Alternate source substituted.");
-        bool batchMode=args.Contains("--batch-lazy-alternate");using var batchDeadline=CancellationTokenSource.CreateLinkedTokenSource(ct);if(batchMode)batchDeadline.CancelAfter(TimeSpan.FromSeconds(180));var batchWatch=System.Diagnostics.Stopwatch.StartNew();var runToken=batchDeadline.Token;
+        bool batchMode=args.Contains("--batch-lazy-alternate"),diagnoseRefusals=args.Contains("--refusal-diagnostics");using var batchDeadline=CancellationTokenSource.CreateLinkedTokenSource(ct);if(batchMode||diagnoseRefusals)batchDeadline.CancelAfter(TimeSpan.FromSeconds(diagnoseRefusals?60:180));var batchWatch=System.Diagnostics.Stopwatch.StartNew();var runToken=batchDeadline.Token;
         await using var refs=new CatalogReferenceProvider(snapshot,budget);
         await using var catalog=new TextureCatalogSession(snapshot,new SourceRevision(snapshot.IndexContentId,snapshot.PhysicalSourceStamp),referenceProvider:refs);
         using var pause=catalog.PauseBackgroundDiscovery();await using var texture=new NativeTextureSession(catalog);var models=new NativeModelSession(texture,budget);
@@ -431,6 +456,59 @@ class Program
             float time=actor.Segment.SourceSeconds(frame.TimelineSeconds-actor.Segment.TimelineStart);if(time!=slot.SourceSeconds)throw new Exception("Alternate clock mismatch.");
             using var direct=actor.Clip.CreateFrame(time,true,runToken);foreach(var (key,p) in slot.Pose.Primitives){var q=direct.Primitives[key];if(p.Positions.Count!=q.Positions.Count||p.Positions.Zip(q.Positions).Any(v=>v.First!=v.Second||!float.IsFinite(v.First.X)||!float.IsFinite(v.First.Y)||!float.IsFinite(v.First.Z)))throw new Exception("Alternate actual source vertex mismatch.");}
           }
+        }
+        if(diagnoseRefusals)
+        {
+          int[] exactActions=[3,5,7,15,32,42];long[] exactClips=[274079,274091,274099,274043,274107,274131];
+          if(!exactActions.Select(i=>batchRows[i].ExactRow!.Clip!.Ordinal).SequenceEqual(exactClips)||seq.Actors.Count!=2||seq.Actors.Any(a=>a.Request.SourceRig.Ordinal!=40338||a.Request.Catalog.Ordinal!=40337))throw new Exception("Exact refusal diagnostic manifest changed.");
+          int classified=0,recovered=0;
+          foreach(int index in exactActions)
+          {
+            runToken.ThrowIfCancellationRequested();
+            var stored=batchRows[index].ExactRow!;var candidate=request.Candidates.Single(c=>ReferenceEquals(c.Action,stored));
+            var owner=seq.Actors.Single(a=>a.Request.Action.Keys.Primary==stored.Keys.Primary);
+            if(candidate.Role.ObjectGuid!=owner.Request.Role.ObjectGuid||candidate.SourceRig!=owner.Request.SourceRig||candidate.Catalog!=owner.Request.Catalog)throw new Exception("Refusal actor identity changed.");
+            string stage="exact authored occurrence revalidation";
+            try
+            {
+              var spec=await candidate.RevalidateAsync(snapshot,budget,runToken);
+              if(spec is null){classified++;Console.WriteLine($"REFUSAL action={index} clip={candidate.Clip.Ordinal} stage={stage}: exact stored segment not supported.");continue;}
+              stage="exact inline clip decoding";
+              Deviant.Formats.Animation.AnimationVersion14Timing timing;CompatibleArchiveClipSelector selector;
+              using(var inline=await NativeInlineAnimationClipSession.OpenAsync(snapshot,candidate.Clip,candidate.Action.RawClip.Id,budget,token:runToken))
+              {timing=inline.Samples.Timing;selector=candidate.Selector with{InlineSha256=inline.Extent.PayloadSha256};}
+              stage="exact authored source trim";
+              var a=spec.Animation;var t=spec.Clock;float trimStart=a.StartFrame*timing.Period,trimEnd=a.EndFrame*timing.Period;
+              float first=trimStart+(float)(t.LocalOffsetSeconds!.Value*1000)/1000f*a.Speed;
+              float last=trimStart+((float)(t.EndSeconds!.Value*1000)-(float)(t.StartSeconds!.Value*1000)+(float)(t.LocalOffsetSeconds.Value*1000))/1000f*a.Speed;
+              var segment=spec.Bind(timing);
+              if(segment is null)
+              {
+                string reason=a.EndFrame>timing.Count-1?"authored end frame exceeds decoded source frame count":!float.IsFinite(trimStart)||!float.IsFinite(trimEnd)||trimEnd>timing.Duration||trimEnd<=trimStart?"authored frame trim exceeds decoded source duration":!float.IsFinite(first)||!float.IsFinite(last)||first<trimStart||last<first?"authored mapped source interval invalid":last>trimEnd?"authored mapped terminal time exceeds exact trim end":"other strict source timing prerequisite";
+                classified++;Console.WriteLine($"REFUSAL action={index} clip={candidate.Clip.Ordinal} stage={stage}: {reason}; movie={t.StartSeconds:R}..{t.EndSeconds:R} offset={t.LocalOffsetSeconds:R}s loops={a.Loops} speed={a.Speed:R} frames={a.StartFrame:R}..{a.EndFrame:R}; decodedCount={timing.Count} period={timing.Period:R} duration={timing.Duration:R}; trim={trimStart:R}..{trimEnd:R} mapped={first:R}..{last:R} delta={last-trimEnd:R}s.");
+                continue;
+              }
+              if(!segment.UsesNativeGridTerminalNormalization||last<=trimEnd||segment.SourceSeconds(segment.Duration)!=trimEnd||segment.SourceSeconds(Math.BitDecrement(segment.Duration))!=trimEnd)throw new InvalidDataException("Exact terminal correction witness missing.");
+              stage="exact compatible source model/rig admission";
+              var container=owner.Clip.ModelContainer;container.EnsureUnchanged();
+              var rigFrame=container.Directory.FindNative(2013,candidate.Evidence.Pair.RigId).Single(f=>f.Identity==candidate.SourceRig);
+              using var catalogRefs=await refs.ReadAsync(candidate.Catalog,runToken);
+              var descriptor=new AssetDescriptor(rigFrame.Identity,candidate.Revision,"Characters",candidate.DisplayName,null,AssetAvailability.Available,AssetCompleteness.Partial,AssetCapabilities.Preview,[],container.SourceExtents);
+              var binding=new CharacterModelBindingReader().Read(container,descriptor,candidate.Catalog,catalogRefs.Result,new(),runToken);
+              if(binding.Diagnostic is not null||binding.SelectedIdentity!=candidate.SourceRig||binding.CatalogIdentity!=candidate.Catalog)throw new InvalidDataException(binding.Diagnostic??"Exact binding differs.");
+              var detail=binding.Lods.First(l=>l.Selection is not null&&l.Diagnostic is null);var mesh=owner.Model.Meshes.Values.Single(m=>m.Identity==detail.MeshDataIdentity&&m.GroupIndex==detail.GroupIndex);
+              using var admitted=await CompatibleArchiveClipSession.OpenAsync(snapshot,binding,mesh,selector,budget,runToken);
+              if(admitted.Descriptor.Identity!=candidate.Clip||admitted.Binding.SkeletonIdentity!=candidate.SourceRig)throw new InvalidDataException("Diagnostic exact clip/rig identity differs.");
+              stage="exact finite pose sampling";
+              foreach(double time in new[]{0d,segment.Duration*.5,Math.BitDecrement(segment.Duration),segment.Duration})
+              {using var frame=admitted.CreateFrame(segment.SourceSeconds(time),true,runToken);if(frame.Primitives.Count==0||frame.Primitives.Values.SelectMany(p=>p.Positions).Any(v=>!float.IsFinite(v.X)||!float.IsFinite(v.Y)||!float.IsFinite(v.Z)))throw new InvalidDataException("Corrected source pose is nonfinite.");}
+              classified++;recovered++;Console.WriteLine($"RECOVERED action={index} clip={candidate.Clip.Ordinal}: exact integer stored grid {a.StartFrame:R}..{a.EndFrame:R}, decodedCount={timing.Count}, period={timing.Period:R}; prior mapped terminal={last:R}, authored trim={trimEnd:R}, raw delta={last-trimEnd:R}s; corrected endpoint={segment.SourceSeconds(segment.Duration):R}. Actual finite source poses at start/mid/last/end.");
+            }
+            catch(Exception error)when(error is not Deviant.Core.ArchiveException {Code:"SourceChanged"}&&(error is InvalidDataException or IOException))
+            {classified++;Console.WriteLine($"REFUSAL action={index} clip={candidate.Clip.Ordinal} stage={stage}: {error.GetType().Name} {error.Message}");}
+          }
+          if(classified!=exactActions.Length||recovered!=exactActions.Length||batchWatch.Elapsed.TotalSeconds>60)throw new Exception("Exact six terminal recovery proofs incomplete or time bound exceeded.");
+          Console.WriteLine($"PASS six exact previously refused source poses recovered in {batchWatch.Elapsed.TotalSeconds:0.000}s with integer-grid/ULP proof only.");qualifiedAlternate=true;return;
         }
         var initialModels=seq.Actors.Select(a=>a.Model).ToArray();double nextBoundary=13.5999990234375,nextEnd=24.266666015625;
         if(args.Contains("--lazy-alternate"))
@@ -538,7 +616,7 @@ class Program
       };
       try{cutsceneList.SelectedItem=null;cutsceneList.SelectedItem=cutsceneList.Items.Cast<CinematicAnimationLibraryView.CutsceneChoice>().Single(r=>ReferenceEquals(r.Entry,alternate.Entry));var button=(Button)library.FindName("PreviewCutscene");if(!button.IsEnabled)throw new Exception("Ranked alternate button unavailable.");button.RaiseEvent(new RoutedEventArgs(Button.ClickEvent));while(library.IsProcessing)await Task.Delay(20);if(!qualifiedAlternate)throw new Exception("Ranked alternate actual admission refused: "+library.ActivityStatus);}
       finally{view.ScriptRoles.SequenceProvider=null;}
-      if(args.Contains("--batch-lazy-alternate")){await view.ClearAsync();if(budget.UsedBytes!=0)throw new Exception("Batch workspace ledger did not clear.");await view.DisposeAsync();Console.WriteLine("PASS batch all clip, model, timeline and workspace leases released to zero.");exit=0;return;}
+      if(args.Contains("--batch-lazy-alternate")||args.Contains("--refusal-diagnostics")){await view.ClearAsync();if(budget.UsedBytes!=0)throw new Exception("Batch workspace ledger did not clear.");await view.DisposeAsync();Console.WriteLine("PASS batch all clip, model, timeline and workspace leases released to zero.");exit=0;return;}
     }
     actorFilter.IsChecked=false;await WaitCutsceneSearch();if(cutsceneList.Items.Cast<CinematicAnimationLibraryView.CutsceneChoice>().Any(r=>r.Opportunity is not null))throw new Exception("Ordinary search no longer alphabetical.");
     Console.WriteLine("PASS optional task-first ranked filter, exact result identity, name search, ordinary return and no reread.");
