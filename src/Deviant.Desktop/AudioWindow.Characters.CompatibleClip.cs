@@ -11,7 +11,7 @@ namespace Deviant.Desktop;
 public partial class AudioWindow
 {
     private sealed record CompatibleClipSelection(AssetDescriptor Model,CharacterModelBindingResult ModelBinding,
-        CharacterMeshLodBinding Detail,CompatibleArchiveClipSelector Selector,AssignedGameplayClipRequest? Assignment=null);
+        CharacterMeshLodBinding Detail,CompatibleArchiveClipSelector Selector,AssignedGameplayClipRequest? Assignment=null,AuthoredCinematicClipRequest? Authored=null);
     private CompatibleClipSelection? compatibleClipSelection;
     private void ClearCompatibleClipSelection()
     {
@@ -36,7 +36,7 @@ public partial class AudioWindow
 
     private async Task LoadExactCompatibleClipAsync(AssetDescriptor model,CharacterModelBindingResult binding,
         CharacterMeshLodBinding detail,CompatibleArchiveClipSelector selector,AssignedGameplayClipRequest? assignment,
-        CancellationToken token)
+        CancellationToken token,AuthoredCinematicClipRequest? authored=null)
     {
         var owner=session??throw new InvalidOperationException("Open a workspace first.");
         var navigation=navigationGeneration;
@@ -45,16 +45,18 @@ public partial class AudioWindow
             assignment.Model.SourceRig!=binding.SelectedIdentity||assignment.Revision!=binding.Revision||
             assignment.Selector!=selector||assignment.Clip.MemberPath is null))
             throw new InvalidOperationException("The assigned clip or selected source model changed.");
+        if(authored is not null&&(assignment is not null||authored.Catalog!=binding.CatalogIdentity||authored.SourceRig!=binding.SelectedIdentity||authored.Revision!=binding.Revision||!selector.TopLevelInline||selector.ContainerOrdinal!=authored.Clip.Ordinal||selector.NativeId!=authored.Action.RawClip.Id||selector.ExactMemberPath is not null))
+            throw new InvalidOperationException("The authored clip or exact selected model variant changed.");
         VerifyCharacterPoseSelection(owner,navigation,model,binding,detail,token);
         ClearCharacterPose(); await LoadCharacterModelAsync(model,token);
         VerifyCharacterPoseSelection(owner,navigation,model,binding,detail,token);
         var preview=modelView.CurrentSnapshot??throw new InvalidOperationException("Model preview unavailable.");
-        await AttachCompatibleClipAsync(owner,navigation,model,binding,detail,selector,preview,budget,token,assignment);
+        await AttachCompatibleClipAsync(owner,navigation,model,binding,detail,selector,preview,budget,token,assignment,authored);
     }
 
     private async Task AttachCompatibleClipAsync(AudioExplorerSession owner,long navigation,AssetDescriptor model,
         CharacterModelBindingResult binding,CharacterMeshLodBinding detail,CompatibleArchiveClipSelector selector,
-        RenderAssetSnapshot preview,AssetMemoryBudget budget,CancellationToken token,AssignedGameplayClipRequest? assignment=null)
+        RenderAssetSnapshot preview,AssetMemoryBudget budget,CancellationToken token,AssignedGameplayClipRequest? assignment=null,AuthoredCinematicClipRequest? authored=null)
     {
         using var snapshotLease=preview.AcquireLease();
         var mesh=preview.Meshes.Values.Single(m=>m.Identity==detail.MeshDataIdentity&&m.GroupIndex==detail.GroupIndex);
@@ -69,18 +71,20 @@ public partial class AudioWindow
             var exact=retained.Selector;
             if(assignment is not null&&(assignment.Selector!=exact||assignment.Clip!=retained.Descriptor.Identity))
                 throw new InvalidDataException("The resolved clip does not match the selected named graph row.");
+            if(authored is not null&&(retained.Descriptor.Identity!=authored.Clip||retained.Binding.SkeletonIdentity!=authored.SourceRig||!exact.TopLevelInline||exact.InlineSha256 is null))
+                throw new InvalidDataException("The resolved inline clip or rig does not match the authored variant.");
             // SetAnimationAsync takes ownership even on failure; no stale clip state until it returns.
             clip=null;
-            var display=assignment is null?retained.Descriptor:retained.Descriptor with{Label=assignment.DisplayName};
+            var display=authored is not null?retained.Descriptor with{Label=authored.DisplayName}:assignment is null?retained.Descriptor:retained.Descriptor with{Label=assignment.DisplayName};
             await modelView.SetAnimationAsync(display,retained.Binding.Timing.Duration,
                 (seconds,inPlace,cancellation)=>Task.Run(()=>retained.CreateFrame((float)seconds,inPlace,cancellation),cancellation),
                 ct=>{VerifyCharacterPoseSelection(owner,navigation,model,binding,detail,ct);retained.EnsureUnchanged();return Task.CompletedTask;},
                 retained,token);
             animationAttached=true;
             VerifyCharacterPoseSelection(owner,navigation,model,binding,detail,token);
-            compatibleClipSelection=new(model,binding,detail,exact,assignment);
+            compatibleClipSelection=new(model,binding,detail,exact,assignment,authored);
             charactersView.SetCompatibleClipExportState(true);
-            charactersView.SetStatus(assignment is null?"Compatible clip only; original actor not established. Use the Animation tab to play or scrub.":$"{assignment.StoredGraphLabel} selected on {assignment.Model.ModelLabel}. {assignment.Model.EvidenceLabel} graph availability; original individual clip performer not established.");
+            charactersView.SetStatus(authored is not null?"Exact authored catalog clip decoded on selected isolated model; runtime performer and scene placement unverified. Use Animation to play or scrub.":assignment is null?"Compatible clip only; original actor not established. Use the Animation tab to play or scrub.":$"{assignment.StoredGraphLabel} selected on {assignment.Model.ModelLabel}. {assignment.Model.EvidenceLabel} graph availability; original individual clip performer not established.");
         }
         catch
         {
@@ -106,7 +110,7 @@ public partial class AudioWindow
         var preview=modelView.CurrentSnapshot??throw new InvalidOperationException("Preview the model first.");
         using var retained=preview.AcquireLease();
         var mesh=preview.Meshes.Values.Single(m=>m.Identity==detail.MeshDataIdentity&&m.GroupIndex==detail.GroupIndex);
-        var path=PickCharacterFbxPath(selectedClip.Assignment?.ExportFileLabel);if(path is null)throw new OperationCanceledException(token);
+        var path=PickCharacterFbxPath(selectedClip.Authored?.ExportFileLabel??selectedClip.Assignment?.ExportFileLabel);if(path is null)throw new OperationCanceledException(token);
         void Verify(CancellationToken ct)
         {
             VerifyCharacterPoseSelection(owner,navigation,model,binding,detail,ct);
@@ -129,7 +133,8 @@ public partial class AudioWindow
             await modelView.UnloadAsync();
             restore=true;
             Verify(token);
-            var named=selectedClip.Assignment;
+            var named=selectedClip.Assignment;var authored=selectedClip.Authored;
+            if(authored is not null){try{await Task.Run(()=>authored.RevalidateAsync(owner.Snapshot,preview.MemoryBudget,token),token);}catch(OperationCanceledException){throw;}catch{if(ReferenceEquals(compatibleClipSelection,selectedClip))ClearCompatibleClipSelection();throw;}}
             if(named is not null)
             {
                 try {named=await Task.Run(()=>named.RevalidateAsync(owner.Snapshot,preview.MemoryBudget,token),token);}
@@ -141,7 +146,7 @@ public partial class AudioWindow
             {
                 Verify(token);
                 // Sampling can complete its async validations synchronously; keep CPU work off the dispatcher.
-                using var animation=await RunCompatibleClipSamplingAsync(ct=>named is null?clip.CreateFbxInputsAsync(ct):clip.CreateFbxInputsAsync(named.ExportClipName,ct),token);
+                using var animation=await RunCompatibleClipSamplingAsync(ct=>authored is not null?clip.CreateFbxInputsAsync(authored.ExportClipName,ct):named is null?clip.CreateFbxInputsAsync(ct):clip.CreateFbxInputsAsync(named.ExportClipName,ct),token);
                 Verify(token);
                 var selection=new NativeModelFbxExportSelection(mesh.Key,mesh.Identity,mesh.GroupIndex,detail.LodOrdinal,new(mesh.Identity,mesh.Key,detail.LodOrdinal,mesh.GroupIndex));
                 var report=await new NativeModelFbxExportCoordinator().ExportAsync(preview,model.Revision,selection,
@@ -152,7 +157,7 @@ public partial class AudioWindow
                     (_,_,ct)=>{ct.ThrowIfCancellationRequested();return Task.FromResult(clip.Skin);},
                     (_,_,ct)=>{ct.ThrowIfCancellationRequested();return Task.FromResult(animation);});
                 Verify(token);
-                charactersView.SetExportDetails((named is null?"Compatible archive clip (original actor unverified).":$"{named.StoredGraphLabel} on {named.Model.ModelLabel}. {named.Model.EvidenceLabel} graph availability; offline selected clip, not in-game clip playback.")+Environment.NewLine+
+                charactersView.SetExportDetails((authored is not null?$"{authored.ExportClipName} on exact authored catalog {authored.Role.StoredCharacterCatalog!.CatalogId}; isolated source-space export, runtime performer unverified.":named is null?"Compatible archive clip (original actor unverified).":$"{named.StoredGraphLabel} on {named.Model.ModelLabel}. {named.Model.EvidenceLabel} graph availability; offline selected clip, not in-game clip playback.")+Environment.NewLine+
                     string.Join(Environment.NewLine,report.Losses.Select(loss=>loss.Detail)));
                 charactersView.SetStatus($"Animated FBX exported with {report.Losses.Count:N0} notices. See Advanced.");
             }
@@ -170,10 +175,10 @@ public partial class AudioWindow
                     Verify(restoreToken);
                     modelView.SetBackLabel("Close preview");
                     modelView.SetDisplayName(charactersView.SelectedDisplayName);
-                    await AttachCompatibleClipAsync(owner,navigation,model,binding,detail,selectedClip.Selector,preview,preview.MemoryBudget,restoreToken,selectedClip.Assignment);
+                    await AttachCompatibleClipAsync(owner,navigation,model,binding,detail,selectedClip.Selector,preview,preview.MemoryBudget,restoreToken,selectedClip.Assignment,selectedClip.Authored);
                     await modelView.RestoreAnimationPlayheadAsync(position);
-                    charactersView.SetStatus(selectedClip.Assignment is null?"Selected compatible clip restored paused. See export status.":"Selected named clip restored paused. See export status.");
-                    if(selectedClip.Assignment is not null)modelView.SelectAnimationTab();
+                    charactersView.SetStatus(selectedClip.Assignment is null&&selectedClip.Authored is null?"Selected compatible clip restored paused. See export status.":"Selected named clip restored paused. See export status.");
+                    if(selectedClip.Assignment is not null||selectedClip.Authored is not null)modelView.SelectAnimationTab();
                 }
                 catch(OperationCanceledException) { }
                 catch(Exception error)

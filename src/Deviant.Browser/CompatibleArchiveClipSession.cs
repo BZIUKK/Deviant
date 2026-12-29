@@ -7,7 +7,7 @@ using Deviant.Formats.Scenes;
 namespace Deviant.Browser;
 
 /// <summary>Scoped user-chosen clip, not an actor-owned animation association.</summary>
-public sealed record CompatibleArchiveClipSelector(long ContainerOrdinal, uint NativeId, string? ExactMemberPath = null);
+public sealed record CompatibleArchiveClipSelector(long ContainerOrdinal, uint NativeId, string? ExactMemberPath = null, bool TopLevelInline = false, string? InlineSha256 = null);
 
 public sealed record CompatibleArchiveClipChoice(CompatibleArchiveClipSelector Selector, string Label)
 {
@@ -18,7 +18,8 @@ public sealed record CompatibleArchiveClipChoice(CompatibleArchiveClipSelector S
 public sealed class CompatibleArchiveClipSession : IDisposable
 {
     private List<IDisposable>? owned;
-    private readonly NativeContainerLease rigContainer, clipContainer;
+    private readonly NativeContainerLease rigContainer;
+    private readonly Action validateClipSource;
     private readonly NativeSkeletonBindingSession.NativeSkeletonBindingLease rigLease;
     private readonly AssetMemoryBudget budget;
     private readonly IReadOnlyDictionary<int, string> jointKeys;
@@ -28,11 +29,11 @@ public sealed class CompatibleArchiveClipSession : IDisposable
     public NativeModelFbxSkeletonInputs Skin { get; }
     public NativeContainerLease ModelContainer => rigContainer;
     private CompatibleArchiveClipSession(List<IDisposable> owned, NativeContainerLease rigContainer,
-        NativeContainerLease clipContainer, NativeSkeletonBindingSession.NativeSkeletonBindingLease rigLease,
+        Action validateClipSource, NativeSkeletonBindingSession.NativeSkeletonBindingLease rigLease,
         NativeAnimationRigBinding binding, NativeModelFbxSkeletonInputs skin, AssetDescriptor descriptor,
         IReadOnlyDictionary<int,string> jointKeys, CompatibleArchiveClipSelector selector, AssetMemoryBudget budget)
     {
-        this.owned=owned; this.rigContainer=rigContainer; this.clipContainer=clipContainer; this.rigLease=rigLease;
+        this.owned=owned; this.rigContainer=rigContainer; this.validateClipSource=validateClipSource; this.rigLease=rigLease;
         Binding=binding; Skin=skin; Descriptor=descriptor; this.jointKeys=jointKeys; Selector=selector; this.budget=budget;
     }
     public static async Task<IReadOnlyList<CompatibleArchiveClipChoice>> ListAsync(ArchiveSnapshot snapshot,
@@ -67,35 +68,47 @@ public sealed class CompatibleArchiveClipSession : IDisposable
             var rigLease=Own(rigSession.AcquireLease());
             var doc=rigLease.Binding??throw new InvalidDataException("CompatibleClipRigUnavailable");
             var body=rigLease.NodeArray??throw new InvalidDataException("CompatibleClipReferenceUnavailable");
-            var clipContainer=Own(await NativeContainerLease.OpenAsync(snapshot,new(snapshot.IndexContentId,selector.ContainerOrdinal),budget,token).ConfigureAwait(false));
-            var frames=clipContainer.Directory.Objects.Where(f=>f.NativeType==NativeAnimationDataReader.NativeType &&
-                f.NativeId==selector.NativeId&&(selector.ExactMemberPath is null||f.Identity.MemberPath==selector.ExactMemberPath)).Take(2).ToArray();
-            if(frames.Length!=1)throw new InvalidDataException(frames.Length==0?"CompatibleClipNotFound":"CompatibleClipAmbiguous");
-            var frame=frames[0];
-            // Keep the metadata scratch reserved for the decoded document's lifetime.
-            Own(budget.Reserve(checked(frame.RawPayload.Length*48L+65536),"clip decode metadata"));
-            var decoded=new NativeAnimationDataReader().Decode(frame,clipContainer.Revision,clipContainer.SourceExtents,token:token).Value
-                ??throw new InvalidDataException("CompatibleClipMetadataUnavailable");
-            var descriptor=AnimationVersion14Streams.ReadDescriptor(decoded,token);
-            var stream=Own(NativeAnimationStreamReader.Read(clipContainer,frame.Identity,descriptor,token));
-            var samples=Own(AnimationWideSamples.Read(decoded,stream.Bytes,budget.Reserve,token));
+            AnimationWideSamples samples;
+            ResourceIdentity clipIdentity;SourceRevision clipRevision;IReadOnlyList<SourceExtent> clipExtents;Action validateClip;
+            CompatibleArchiveClipSelector actualSelector;
+            if(selector.TopLevelInline)
+            {
+                if(selector.ExactMemberPath is not null)throw new InvalidDataException("Inline clip cannot name a container member.");
+                var inline=Own(await NativeInlineAnimationClipSession.OpenAsync(snapshot,new(snapshot.IndexContentId,selector.ContainerOrdinal),selector.NativeId,budget,selector.InlineSha256,token).ConfigureAwait(false));
+                samples=inline.Samples;clipIdentity=inline.Identity;clipRevision=inline.Revision;clipExtents=[inline.Extent];validateClip=inline.EnsureUnchanged;
+                actualSelector=selector with{InlineSha256=inline.Extent.PayloadSha256};
+            }
+            else
+            {
+                if(selector.InlineSha256 is not null)throw new InvalidDataException("A container clip cannot name an inline digest.");
+                var clipContainer=Own(await NativeContainerLease.OpenAsync(snapshot,new(snapshot.IndexContentId,selector.ContainerOrdinal),budget,token).ConfigureAwait(false));
+                var frames=clipContainer.Directory.Objects.Where(f=>f.NativeType==NativeAnimationDataReader.NativeType&&f.NativeId==selector.NativeId&&(selector.ExactMemberPath is null||f.Identity.MemberPath==selector.ExactMemberPath)).Take(2).ToArray();
+                if(frames.Length!=1)throw new InvalidDataException(frames.Length==0?"CompatibleClipNotFound":"CompatibleClipAmbiguous");
+                var frame=frames[0];
+                Own(budget.Reserve(checked(frame.RawPayload.Length*48L+65536),"clip decode metadata"));
+                var decoded=new NativeAnimationDataReader().Decode(frame,clipContainer.Revision,clipContainer.SourceExtents,token:token).Value??throw new InvalidDataException("CompatibleClipMetadataUnavailable");
+                var descriptor=AnimationVersion14Streams.ReadDescriptor(decoded,token);
+                var stream=Own(NativeAnimationStreamReader.Read(clipContainer,frame.Identity,descriptor,token));
+                samples=Own(AnimationWideSamples.Read(decoded,stream.Bytes,budget.Reserve,token));
+                clipIdentity=frame.Identity;clipRevision=clipContainer.Revision;clipExtents=clipContainer.SourceExtents;validateClip=clipContainer.EnsureUnchanged;
+                actualSelector=selector with{ExactMemberPath=frame.Identity.MemberPath};
+            }
             using var scratch=budget.Reserve(checked(body.Nodes.Count*256L+4096),"source NODEAR reference globals");
             var globals=BuildReferenceGlobals(body,token);
             Own(budget.Reserve(checked(body.Nodes.Count*100L+4096),"animation reference pose"));
             var reference=NativeAnimationReferencePose.Create(body,globals,token:token);
-            var motion=new NativeAnimationRigBinding(doc,samples,frame.Identity,clipContainer.Revision,reference);
+            var motion=new NativeAnimationRigBinding(doc,samples,clipIdentity,clipRevision,reference);
             var skin=Own(NativeModelBindFbxInputs.Create(rigContainer,mesh,rigLease,budget,token));
             var keys=motion.Joints.ToDictionary(j=>j.NodeOrdinal,j=>string.Concat(doc.SkeletonIdentity.Key,"/joint/",j.NodeOrdinal.ToString(System.Globalization.CultureInfo.InvariantCulture)));
             var geometry=skin.Geometry.Value??throw new InvalidDataException("CompatibleClipGeometryUnavailable");
             if(geometry.Primitives.Count!=mesh.Geometry.Primitives.Count || geometry.Primitives.Zip(mesh.Geometry.Primitives)
                 .Any(pair=>pair.First.Key!=pair.Second.Key||pair.First.Positions.Count!=pair.Second.Positions.Count))
                 throw new InvalidDataException("CompatibleClipPreviewGeometryMismatch");
-            var actualSelector=selector with{ExactMemberPath=frame.Identity.MemberPath};
             var label=$"Compatible archive clip {selector.ContainerOrdinal}:{selector.NativeId} (actor unverified)";
-            var asset=new AssetDescriptor(frame.Identity,revision,"compatible-native-animation",label,null,AssetAvailability.Available,
-                AssetCompleteness.Partial,AssetCapabilities.Preview|AssetCapabilities.Fbx,[],clipContainer.SourceExtents,
+            var asset=new AssetDescriptor(clipIdentity,revision,"compatible-native-animation",label,null,AssetAvailability.Available,
+                AssetCompleteness.Partial,AssetCapabilities.Preview|AssetCapabilities.Fbx,[],clipExtents,
                 DurationSeconds:motion.Timing.Duration,Reason:"Key-compatible with selected model; original actor assignment not established.");
-            var session=new CompatibleArchiveClipSession(owned,rigContainer,clipContainer,rigLease,motion,skin,asset,keys,actualSelector,budget);
+            var session=new CompatibleArchiveClipSession(owned,rigContainer,validateClip,rigLease,motion,skin,asset,keys,actualSelector,budget);
             session.EnsureUnchanged();
             // Verify both a starting frame and a later frame before exposing this clip.
             using(var first=session.CreateFrame(0,true,token)){}
@@ -107,7 +120,7 @@ public sealed class CompatibleArchiveClipSession : IDisposable
     public void EnsureUnchanged()
     {
         ObjectDisposedException.ThrowIf(owned is null,this);
-        rigContainer.EnsureUnchanged();rigLease.EnsureUnchanged();clipContainer.EnsureUnchanged();
+        rigContainer.EnsureUnchanged();rigLease.EnsureUnchanged();validateClipSource();
     }
     public ModelAnimationFrame CreateFrame(float seconds,bool inPlace,CancellationToken token=default)
     {

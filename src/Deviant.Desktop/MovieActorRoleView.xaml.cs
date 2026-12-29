@@ -21,7 +21,7 @@ public partial class MovieActorRoleView : UserControl
     public string Filter{get=>RoleFilter.Text;set=>RoleFilter.Text=value;}
     public string StatusText=>RoleStatus.Text;
     public ResourceIdentity? SelectedClipIdentity=>RoleRows.SelectedItem switch {Row r=>r.Evidence.Clip,BulkRow b=>b.Evidence.Clip,_=>null};
-    public bool IsProcessing=>itemWindowProcessing||cancellation is not null||active.Any(t=>!t.IsCompleted);
+    public bool IsProcessing=>authoredActionActive||itemWindowProcessing||cancellation is not null||active.Any(t=>!t.IsCompleted);
     public void Bind(ArchiveSnapshot? source,AssetMemoryBudget? memory=null)
     {
         Cancel();ClearRows();bulkIndex?.Dispose();bulkIndex=null;ReleaseRegistryRoles();snapshot=source;budget=source is null?null:memory??new AssetMemoryBudget();selectedRawClip=null;scopeClip=null;updating=true;
@@ -29,7 +29,7 @@ public partial class MovieActorRoleView : UserControl
         finally{updating=false;}UpdateButtons();RoleStatus.Text=source is null?"Open an archive first.":"Index all cinematic action candidates, select a top-level archive clip, or enter explicit script ordinals. No lookup runs at startup.";
     }
     public void SetSelectedClip(ResourceIdentity? clip){selectedRawClip=clip;UpdateButtons();}
-    private void UpdateButtons(){if(IndexAll is not null)IndexAll.IsEnabled=snapshot is not null&&cancellation is null;FindSelected.IsEnabled=snapshot is not null&&selectedRawClip is not null&&cancellation is null;ReadScripts.IsEnabled=snapshot is not null&&cancellation is null;OpenClip.IsEnabled=SelectedClipIdentity is not null&&OpenClipProvider is not null;UpdateStoredItemButton();UpdateRegistryRoleButton();}
+    private void UpdateButtons(){if(IndexAll is not null)IndexAll.IsEnabled=snapshot is not null&&cancellation is null;FindSelected.IsEnabled=snapshot is not null&&selectedRawClip is not null&&cancellation is null;ReadScripts.IsEnabled=snapshot is not null&&cancellation is null;OpenClip.IsEnabled=SelectedClipIdentity is not null&&OpenClipProvider is not null;UpdateStoredItemButton();UpdateRegistryRoleButton();UpdateAuthoredClipButtons();}
     public Task LoadScriptsAsync(IReadOnlyList<long> ordinals,CancellationToken token=default)=>LoadAsync(ordinals,null,token);
     public Task LoadSelectedClipAsync(CancellationToken token=default)=>selectedRawClip is {} clip?LoadAsync(null,clip,token):Task.CompletedTask;
     private async Task LoadAsync(IReadOnlyList<long>? ordinals,ResourceIdentity? clip,CancellationToken token)
@@ -77,7 +77,7 @@ public partial class MovieActorRoleView : UserControl
     private async void FindSelected_Click(object sender,RoutedEventArgs e)=>await LoadSelectedClipAsync();
     private async void ReadScripts_Click(object sender,RoutedEventArgs e)
     {var parts=ScriptOrdinals.Text.Split(',',StringSplitOptions.TrimEntries|StringSplitOptions.RemoveEmptyEntries);if(parts.Length==0||parts.Any(s=>!long.TryParse(s,NumberStyles.None,CultureInfo.InvariantCulture,out _))){RoleStatus.Text="Enter comma-separated nonnegative decimal archive ordinals.";return;}await LoadScriptsAsync(parts.Select(s=>long.Parse(s,CultureInfo.InvariantCulture)).ToArray());}
-    private void Cancel_Click(object sender,RoutedEventArgs e)=>Cancel();
+    private void Cancel_Click(object sender,RoutedEventArgs e){CancelAuthoredAction();Cancel();}
     private async void OpenClip_Click(object sender,RoutedEventArgs e){try{await OpenSelectedClipAsync();}catch(Exception error){RoleStatus.Text=error.Message;}}
     private void OtherUses_Changed(object sender,RoutedEventArgs e){if(!updating&&RoleRows is not null)Refresh();}
     private void FilterChanged(object sender,TextChangedEventArgs e){if(!updating&&RoleRows is not null)Refresh();}

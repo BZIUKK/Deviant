@@ -18,6 +18,7 @@ public partial class CharactersView
     private CancellationTokenSource? exportCancellation;
     private long exportGeneration;
     private int exportDrainDepth;
+    internal string? LastExportFailure{get;private set;}
 
     /// <summary>Exports only the currently selected, uniquely resolved model detail level.</summary>
     public Func<AssetDescriptor, CharacterModelBindingResult, CharacterMeshLodBinding,
@@ -142,6 +143,7 @@ public partial class CharactersView
                     ExportStatus.Text = error is ArchiveException { Code: "AssetMemoryLimit" }
                         ? "This export exceeds the memory limit."
                         : "Export failed.";
+                LastExportFailure=error.Message;
                 if (Advanced is not null) Advanced.AppendText("\nExport details: " + error.Message);
                 AssetBudgetFailure?.Invoke(error);
             }

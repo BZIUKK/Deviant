@@ -39,5 +39,5 @@ public partial class CharactersView
         PreviewSelectedWithProviderAsync(token,provider);
     internal string AssignedPreviewStatus=>PreviewStatus.Text;
     internal string AssignedExportStatus=>ExportStatus.Text;
-    internal Task ExportAssignedClipAsync(CancellationToken token)=>StartExportAsync(token);
+    internal Task ExportAssignedClipAsync(CancellationToken token){LastExportFailure=null;return StartExportAsync(token);}
 }

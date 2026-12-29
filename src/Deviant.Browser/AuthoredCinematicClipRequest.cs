@@ -1,0 +1,80 @@
+using System.Buffers.Binary;
+using System.Security.Cryptography;
+using Deviant.Assets;
+using Deviant.Core;
+using Deviant.Formats.Narrative;
+
+namespace Deviant.Browser;
+
+/// <summary>One verified stored script action, authored character catalog and exact variant-specific native rig.
+/// Offline isolated preview only; not observed runtime performer or scene-relative placement.</summary>
+public sealed class AuthoredCinematicClipRequest
+{
+    private readonly FileStamp dependencyStamp;
+    private AuthoredCinematicClipRequest(SourceRevision revision,FileStamp dep,CinematicActionReference action,CinematicRegistryRoleEvidence role,CinematicRigCompatibility evidence)
+    {Revision=revision;dependencyStamp=dep;Action=action;Role=role;Evidence=evidence;}
+    public SourceRevision Revision{get;}public CinematicActionReference Action{get;}public CinematicRegistryRoleEvidence Role{get;}public CinematicRigCompatibility Evidence{get;}
+    public ResourceIdentity Catalog=>Evidence.Pair.Catalog;public ResourceIdentity SourceRig=>Evidence.SkeletonIdentity!;
+    public ResourceIdentity Clip=>Evidence.Pair.Clip;
+    public CompatibleArchiveClipSelector Selector=>new(Clip.Ordinal,Action.RawClip.Id,TopLevelInline:true);
+    public string DisplayName=>$"{ExportClipName} - {Role.DeclarationLabel??"Authored object"} (authored catalog; isolated preview)";
+    public string ExportClipName=>Safe(Action.StoredActionName,$"Archive clip {Action.RawClip.Id}");
+    public string ExportFileLabel=>$"{Safe(Role.DeclarationLabel,$"Catalog {Role.StoredCharacterCatalog!.CatalogId}")} - {ExportClipName}";
+    private static string Safe(string? value,string fallback)=>!string.IsNullOrWhiteSpace(value)&&!value.Any(char.IsControl)&&System.Text.Encoding.UTF8.GetByteCount(value)<=1024?value:fallback;
+    public static bool CanAttempt(CinematicRegistryRoleEvidence? role,CinematicRigCompatibility? evidence)=>
+        role is {HasStoredCharacterCatalog:true,Model.HasUniqueRigDirectoryCandidate:true}&&evidence is {Status:CinematicRigKeyStatus.PrimaryKeysMatch,TrackFlagsQualified:true,RootRelativeFlag:false,SkeletonIdentity:not null,NodeArrayIdentity:not null};
+    public static AuthoredCinematicClipRequest Create(ArchiveSnapshot source,MovieCinematicBulkIndex cinematic,CinematicRegistryRoleIndex registry,CinematicRigCompatibilityIndex compatibility,CinematicActionReference action)
+    {
+        cinematic.EnsureCurrent(source);registry.EnsureCurrent(source);
+        if(!cinematic.Rows.Any(r=>ReferenceEquals(r,action))||registry.ForAction(action) is not {} role||compatibility.ForAction(action,registry) is not {} evidence||!CanAttempt(role,evidence)||
+            role.Model!.Catalog!=evidence.Pair.Catalog||role.Model.Container!=evidence.Pair.Container||evidence.Pair.Clip!=action.Clip)
+            throw new InvalidDataException("Select a qualified exact authored clip and model variant key match.");
+        return new(cinematic.Revision,new FileRevisionProvider().Capture(Path.ChangeExtension(source.IndexPath,".dep")),action,role,evidence);
+    }
+    public async Task RevalidateAsync(ArchiveSnapshot source,AssetMemoryBudget budget,CancellationToken token=default)
+    {
+        token.ThrowIfCancellationRequested();EnsureCurrent(source);
+        using var pinned=ArchiveSourceSession.Acquire(source,(size,category)=>budget.Reserve(size,category));var resolver=new ArchiveResourceResolver(source);
+        var script=Record(Action.Script,4288);if(script.StoredSize>8*1024*1024)throw new InvalidDataException("Script scope unavailable.");
+        using(var scratch=budget.Reserve(checked(script.StoredSize*2+65536),"authored cinematic action proof"))
+        {
+            var bytes=await resolver.ReadAsync(Action.Script,0,(int)script.StoredSize,token).ConfigureAwait(false);
+            if(Hash(bytes)!=Action.ScriptSha256)throw new ArchiveException("SourceChanged","Selected cinematic script digest changed.");
+            var decoded=new MovieTimelineReader().DecodeActionFromSnapshot(script.Type,bytes,Action.ActionStart,token);
+            if(decoded.EndOffset!=Action.ActionEnd||Hash(decoded.EncodedAction.Span)!=Action.ActionSha256||decoded.AnimationReference!=Action.RawClip||decoded.StoredAliasKeys!=Action.Keys)
+                throw new InvalidDataException("Exact cinematic action proof changed.");
+        }
+        var clip=Record(Clip,2033);if(clip.Id!=Action.RawClip.Id||source.Records.Count(r=>r.Type==2033&&r.Id==clip.Id)!=1)throw new InvalidDataException("Exact cinematic clip identity ambiguous.");
+        if(Role.Group is not {} group||Role.Collection is not {} collection||Role.ObjectGuid is not {} guid||Role.StoredCharacterCatalog is not {} expectedCatalog)throw new InvalidDataException("Authored registry declaration unavailable.");
+        var gr=Record(group,19000);var col=Record(collection,19001);
+        if(gr.StoredSize>GameObjectRegistryReader.MaximumGroupBytes||col.StoredSize>1024*1024)throw new InvalidDataException("Registry source bound exceeded.");
+        using(var scratch=budget.Reserve(checked(gr.StoredSize*2+GameObjectRegistryReader.MaximumGroupDecodeBytes),"authored registry declaration proof"))
+        {
+            var bytes=await resolver.ReadAsync(group,0,(int)gr.StoredSize,token).ConfigureAwait(false);
+            var parsed=GameObjectRegistryReader.ReadGroup(bytes,group,Revision,gr.Id,new(gr.VolumeName,gr.Offset,gr.StoredSize,Hash(bytes)),token);
+            var declarations=parsed.Objects.Where(o=>o.Guid==guid).Take(2).ToArray();
+            if(declarations.Length!=1||declarations[0].GuidExtent!=Role.GuidExtent||declarations[0].CharacterCatalog!=expectedCatalog)
+                throw new ArchiveException("SourceChanged","Authored character declaration changed.");
+            var cb=await resolver.ReadAsync(collection,0,(int)col.StoredSize,token).ConfigureAwait(false);
+            var cp=GameObjectRegistryReader.ReadCollection(cb,collection,Revision,col.Id,new(col.VolumeName,col.Offset,col.StoredSize,Hash(cb)),token);
+            if(cp.Members.Count(m=>m.Type==19000&&m.Id==gr.Id)!=1)throw new InvalidDataException("Exact registry membership unavailable.");
+        }
+        var cat=Record(Catalog,3);var model=Record(Evidence.Pair.Container,29);var pair=Role.Model!.CatalogPairExtent;
+        if(cat.Id!=expectedCatalog.CatalogId||pair is null||pair.Container!=Catalog||pair.Length!=9||pair.Offset<0||pair.Offset>cat.StoredSize-9||
+            source.Records.Count(r=>r.Type==3&&r.Id==cat.Id)!=1||source.Records.Count(r=>r.Type==29&&r.Id==model.Id)!=1)
+            throw new InvalidDataException("Authored catalog/model source ambiguous.");
+        var stored=await resolver.ReadAsync(Catalog,pair.Offset,9,token).ConfigureAwait(false);
+        if(BinaryPrimitives.ReadUInt32LittleEndian(stored)!=29||BinaryPrimitives.ReadUInt32LittleEndian(stored.AsSpan(4))!=model.Id)
+            throw new ArchiveException("SourceChanged","Authored catalog model pair changed.");
+        token.ThrowIfCancellationRequested();EnsureCurrent(source);
+        ResourceRecord Record(ResourceIdentity id,uint type)
+        {if(id.IndexContentId!=Revision.IndexContentId||id.MemberPath is not null||id.Ordinal<0||id.Ordinal>=source.Records.Count||source.Records[(int)id.Ordinal] is not {Validity:ResourceValidity.Valid} row||row.Type!=type)throw new InvalidDataException("Exact authored source identity unavailable.");return row;}
+    }
+    private void EnsureCurrent(ArchiveSnapshot source)
+    {
+        var p=new FileRevisionProvider();
+        if(Revision!=new SourceRevision(source.IndexContentId,source.PhysicalSourceStamp)||p.Capture(source.IndexPath)!=source.IndexStamp||p.Capture(Path.ChangeExtension(source.IndexPath,".dep"))!=dependencyStamp||
+            source.Volumes.Any(v=>p.Capture(v.FilePath)!=v.Stamp))throw new ArchiveException("SourceChanged","Authored cinematic source revision changed.");
+    }
+    private static string Hash(ReadOnlySpan<byte> bytes)=>Convert.ToHexString(SHA256.HashData(bytes)).ToLowerInvariant();
+}
