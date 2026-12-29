@@ -45,6 +45,17 @@ foreach (float sign in new[]{-1f,1f})
 }
 var wrapA=new Vector3(0,0,179);var wrapB=new Vector3(0,0,-179);
 Assert(Vector3.Distance(FbxEulerContinuity.NearestEquivalent(wrapB,wrapA),new(0,0,181))<0.001f,"Ordinary angle wrapping remains continuous");
+foreach(float sign in new[]{-1f,1f})
+{
+ foreach(float pitch in new[]{89.99f,90f,90.01f})
+ {
+  var q=FbxEulerContinuity.ToRotation(new(27,sign*pitch,-41));
+  var e=FbxEulerContinuity.ToCanonicalXyz(q);
+  Assert(FbxEulerContinuity.RotationError(FbxEulerContinuity.ToRotation(e),q)<0.0001,"Near-singular canonical endpoint preserves orientation");
+ }
+}
+var manyTurnsA=new Vector3(7200,0,0);var manyTurnsB=new Vector3(7202,0,0);
+Assert(FbxEulerContinuity.RotationError(FbxEulerContinuity.InterpolateRotation(manyTurnsA,manyTurnsB,.5),FbxEulerContinuity.ToRotation(new(1,0,0)))<0.0001,"Stored multi-turn channels interpolate without a spurious turn");
 var fixture=Fixture();var doc=GameplayAnimationGraphReader.Decode(fixture);
 Assert(doc.ContainerNativeId==71,"typed container identity");Assert(doc.Labels.Count==2,"two graph usages");
 Assert(doc.Labels[0].StoredName=="Idle_A"&&doc.Labels[0].GraphRowIndex==1&&doc.Labels[0].ClipNativeId==80,"explicit index, not source node order");

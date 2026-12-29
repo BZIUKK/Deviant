@@ -5,6 +5,7 @@ using System.Numerics;
 using System.Text.Json;
 using Deviant.Formats.Narrative;
 using Deviant.Core;
+using Deviant.Export.Models;
 var source=await new ArchiveReader().OpenAsync(args[0]);using var stop=new CancellationTokenSource(TimeSpan.FromMinutes(12));var token=stop.Token;var budget=new AssetMemoryBudget(1024L*1024*1024);
 if(args.Length>1&&args[1]=="--gates")
 {
@@ -84,6 +85,7 @@ foreach(var group in requests.GroupBy(r=>r.Catalog))
             {
             using var exported=await session.CreateFbxInputsAsync(request.ExportClipName,token);
             Console.WriteLine(JsonSerializer.Serialize(new{Catalog=request.Role.StoredCharacterCatalog!.CatalogId,request.Clip.Ordinal,Model=request.Evidence.Pair.Container.Ordinal,Skeleton=request.SourceRig.MemberPath,Duration=session.Binding.Timing.Duration,MovingJoints=moving,Joints=first.Length,Vertices=vertices,ChangedVertices=changed,ExportClipName=request.ExportClipName,ExportJoints=exported.Skeleton.Joints.Count,SelectorSHA=session.Selector.InlineSha256}));
+            if(catalogId==1613) ValidateIndependentChannels(session.Binding, exported.Animation, token);
             exports.Add(catalogId);success++;break;
             }catch(InvalidDataException e){exportFailures.Add((catalogId,request.Clip.Ordinal,e.Message));Console.WriteLine($"EXPORT NOT QUALIFIED catalog {catalogId}, clip {request.Clip.Ordinal}: {e.Message}");}
         }
@@ -91,6 +93,70 @@ foreach(var group in requests.GroupBy(r=>r.Catalog))
     }
 }
 Console.WriteLine($"PREVIEW VARIANTS {previews.Count}/3; EXPORT INPUT VARIANTS {exports.Count}/3; budget {budget.UsedBytes}, peak {budget.PeakBytes}");
-if(!previews.SetEquals(new uint[]{819,1250,1613})||!exports.SetEquals(new uint[]{819,1250})||!exportFailures.Any(e=>e.Catalog==1613&&e.Error=="AnimationFbxInterpolationTolerance"))throw new InvalidOperationException("Authored actual preview/export scope differed.");
+if(!previews.SetEquals(new uint[]{819,1250,1613})||!exports.SetEquals(new uint[]{819,1250,1613})||!exportFailures.Any(e=>e.Catalog==819&&e.Clip==232209&&e.Error.StartsWith("AnimationFbxInterpolationTolerance: ",StringComparison.Ordinal)))throw new InvalidOperationException("Authored actual preview/export scope differed.");
 if(budget.UsedBytes!=0)throw new InvalidOperationException("Budget leaked.");
 static bool Finite(Matrix4x4 m)=>new[]{m.M11,m.M12,m.M13,m.M14,m.M21,m.M22,m.M23,m.M24,m.M31,m.M32,m.M33,m.M34,m.M41,m.M42,m.M43,m.M44}.All(float.IsFinite);
+
+static void ValidateIndependentChannels(NativeAnimationRigBinding binding,FbxAnimationExportInput input,CancellationToken token)
+{
+    // Reconstruct the actual writer's sequential XYZ channel path from retained matrices,
+    // then independently evaluate rotations using double-precision analytic matrix
+    // comparison, away from the sampler's exact validation fractions.
+    var tracks=input.Tracks;int joints=tracks.Count, count=tracks[0].Keys.Count;
+    if(joints!=binding.Joints.Count||tracks.Any(t=>t.Keys.Count!=count))throw new InvalidDataException("Readback tracks mismatch.");
+    var prior=new (Vector3 T,Vector3 S,Vector3 E)[joints];
+    double maxRot=0,maxTrans=0,maxScale=0;long checks=0;
+    for(int k=0;k<count;k++)
+    {
+        token.ThrowIfCancellationRequested();
+        var current=new (Vector3 T,Vector3 S,Vector3 E)[joints];double time=tracks[0].Keys[k].TimeSeconds;
+        for(int j=0;j<joints;j++)
+        {
+            var key=tracks[j].Keys[k];if(key.TimeSeconds!=time)throw new InvalidDataException("Readback time mismatch.");
+            var e=key.LocalTransform.Elements;
+            var m=new Matrix4x4(e[0],e[1],e[2],e[3],e[4],e[5],e[6],e[7],e[8],e[9],e[10],e[11],e[12],e[13],e[14],e[15]);
+            if(!Matrix4x4.Decompose(m,out var s,out var q,out var t))throw new InvalidDataException("Readback decomposition.");
+            var xyz=FbxEulerContinuity.ToCanonicalXyz(Quaternion.Normalize(q));
+            if(k>0)xyz=FbxEulerContinuity.NearestEquivalent(xyz,prior[j].E);
+            current[j]=(t,s,xyz);
+        }
+        if(k>0)
+        {
+            double before=tracks[0].Keys[k-1].TimeSeconds;
+            // Different from production sixteenth-fractions, including endpoints.
+            foreach(double frac in Enumerable.Range(0,18).Select(i=>i==0?0d:i==17?1d:(2*i-1)/32d))
+            {
+                float seconds=(float)(before+(time-before)*frac);
+                var locals=binding.LocalPose(seconds);var owner=binding.RootLocalAt(seconds);
+                for(int j=0;j<joints;j++)
+                {
+                    var m=locals[j];if(binding.Joints[j].ParentOrdinal is null)m*=owner;
+                    if(!Matrix4x4.Decompose(m,out var s,out var q,out var t))throw new InvalidDataException("Native readback decomposition.");
+                    var a=prior[j];var b=current[j];double f=frac;
+                    double x=(a.E.X+(b.E.X-(double)a.E.X)*f)*Math.PI/180;
+                    double y=(a.E.Y+(b.E.Y-(double)a.E.Y)*f)*Math.PI/180;
+                    double z=(a.E.Z+(b.E.Z-(double)a.E.Z)*f)*Math.PI/180;
+                    double sx=Math.Sin(x),cx=Math.Cos(x),sy=Math.Sin(y),cy=Math.Cos(y),sz=Math.Sin(z),cz=Math.Cos(z);
+                    // Independently construct row XYZ rotation matrix, then compare to
+                    // native normalized quaternion matrix via Frobenius distance.
+                    double qx=q.X,qy=q.Y,qz=q.Z,qw=q.W;
+                    double n=qx*qx+qy*qy+qz*qz+qw*qw;
+                    double[] stored=[cy*cz,cy*sz,-sy,sx*sy*cz-cx*sz,sx*sy*sz+cx*cz,sx*cy,cx*sy*cz+sx*sz,cx*sy*sz-sx*cz,cx*cy];
+                    double[] actual=[1-2*(qy*qy+qz*qz)/n,2*(qx*qy+qz*qw)/n,2*(qx*qz-qy*qw)/n,
+                        2*(qx*qy-qz*qw)/n,1-2*(qx*qx+qz*qz)/n,2*(qy*qz+qx*qw)/n,
+                        2*(qx*qz+qy*qw)/n,2*(qy*qz-qx*qw)/n,1-2*(qx*qx+qy*qy)/n];
+                    double sum=0;for(int lane=0;lane<9;lane++){double d=stored[lane]-actual[lane];sum+=d*d;}
+                    double r=2*Math.Asin(Math.Clamp(Math.Sqrt(sum/8),0,1));
+                    double te=Vector3.Distance(Vector3.Lerp(a.T,b.T,(float)f),t),se=Vector3.Distance(Vector3.Lerp(a.S,b.S,(float)f),s);
+                    if(!double.IsFinite(r)||!double.IsFinite(te)||!double.IsFinite(se))throw new InvalidDataException("Nonfinite independent channel readback.");
+                    maxRot=Math.Max(maxRot,r);maxTrans=Math.Max(maxTrans,te);maxScale=Math.Max(maxScale,se);checks++;
+                }
+            }
+        }
+        prior=current;
+    }
+    Console.WriteLine($"INDEPENDENT CHANNEL READBACK {checks} comparisons; max rotation {maxRot:R}; translation {maxTrans:R}; scale {maxScale:R}; {count} frames");
+    var limits=new NativeAnimationFbxSamplingOptions();
+    if(maxRot>limits.MaximumRotationErrorRadians||maxTrans>limits.MaximumTranslationError||maxScale>limits.MaximumScaleError)
+        throw new InvalidDataException("Independent channel readback exceeds unchanged tolerances.");
+}

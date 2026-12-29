@@ -8,15 +8,32 @@ public static class FbxEulerContinuity
 {
     public static Vector3 ToCanonicalXyz(Quaternion rotation)
     {
-        var m = Matrix4x4.CreateFromQuaternion(rotation);
-        // atan2 avoids asin precision loss close to an actual gimbal crossing.
-        var horizontal = MathF.Sqrt(m.M11*m.M11 + m.M12*m.M12);
-        var y = MathF.Atan2(-m.M13, horizontal);
-        float x,z;
-        if(horizontal>1e-6f)
-        { x=MathF.Atan2(m.M23,m.M33);z=MathF.Atan2(m.M12,m.M11); }
-        else { x=0;z=MathF.Atan2(-m.M21,m.M22); }
-        return new Vector3(x,y,z)*(180f/MathF.PI);
+        // A float matrix loses roll/yaw precision close to a pitch singularity.
+        // Calculate the normalized matrix entries in double precision.
+        double x=rotation.X,y=rotation.Y,z=rotation.Z,w=rotation.W;
+        double norm=x*x+y*y+z*z+w*w;
+        double m11=1-2*(y*y+z*z)/norm, m12=2*(x*y+z*w)/norm, m13=2*(x*z-y*w)/norm;
+        double m21=2*(x*y-z*w)/norm, m22=1-2*(x*x+z*z)/norm;
+        double m23=2*(y*z+x*w)/norm, m33=1-2*(x*x+y*y)/norm;
+        double horizontal=Math.Sqrt(m11*m11+m12*m12);
+        double pitch=Math.Atan2(-m13,horizontal);
+        double roll,yaw;
+        if(horizontal>1e-12)
+        { roll=Math.Atan2(m23,m33);yaw=Math.Atan2(m12,m11); }
+        else { roll=0;yaw=Math.Atan2(-m21,m22); }
+        const double degrees=180/Math.PI;
+        return new((float)(roll*degrees),(float)(pitch*degrees),(float)(yaw*degrees));
+    }
+    // The writer retains float keys, but interpolation occurs between their exact
+    // stored channel values. Avoid float accumulation across many complete turns.
+    public static Quaternion InterpolateRotation(Vector3 first,Vector3 last,double fraction)
+    {
+        double x=(first.X+(last.X-(double)first.X)*fraction)*Math.PI/360;
+        double y=(first.Y+(last.Y-(double)first.Y)*fraction)*Math.PI/360;
+        double z=(first.Z+(last.Z-(double)first.Z)*fraction)*Math.PI/360;
+        double sx=Math.Sin(x),cx=Math.Cos(x),sy=Math.Sin(y),cy=Math.Cos(y),sz=Math.Sin(z),cz=Math.Cos(z);
+        return new((float)(sx*cy*cz-cx*sy*sz),(float)(cx*sy*cz+sx*cy*sz),
+            (float)(cx*cy*sz-sx*sy*cz),(float)(cx*cy*cz+sx*sy*sz));
     }
     public static Vector3 NearestEquivalent(Vector3 canonical,Vector3 previous)
     {
