@@ -21,7 +21,7 @@ public partial class AudioWindow
         Verify("animation");
         var exact=await Task.Run(()=>request.RevalidateAsync(owner.Snapshot,budget,token),token);
         Verify("animation");
-        // Read only the exact observed source catalog before the model browser queries its cached exact identity.
+        // Read only the exact verified source catalog before the model browser queries its cached exact identity.
         var catalog=EnsureProductionCharacters(owner);
         using(var discovered=await Task.Run(()=>catalog.DiscoverModelsForCatalogAsync(exact.Model.Catalog,token:token),token))
         {

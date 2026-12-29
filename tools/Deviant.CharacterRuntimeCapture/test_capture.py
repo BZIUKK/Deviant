@@ -10,7 +10,7 @@ class Fixture:
         self.registry = self.alloc(0x100)
         self.put(self.base + REGISTRY - BASE, "<Q", self.registry)
         self.desc, self.tables, self.groups = {}, {}, {}
-        for typ in (4006, 3, 4234, 2013, 15000, 29):
+        for typ in (4006, 3, 4234, 2013, 15000, 29, ARCHETYPE_TYPE):
             group = typ // 1000
             if group not in self.groups:
                 self.groups[group] = self.alloc(8000)
@@ -64,6 +64,87 @@ class Checks(unittest.TestCase):
     def run_fixture(self): return qualify(self.f.read,self.f.base)
     def reject(self,match):
         with self.assertRaisesRegex(Unqualified,match): self.run_fixture()
+    def setup_archetype(self):
+        f=self.f
+        desc=f.desc[ARCHETYPE_TYPE]
+        f.put(desc,"<Q",f.base+ARCHETYPE_DESC_VT-BASE)
+        f.put(desc+0x10,"<Q",f.base+ARCHETYPE_NAME-BASE)
+        f.write(f.base+ARCHETYPE_NAME-BASE,b"PEDESTRIAN_ARCHETYPE\0")
+        f.put(desc+0x40,"<I",0x1c8)
+        f.put(desc+0x48,"<I",ARCHETYPE_TYPE)
+        h,r=f.handle(ARCHETYPE_TYPE,9)
+        f.put(r,"<Q",f.base+ARCHETYPE_VT-BASE)
+        f.put(r+0x128,"<Q",f.catalog)
+        f.put(r+0x138,"<Q",f.database)
+        graph,gr=f.handle(15000,17)
+        f.put(f.database_runtime+0xa8,"<IIIIQ",4241,5,15000,17,graph)
+        self.archetype,self.archetype_runtime=h,r
+        self.archetype_graph=graph
+    def archetype_fixture(self, **kwargs):
+        return qualify(self.f.read,self.f.base,archetype_registry=True,**kwargs)
+    def test_archetype_declared_not_observed(self):
+        self.setup_archetype()
+        self.f.put(self.archetype_runtime+0x130,"<Q",self.f.database)
+        result=self.archetype_fixture()
+        row,=result["rows"]
+        self.assertEqual(row["status"],"archetype-declared primary catalog/database")
+        self.assertTrue(row["alternateCatalogListPresent"])
+        self.assertEqual((row["catalog"]["id"],row["database"]["id"],row["graph"]["id"]),(4,5,17))
+        for key in ("observedActiveCharacter","characterModelVerified","archiveLineageVerified","playbackVerified"):
+            self.assertFalse(result[key])
+    def test_archetype_unique_catalog_lineage_not_same_actor(self):
+        self.setup_archetype()
+        f=self.f
+        t=f.alloc(24);f.put(t,"<Q",f.skeleton)
+        f.put(f.catalog_runtime+0x38,"<QI",t,2)
+        row,=self.archetype_fixture(catalog_lineage=True)["rows"]
+        self.assertEqual(row["catalogSkeletonLineage"]["skeleton"]["id"],6)
+        self.assertIsNone(row["catalogSkeletonLineage"]["sameRuntimeSkeletonHandle"])
+        self.assertFalse(self.archetype_fixture(catalog_lineage=True)["archiveLineageVerified"])
+    def test_archetype_ambiguous_optional_lineage(self):
+        self.setup_archetype()
+        f=self.f
+        t=f.alloc(48);f.put(t,"<Q",f.skeleton);f.put(t+24,"<Q",f.skeleton)
+        f.put(f.catalog_runtime+0x38,"<QI",t,4)
+        row,=self.archetype_fixture(catalog_lineage=True)["rows"]
+        self.assertNotIn("catalogSkeletonLineage",row)
+        self.assertEqual(row["catalogSkeletonLineageStatus"],"catalog skeleton count is not exactly one")
+    def test_archetype_null_primary_not_alternate(self):
+        self.setup_archetype()
+        self.f.put(self.archetype_runtime+0x128,"<Q",0)
+        self.f.put(self.archetype_runtime+0x130,"<Q",self.f.catalog)
+        row,=self.archetype_fixture()["rows"]
+        self.assertEqual(row["status"],"unresolved archetype declaration")
+        self.assertIsNone(row["catalog"])
+    def test_archetype_foreign_descriptor(self):
+        self.setup_archetype();self.f.put(self.f.desc[ARCHETYPE_TYPE]+0x48,"<I",4006)
+        with self.assertRaisesRegex(Unqualified,"descriptor identity"):self.archetype_fixture()
+    def test_archetype_foreign_runtime(self):
+        self.setup_archetype();self.f.put(self.archetype_runtime,"<Q",self.f.base)
+        with self.assertRaisesRegex(Unqualified,"foreign PEDESTRIAN_ARCHETYPE runtime"):self.archetype_fixture()
+    def test_archetype_wrong_database_type(self):
+        self.setup_archetype();self.f.put(self.archetype_runtime+0x138,"<Q",self.f.catalog)
+        with self.assertRaisesRegex(Unqualified,"foreign holder type"):self.archetype_fixture()
+    def test_archetype_mismatching_graph_pair(self):
+        self.setup_archetype();self.f.put(self.f.database_runtime+0xb4,"<I",18)
+        with self.assertRaisesRegex(Unqualified,"foreign archetype database graph"):self.archetype_fixture()
+    def test_archetype_stable_disjoint_partition(self):
+        self.setup_archetype()
+        a=self.archetype_fixture(bucket_start=0,bucket_count=1)
+        b=self.archetype_fixture(bucket_start=1,bucket_count=3)
+        self.assertEqual(a["registryTopologySha256"],b["registryTopologySha256"])
+        self.assertEqual(a["rows"],[])
+        self.assertEqual(len(b["rows"]),1)
+    def test_archetype_mutation(self):
+        self.setup_archetype()
+        n=0;f=self.f
+        def read(p,size):
+            nonlocal n
+            if p==self.archetype_runtime+0x138:
+                n+=1
+                if n==2:return bytes(size)
+            return f.read(p,size)
+        with self.assertRaisesRegex(Unqualified,"mutating"):qualify(read,f.base,archetype_registry=True)
     def test_positive(self):
         result=self.run_fixture()
         row,=result["rows"]

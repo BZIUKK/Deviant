@@ -34,13 +34,13 @@ public partial class GameplayAnimationGraphView
         CancelAssignedAction();
         var previous=ClipActionModel.SelectedItem as GameplayAssignedModel;
         var choices=inspection is {} graph&&GraphRows.SelectedItem is Row
-            ? GameplayAssignmentEvidence.DistinctSourceModels(assignments.Where(a=>a.Graph==graph.Source&&
-                string.Equals(a.GraphSha256,graph.GraphSha256,StringComparison.OrdinalIgnoreCase))).ToArray()
+            ? FilteredAssignments.Where(a=>a.Graph==graph.Source&&
+                string.Equals(a.GraphSha256,graph.GraphSha256,StringComparison.OrdinalIgnoreCase)).DistinctBy(a=>(a.Catalog,a.SourceRig,a.Database)).ToArray()
             : [];
         var explicitFilter=AssignmentModels.SelectedItems.Cast<AssignmentModelChoice>().ToArray();
-        var selected=previous is not null?choices.SingleOrDefault(a=>a.Catalog==previous.Catalog&&a.SourceRig==previous.SourceRig):null;
+        var selected=previous is not null?choices.SingleOrDefault(a=>a.Catalog==previous.Catalog&&a.SourceRig==previous.SourceRig&&a.Database==previous.Database):null;
         if(selected is null&&explicitFilter.Length==1)
-            selected=choices.SingleOrDefault(a=>a.Catalog==explicitFilter[0].Catalog&&a.SourceRig==explicitFilter[0].Identity);
+            selected=choices.Where(a=>a.Catalog==explicitFilter[0].Catalog&&a.SourceRig==explicitFilter[0].Identity).Take(2).ToArray() is {Length:1} explicitMatches?explicitMatches[0]:null;
         if(selected is null&&choices.Length==1)selected=choices[0];
         updatingActionModel=true;
         try {ClipActionModel.ItemsSource=choices;ClipActionModel.SelectedItem=selected;}

@@ -28,6 +28,30 @@ public partial class GameplayAnimationGraphView : UserControl
     public GameplayAnimationGraphView()=>InitializeComponent();
     public IReadOnlyList<AssignmentModelChoice> AssignedModels=>AssignmentModels.ItemsSource as AssignmentModelChoice[]??[];
     public IReadOnlyList<GameplayAssignedModel> VerifiedAssignments=>assignments;
+    private IEnumerable<GameplayAssignedModel> FilteredAssignments => AssignmentEvidenceFilter?.SelectedIndex switch
+    {
+        1=>assignments.Where(a=>a.ObservedActive),
+        2=>assignments.Where(a=>a.ArchetypeDeclared),
+        _=>assignments
+    };
+    public void SelectAssignmentEvidence(int category)
+    {
+        if(category is <0 or >2)throw new ArgumentOutOfRangeException(nameof(category));
+        AssignmentEvidenceFilter.SelectedIndex=category;
+    }
+    private void RebuildAssignmentModels()
+    {
+        AssignmentModels.ItemsSource=FilteredAssignments.GroupBy(a=>(a.Catalog,a.SourceRig))
+            .Select(g=>g.First() with {ObservedActive=g.Any(a=>a.ObservedActive),ArchetypeDeclared=g.Any(a=>a.ArchetypeDeclared)})
+            .OrderBy(a=>a.StoredHeadContext is null).ThenBy(a=>a.StoredHeadContext?.DisplayName,StringComparer.OrdinalIgnoreCase)
+            .ThenBy(a=>a.SkeletonId).ThenBy(a=>a.CatalogId).Select(a=>new AssignmentModelChoice(a.SourceRig,a.Catalog,a.AssignmentLabel)).ToArray();
+    }
+    private void AssignmentEvidenceChanged(object sender,SelectionChangedEventArgs e)
+    {
+        if(updating||GraphRows is null||AssignmentModels is null)return;
+        updating=true;try{RebuildAssignmentModels();}finally{updating=false;}
+        ApplyAssignmentSelection();
+    }
     public IReadOnlyList<GraphChoice> GraphChoices=>GraphSelect.ItemsSource as GraphChoice[]??[];
     public IReadOnlyList<Row> VisibleRows=>rowView?.Cast<Row>().ToArray()??[];
     public string Filter {get=>FilterBox.Text;set=>FilterBox.Text=value;}
@@ -42,7 +66,7 @@ public partial class GameplayAnimationGraphView : UserControl
             var choices=source?.Records.Where(r=>r.Type==GameplayAnimationGraphReader.ResourceType&&r.Validity==ResourceValidity.Valid)
                 .Take(GameplayAnimationBulkIndex.MaximumGraphs).Select(r=>new GraphChoice(r.Ordinal,r.Id,$"Graph {r.Id} (archive {r.Ordinal})")).ToArray()??[];
 
-            allChoices=choices;assignments=[];assignmentsLoaded=false;AssignmentModels.ItemsSource=Array.Empty<AssignmentModelChoice>();LoadAssignments.IsEnabled=source is not null;AssignmentStatus.Text="Select one or more source models to filter available graphs. Unverified associations remain unknown.";
+            allChoices=choices;assignments=[];assignmentsLoaded=false;AssignmentEvidenceFilter.SelectedIndex=0;AssignmentModels.ItemsSource=Array.Empty<AssignmentModelChoice>();LoadAssignments.IsEnabled=source is not null;AssignmentStatus.Text="Select one or more source models to filter available graphs. Unverified associations remain unknown.";
             GraphSelect.ItemsSource=choices;GraphSelect.SelectedIndex=choices.Length>0?0:-1;FilterBox.Text="";LoadGraph.IsEnabled=choices.Length>0;LoadAllGraphs.IsEnabled=choices.Length>0;
             GraphStatus.Text=source is null?"Open an archive first.":choices.Length==0?"No supported graph choices.":$"{choices.Length} gameplay graphs. Choose one to read exact stored clip names.";
         }
@@ -53,17 +77,17 @@ public partial class GameplayAnimationGraphView : UserControl
         Cancel();var source=snapshot;var memory=budget;if(source is null||memory is null)return;
         ClearRows();assignments=[];assignmentsLoaded=false;updating=true;try{AssignmentModels.ItemsSource=Array.Empty<AssignmentModelChoice>();ResetGraphChoices();}finally{updating=false;}
         var own=cancellation=CancellationTokenSource.CreateLinkedTokenSource(token);var current=generation;
-        LoadAssignments.IsEnabled=false;LoadGraph.IsEnabled=false;AssignmentStatus.Text="Validating observed assignments against this archive.";
+        LoadAssignments.IsEnabled=false;LoadGraph.IsEnabled=false;AssignmentStatus.Text="Validating observed state and declared archetype assignments against this archive.";
         var work=Task.Run(()=>GameplayAssignmentEvidence.ReadAsync(source,memory,own.Token),own.Token);activeReads.Add(work);
         try
         {
             var data=await work;own.Token.ThrowIfCancellationRequested();if(current!=generation||!ReferenceEquals(source,snapshot))return;
             assignments=data.Assignments.ToArray();assignmentsLoaded=true;updating=true;try
             {
-                AssignmentModels.ItemsSource=GameplayAssignmentEvidence.DistinctSourceModels(assignments).OrderBy(a=>a.StoredHeadContext is null).ThenBy(a=>a.StoredHeadContext?.DisplayName,StringComparer.OrdinalIgnoreCase).ThenBy(a=>a.SkeletonId).ThenBy(a=>a.CatalogId).Select(a=>new AssignmentModelChoice(a.SourceRig,a.Catalog,a.ModelLabel)).ToArray();
+                RebuildAssignmentModels();
                 ResetGraphChoices();
             }finally{updating=false;}
-            AssignmentStatus.Text=$"{AssignedModels.Count} verified source catalog models; {assignments.Length} observed graph assignments. Stored head-context names shown where verified; otherwise model IDs. Partial coverage, not evidence of clip playback."+
+            AssignmentStatus.Text=$"{GameplayAssignmentEvidence.DistinctSourceModels(assignments).Count} verified source catalog models; {assignments.Length} graph assignments ({assignments.Count(a=>a.ObservedActive)} observed active, including {assignments.Count(a=>a.ObservedActive&&a.ArchetypeDeclared)} also declared; {assignments.Count(a=>a.ArchetypeDeclared&&!a.ObservedActive)} declared-only). Stored head-context names shown where verified; otherwise model IDs. Partial coverage, not evidence of clip playback."+
                 (data.Warnings.Count>0?" "+string.Join(" ",data.Warnings):"");
         }
         catch(OperationCanceledException){if(current==generation)AssignmentStatus.Text="Assignment validation cancelled.";}
@@ -78,9 +102,9 @@ public partial class GameplayAnimationGraphView : UserControl
     private void ResetGraphChoices()
     {
         var selected=AssignmentModels.SelectedItems.Cast<AssignmentModelChoice>().Select(a=>(a.Identity,a.Catalog)).ToHashSet();
-        var ordinals=assignments.Where(a=>selected.Contains((a.SourceRig,a.Catalog))).Select(a=>a.Graph.Ordinal).ToHashSet();
+        var ordinals=FilteredAssignments.Where(a=>selected.Count==0||selected.Contains((a.SourceRig,a.Catalog))).Select(a=>a.Graph.Ordinal).ToHashSet();
         var old=(GraphSelect.SelectedItem as GraphChoice)?.Ordinal;
-        var choices=allChoices.Where(c=>selected.Count==0||ordinals.Contains(c.Ordinal)).ToArray();
+        var choices=allChoices.Where(c=>(selected.Count==0&&AssignmentEvidenceFilter.SelectedIndex==0)||ordinals.Contains(c.Ordinal)).ToArray();
         GraphSelect.ItemsSource=choices;GraphSelect.SelectedItem=choices.FirstOrDefault(c=>c.Ordinal==old)??choices.FirstOrDefault();LoadGraph.IsEnabled=choices.Length>0;LoadAllGraphs.IsEnabled=choices.Length>0;
     }
     private void ApplyAssignmentSelection(){Cancel();var keepBulk=bulkMode;ClearRows();updating=true;try{ResetGraphChoices();}finally{updating=false;}if(keepBulk&&bulkIndex is not null){ShowBulkRows();return;}GraphStatus.Text="Load the selected gameplay graph. Selected source models filter the available graphs.";}
@@ -88,7 +112,7 @@ public partial class GameplayAnimationGraphView : UserControl
     private async void LoadAssignments_Click(object sender,RoutedEventArgs e)=>await LoadVerifiedAssignmentsAsync();
     private void ClearAssignments_Click(object sender,RoutedEventArgs e)=>SelectAssignedModels([]);
     private static string SummarizeAssignedModels(string text){var names=text.Split("; ");return names.Length<=3?text:string.Join("; ",names.Take(3))+$"; +{names.Length-3} more";}
-    private string AssignedLabel(long ordinal,string graphSha){var selected=AssignmentModels.SelectedItems.Cast<AssignmentModelChoice>().Select(a=>(a.Identity,a.Catalog)).ToHashSet();var names=assignments.Where(a=>a.Graph.Ordinal==ordinal&&string.Equals(a.GraphSha256,graphSha,StringComparison.OrdinalIgnoreCase)).DistinctBy(a=>(a.Catalog,a.SourceRig)).OrderByDescending(a=>selected.Contains((a.SourceRig,a.Catalog))).ThenBy(a=>a.StoredHeadContext is null).ThenBy(a=>a.CatalogId).Select(a=>a.ModelLabel).ToArray();return names.Length==0?"Unknown":string.Join("; ",names);}
+    private string AssignedLabel(long ordinal,string graphSha){var selected=AssignmentModels.SelectedItems.Cast<AssignmentModelChoice>().Select(a=>(a.Identity,a.Catalog)).ToHashSet();var names=FilteredAssignments.Where(a=>a.Graph.Ordinal==ordinal&&string.Equals(a.GraphSha256,graphSha,StringComparison.OrdinalIgnoreCase)).GroupBy(a=>(a.Catalog,a.SourceRig)).Select(g=>g.First() with {ObservedActive=g.Any(a=>a.ObservedActive),ArchetypeDeclared=g.Any(a=>a.ArchetypeDeclared)}).OrderByDescending(a=>selected.Contains((a.SourceRig,a.Catalog))).ThenBy(a=>a.StoredHeadContext is null).ThenBy(a=>a.CatalogId).Select(a=>a.AssignmentLabel).ToArray();return names.Length==0?"Unknown":string.Join("; ",names);}
     public async Task LoadGraphAsync(long ordinal,CancellationToken token=default)
     {
         Cancel();ClearRows();var source=snapshot;var memory=budget;
@@ -144,6 +168,6 @@ public partial class GameplayAnimationGraphView : UserControl
     {
         if(Provenance is null)return;OpenSelectedGraph.IsEnabled=bulkMode&&GraphRows.SelectedItem is Row;RefreshAssignedActionChoices();if(GraphRows.SelectedItem is not Row row||GetRowGraph(row) is not {} graph){Provenance.Text="";return;}
         var label=row.Evidence.Label;Provenance.Text=$"Graph archive {graph.Source.Ordinal} (MG_DATA v{graph.FormatVersion}), node {label.GraphNodeId}, kind 2 row {label.GraphRowIndex}\nStored label byte offset {label.NameOffset}, typed 2033:{label.ClipNativeId} reference offset {label.ReferenceOffset}\nGraph SHA-256 {graph.GraphSha256}\n"+
-            (row.Evidence.ClipIdentity is {} clip?$"Compatible clip locator: container {clip.Ordinal}, native ID {label.ClipNativeId}\nMember {clip.MemberPath}":row.Status)+"\nGraph usage is proven; original filename and active clip playback are not proven.\n"+string.Join("\n",assignments.Where(a=>a.Graph.Ordinal==graph.Source.Ordinal&&string.Equals(a.GraphSha256,graph.GraphSha256,StringComparison.OrdinalIgnoreCase)).Select(a=>$"Observed assigned source model: {a.ModelLabel}, catalog archive {a.Catalog.Ordinal}, rig member {a.SourceRig.MemberPath} in archive {a.SourceRig.Ordinal}, database {a.DatabaseId} archive {a.Database.Ordinal}. Dynamic rig identity not verified."+ (a.StoredHeadContext is {} n?$"\nStored head context: {n.Mesh.MemberPath} in archive {n.Mesh.Ordinal}\n{n.LeftLabel} @{n.LeftExtent.Offset}+{n.LeftExtent.Length}\n{n.RightLabel} @{n.RightExtent.Offset}+{n.RightExtent.Length}":"")));
+            (row.Evidence.ClipIdentity is {} clip?$"Compatible clip locator: container {clip.Ordinal}, native ID {label.ClipNativeId}\nMember {clip.MemberPath}":row.Status)+"\nStored graph references are proven; original filename and in-game clip playback are not proven.\n"+string.Join("\n",assignments.Where(a=>a.Graph.Ordinal==graph.Source.Ordinal&&string.Equals(a.GraphSha256,graph.GraphSha256,StringComparison.OrdinalIgnoreCase)).Select(a=>$"Assigned source model ({a.EvidenceLabel}): {a.ModelLabel}, catalog archive {a.Catalog.Ordinal}, rig member {a.SourceRig.MemberPath} in archive {a.SourceRig.Ordinal}, database {a.DatabaseId} archive {a.Database.Ordinal}. Dynamic rig identity not verified."+ (a.StoredHeadContext is {} n?$"\nStored head context: {n.Mesh.MemberPath} in archive {n.Mesh.Ordinal}\n{n.LeftLabel} @{n.LeftExtent.Offset}+{n.LeftExtent.Length}\n{n.RightLabel} @{n.RightExtent.Offset}+{n.RightExtent.Length}":"")));
     }
 }

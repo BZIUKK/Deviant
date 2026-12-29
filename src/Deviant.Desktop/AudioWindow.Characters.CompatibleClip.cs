@@ -80,7 +80,7 @@ public partial class AudioWindow
             VerifyCharacterPoseSelection(owner,navigation,model,binding,detail,token);
             compatibleClipSelection=new(model,binding,detail,exact,assignment);
             charactersView.SetCompatibleClipExportState(true);
-            charactersView.SetStatus(assignment is null?"Compatible clip only; original actor not established. Use the Animation tab to play or scrub.":$"{assignment.StoredGraphLabel} selected on {assignment.Model.ModelLabel}. Observed graph assignment; original individual clip performer not established.");
+            charactersView.SetStatus(assignment is null?"Compatible clip only; original actor not established. Use the Animation tab to play or scrub.":$"{assignment.StoredGraphLabel} selected on {assignment.Model.ModelLabel}. {assignment.Model.EvidenceLabel} graph availability; original individual clip performer not established.");
         }
         catch
         {
@@ -152,7 +152,7 @@ public partial class AudioWindow
                     (_,_,ct)=>{ct.ThrowIfCancellationRequested();return Task.FromResult(clip.Skin);},
                     (_,_,ct)=>{ct.ThrowIfCancellationRequested();return Task.FromResult(animation);});
                 Verify(token);
-                charactersView.SetExportDetails((named is null?"Compatible archive clip (original actor unverified).":$"{named.StoredGraphLabel} on {named.Model.ModelLabel}. Observed graph assignment; offline selected clip, not in-game clip playback.")+Environment.NewLine+
+                charactersView.SetExportDetails((named is null?"Compatible archive clip (original actor unverified).":$"{named.StoredGraphLabel} on {named.Model.ModelLabel}. {named.Model.EvidenceLabel} graph availability; offline selected clip, not in-game clip playback.")+Environment.NewLine+
                     string.Join(Environment.NewLine,report.Losses.Select(loss=>loss.Detail)));
                 charactersView.SetStatus($"Animated FBX exported with {report.Losses.Count:N0} notices. See Advanced.");
             }

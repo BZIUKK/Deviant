@@ -47,11 +47,11 @@ internal static class Program
                 var preview=(Button)graph.FindName("PreviewAssignedClip");
                 var export=(Button)graph.FindName("ExportAssignedClip");
                 await graph.LoadVerifiedAssignmentsAsync(token);
-                await graph.LoadGraphAsync(29104,token);
-                grid.SelectedItem=graph.VisibleRows.First();
+                await graph.LoadGraphAsync(graph.GraphChoices.First(c=>!graph.VerifiedAssignments.Any(a=>a.Graph.Ordinal==c.Ordinal)).Ordinal,token);
+                grid.SelectedItem=graph.VisibleRows.First(r=>AssignedGameplayClipRequest.CanAttemptPlayback(r.Evidence));
                 Assert(!preview.IsEnabled&&!export.IsEnabled&&graph.AssignedClipStatus.Contains("No verified source model"),"unknown graph actions disabled with reason");
                 await graph.LoadGraphAsync(9171,token);grid.SelectedItem=graph.VisibleRows.First();
-                Assert(choose.Items.Count==22&&choose.SelectedItem is null&&!preview.IsEnabled&&!export.IsEnabled,"shared graph requires explicit source model choice");
+                Assert(choose.Items.Count==33&&choose.SelectedItem is null&&!preview.IsEnabled&&!export.IsEnabled,"shared graph requires explicit source model choice");
                 choose.SelectedItem=choose.Items.Cast<GameplayAssignedModel>().Single(a=>a.CatalogId==892);
                 Assert(preview.IsEnabled&&graph.CurrentAssignedClipRequest is {} shared&&shared.Model.CatalogId==892,"shared graph explicit model exact");
                 graph.SelectAssignedModels([]);

@@ -2,10 +2,14 @@
  <DockPanel Margin="10">
   <StackPanel DockPanel.Dock="Top" Margin="0,0,0,10">
    <TextBlock Text="Named gameplay clips" FontWeight="SemiBold" FontSize="18"/>
-   <TextBlock Text="Names are stored gameplay graph-node labels, not original filenames. Verified assignments describe catalog-source models observed with an assigned graph, not every clip played." TextWrapping="Wrap" Margin="0,4,0,8"/>
+   <TextBlock Text="Names are stored gameplay graph-node labels, not original filenames. Verified graph availability distinguishes observed active state from primary archetype declarations; neither claims every clip played." TextWrapping="Wrap" Margin="0,4,0,8"/>
    <Expander x:Name="AssignmentExpander" Header="Verified character assignments (optional)" Margin="0,0,0,6">
     <StackPanel>
-     <WrapPanel><Button x:Name="LoadAssignments" Content="Load verified assignments" Click="LoadAssignments_Click" Margin="0,0,8,0"/><Button Content="Clear selection" Click="ClearAssignments_Click"/></WrapPanel>
+     <WrapPanel><Button x:Name="LoadAssignments" Content="Load verified assignments" Click="LoadAssignments_Click" Margin="0,0,8,0"/><Button Content="Clear selection" Click="ClearAssignments_Click" Margin="0,0,8,0"/>
+      <TextBlock Text="Evidence:" VerticalAlignment="Center" Margin="0,0,4,0"/>
+      <ComboBox x:Name="AssignmentEvidenceFilter" Width="165" SelectedIndex="0" SelectionChanged="AssignmentEvidenceChanged" AutomationProperties.Name="Assignment evidence filter">
+       <ComboBoxItem Content="All evidence"/><ComboBoxItem Content="Observed active"/><ComboBoxItem Content="Archetype declared"/>
+      </ComboBox></WrapPanel>
      <TextBlock x:Name="AssignmentStatus" Text="Select one or more source models to filter available graphs. Unverified associations remain unknown." TextWrapping="Wrap" Margin="0,4,0,3"/>
      <ListBox x:Name="AssignmentModels" SelectionMode="Multiple" DisplayMemberPath="Label" SelectionChanged="AssignmentSelectionChanged" MaxHeight="102" AutomationProperties.Name="Verified character source model filter"/>
     </StackPanel>
@@ -18,7 +22,7 @@
    <Expander x:Name="BulkDiagnosticsExpander" Header="Unavailable graphs" Visibility="Collapsed" Margin="0,3,0,0"><TextBox x:Name="BulkDiagnostics" IsReadOnly="True" TextWrapping="Wrap" VerticalScrollBarVisibility="Auto" MaxHeight="100"/></Expander>
    <WrapPanel Margin="0,8,0,0">
     <TextBlock Text="Preview / export on source model:" VerticalAlignment="Center" Margin="0,0,8,0"/>
-    <ComboBox x:Name="ClipActionModel" MinWidth="230" MaxWidth="380" DisplayMemberPath="ModelLabel" SelectionChanged="ClipActionModelChanged" AutomationProperties.Name="Choose verified source model for selected named clip" Margin="0,0,8,0"/>
+    <ComboBox x:Name="ClipActionModel" MinWidth="230" MaxWidth="380" DisplayMemberPath="ActionAssignmentLabel" SelectionChanged="ClipActionModelChanged" AutomationProperties.Name="Choose verified source model for selected named clip" Margin="0,0,8,0"/>
     <Button x:Name="PreviewAssignedClip" Content="Preview selected clip" Click="PreviewAssignedClip_Click" IsEnabled="False" Margin="0,0,8,0"/>
     <Button x:Name="ExportAssignedClip" Content="Export animated FBX" Click="ExportAssignedClip_Click" IsEnabled="False" Margin="0,0,8,0"/>
     <Button x:Name="CancelAssignedClip" Content="Cancel" Click="CancelAssignedClip_Click" IsEnabled="False"/>

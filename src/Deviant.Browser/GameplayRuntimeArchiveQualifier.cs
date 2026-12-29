@@ -10,6 +10,8 @@ namespace Deviant.Browser;
 
 // Input is a candidate from an independently qualified same-owner runtime receipt. This archive reader
 // cannot authenticate a JSON runtime receipt or prove actual clip playback. It verifies the archive side only.
+public sealed record DeclaredCatalogGraph(uint CatalogId,uint DatabaseId,uint GraphId,uint[] ArchetypeIds);
+public sealed record DeclaredArchiveDiscovery(DeclaredCatalogGraph Declaration,RuntimeGraphLineage? Candidate,string? Diagnostic);
 public sealed record RuntimeGraphLineage(uint CatalogId,uint DatabaseId,uint GraphId,uint SourceSkeletonId,uint? ContainerId,int CatalogEntry,int? ContainerChild);
 public sealed record QualifiedCatalogSource(RuntimeGraphLineage Runtime,ResourceIdentity Catalog,ResourceIdentity Container,
     ResourceIdentity Rig,string CatalogSha256,string RigSha256,QualifiedHeadContext? HeadContext,string? NameDiagnostic);
@@ -102,6 +104,68 @@ public static class GameplayRuntimeArchiveQualifier
             Require(b.Length==86&&b.AsSpan(54,8).SequenceEqual("GMK_ANIM"u8)&&U32(b,62)==31&&U32(b,66)==16&&U32(b,70)==15000&&U32(b,74)==tuple.GraphId&&U32(b,78)==4241&&U32(b,82)==tuple.DatabaseId,"Archive database typed references do not match runtime graph.");
             var raw=await resolver.ReadAsync(new(source.IndexContentId,g.Ordinal),0,(int)g.StoredSize,token).ConfigureAwait(false);
             return new(new(source.IndexContentId,r.Ordinal),new(source.IndexContentId,g.Ordinal),Hash(b),Hash(raw));
+        }
+    }
+    // A native4640 primary declaration has no actual CHARACTER skeleton instance. Resolve only the
+    // independent unique archive COM_CONT source and exact catalog-selector member, never a performer.
+    public static async Task<IReadOnlyList<DeclaredArchiveDiscovery>> DiscoverDeclaredAsync(ArchiveSnapshot source,
+        IEnumerable<DeclaredCatalogGraph> declarations,AssetMemoryBudget budget,CancellationToken token=default)
+    {
+        if(source.IndexContentId!=GameplayAssignmentEvidence.IndexSha256)throw new InvalidDataException("Foreign archive index for archetype declaration.");
+        var inputs=declarations.Take(MaximumTuples+1).ToArray();
+        if(inputs.Length>MaximumTuples)throw new InvalidDataException("Archetype declaration count exceeds the limit.");
+        var resolver=new ArchiveResourceResolver(source);
+        var records=source.Records.Where(r=>r.Type is 3 or 29).GroupBy(r=>(r.Type,r.Id)).ToDictionary(g=>g.Key,g=>g.Take(2).ToArray());
+        var cache=new Dictionary<uint,(uint? Rig,uint? Container,int Entry,int? Child,string? Diagnostic)>();
+        var output=new List<DeclaredArchiveDiscovery>();
+        foreach(var item in inputs)
+        {
+            token.ThrowIfCancellationRequested();
+            if(!cache.TryGetValue(item.CatalogId,out var model))
+            {
+                try {model=await Discover(item.CatalogId).ConfigureAwait(false);}
+                catch(OperationCanceledException){throw;}
+                catch(ArchiveException e)when(e.Code=="SourceChanged"){throw;}
+                catch(Exception ex)when(ex is InvalidDataException or ArchiveException or IOException or OverflowException)
+                {model=(null,null,-1,null,ex.Message);}
+                cache.Add(item.CatalogId,model);
+            }
+            var candidate=model.Rig is uint rig?new RuntimeGraphLineage(item.CatalogId,item.DatabaseId,item.GraphId,rig,model.Container,model.Entry,model.Child):null;
+            output.Add(new(item,candidate,model.Diagnostic));
+        }
+        return output;
+        ResourceRecord Exact(uint type,uint id)
+        {
+            if(!records.TryGetValue((type,id),out var matches)||matches.Length!=1||matches[0].Validity!=ResourceValidity.Valid)
+                throw new InvalidDataException($"Missing or ambiguous archive {type}:{id}.");
+            return matches[0];
+        }
+        async Task<(uint? Rig,uint? Container,int Entry,int? Child,string? Diagnostic)> Discover(uint id)
+        {
+            var c=Exact(3,id);
+            Require(c.StoredSize is >=36 and <=9260,"Catalog extent outside supported bound.");
+            using var reserve=budget.Reserve(checked(c.StoredSize+65536L),"archetype catalog metadata");
+            var bytes=await resolver.ReadAsync(new(source.IndexContentId,c.Ordinal),0,(int)c.StoredSize,token).ConfigureAwait(false);
+            Require(bytes.AsSpan(0,8).SequenceEqual("COM_CONT"u8)&&U32(bytes,8)==6,"Unsupported archetype catalog COM_CONT.");
+            var count=U32(bytes,16);
+            Require(count<=1024&&U32(bytes,12)==4+count*9&&20+count*9+16==bytes.Length,"Invalid archetype catalog table extent.");
+            var links=new List<(uint Container,int Entry)>();
+            for(int i=0;i<count;i++)
+            {
+                var type=U32(bytes,20+i*9);
+                Require(type!=2013,"Direct source rig selector is not qualified for this archive path.");
+                if(type==29)links.Add((U32(bytes,24+i*9),i));
+            }
+            Require(links.Count==1,"Missing or ambiguous catalog companion container.");
+            var link=links[0];var container=Exact(29,link.Container);
+            using var lease=await NativeContainerLease.OpenMetadataAsync(source,new(source.IndexContentId,container.Ordinal),budget,token).ConfigureAwait(false);
+            var rigs=lease.Directory.Objects.Where(f=>f.NativeType==2013).Take(2).ToArray();
+            Require(rigs.Length==1&&rigs[0].ClassCount==5,"Missing or ambiguous qualified source rig member.");
+            var path=rigs[0].Identity.MemberPath?.Split('/');
+            Require(path is {Length:4}&&path[0]=="dc-object"&&path[2]=="2013"&&path[3]==rigs[0].NativeId.ToString(),"Invalid exact source rig path.");
+            if(!int.TryParse(path![1],out var child)||child is <0 or >=4096)throw new InvalidDataException("Source rig index outside qualified bounds.");
+            lease.EnsureUnchanged();
+            return(rigs[0].NativeId,link.Container,link.Entry,child,null);
         }
     }
     private static QualifiedHeadContext? ReadHeadContext(NativeContainerLease lease,NativeObjectFrame rig,CancellationToken token)

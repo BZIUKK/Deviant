@@ -14,6 +14,10 @@ CHAR_DESC_VT = 0x141DF2A08
 CHAR_VT = 0x141E153F8
 STATE_VT = 0x141E5FF80
 CHAR_NAME = 0x141E0DBC8
+ARCHETYPE_DESC_VT = 0x141DEF618
+ARCHETYPE_VT = 0x141E9B738
+ARCHETYPE_NAME = 0x141E99120
+ARCHETYPE_TYPE = 4640
 MAX_HANDLES = 4096
 MAX_READS = 16384
 MAX_BUCKETS = 4096
@@ -26,13 +30,14 @@ def require(condition, reason):
         raise Unqualified(reason)
 
 class Census:
-    def __init__(self, reader, base, deadline, database_only=False, owner_limit=None, bucket_start=0, database_registry=False, active_state=False, owner_id=None, catalog_lineage=False, bucket_count=None):
+    def __init__(self, reader, base, deadline, database_only=False, owner_limit=None, bucket_start=0, database_registry=False, active_state=False, owner_id=None, catalog_lineage=False, bucket_count=None, archetype_registry=False):
         self.reader, self.base, self.deadline = reader, base, deadline
         self.database_only = database_only
         self.owner_limit = owner_limit
         self.bucket_start = bucket_start
         self.bucket_count = bucket_count
         self.database_registry = database_registry
+        self.archetype_registry = archetype_registry
         self.active_state = active_state
         self.owner_id = owner_id
         self.catalog_lineage = catalog_lineage
@@ -81,6 +86,12 @@ class Census:
             name = self.ptr(desc + 0x228)
             require(name == self.va(CHAR_NAME) and self.read(name, 10) == b"CHARACTER\0",
                     "foreign CHARACTER descriptor name")
+        if native_type == ARCHETYPE_TYPE:
+            require(self.ptr(desc) == self.va(ARCHETYPE_DESC_VT), "foreign PEDESTRIAN_ARCHETYPE descriptor")
+            name = self.ptr(desc + 0x10)
+            require(name == self.va(ARCHETYPE_NAME) and self.read(name, len(b"PEDESTRIAN_ARCHETYPE\0")) == b"PEDESTRIAN_ARCHETYPE\0"
+                    and self.uint(desc + 0x48) == ARCHETYPE_TYPE and self.uint(desc + 0x40) == 0x1c8,
+                    "foreign PEDESTRIAN_ARCHETYPE descriptor identity")
         count = self.uint(desc + 0x208)
         require(0 < count <= MAX_BUCKETS, "unqualified bucket count")
         buckets = self.aligned(self.ptr(desc + 0x200))
@@ -184,7 +195,7 @@ class Census:
                     candidates.append((candidate, container, i, j))
         require(len(candidates)==1, "catalog skeleton count is not exactly one")
         selected, container, entry, child = candidates[0]
-        same = selected["handle"] == skeleton["handle"]
+        same = None if skeleton is None else selected["handle"] == skeleton["handle"]
         return {"container":container,"skeleton":selected,"catalogEntry":entry,"containerChild":child,"sameRuntimeSkeletonHandle":same}
 
     def active_state_row(self, owner, states):
@@ -221,7 +232,51 @@ class Census:
             row["catalogSkeletonLineage"] = self.catalog_skeleton_lineage(catalog, skeleton)
         return row
 
+    def archetype_row(self, owner):
+        row = {"archetype": owner, "status": "unloaded archetype"}
+        if not self.loaded(owner):
+            return row
+        p = owner["runtime"]
+        require(self.ptr(p) == self.va(ARCHETYPE_VT), "foreign PEDESTRIAN_ARCHETYPE runtime")
+        catalog = self.member(self.ptr(p + 0x128), 3)
+        database = self.member(self.ptr(p + 0x138), 4234)
+        # Alternative list is separate authored property and not equivalent to Catalog.
+        alternate = self.ptr(p + 0x130)
+        row.update({"status": "unresolved archetype declaration", "catalog": catalog,
+                    "database": database, "alternateCatalogListPresent": bool(alternate)})
+        if not catalog or not database:
+            return row
+        db = database["runtime"]
+        group_type, group_id, graph_type, graph_id = struct.unpack("<IIII", self.read(db + 0xa8, 16))
+        graph = self.member(self.ptr(db + 0xb8), 15000)
+        if not graph:
+            return row
+        require(group_type == 4241 and group_id == database["id"] and graph_type == 15000 and graph_id == graph["id"],
+                "foreign archetype database graph typed reference")
+        row.update({"graph": graph, "graphReference": [graph_type, graph_id],
+                    "groupReference": [group_type, group_id], "status": "archetype-declared primary catalog/database"})
+        # This is catalog's unique source member, not a live CHARACTER skeleton.
+        # Missing/ambiguous lineage remains unknown; no native getter calls.
+        if self.catalog_lineage:
+            try:
+                row["catalogSkeletonLineage"] = self.catalog_skeleton_lineage(catalog, None)
+            except Unqualified as e:
+                if str(e) not in ("catalog skeleton count is not exactly one", "unloaded catalog skeleton",
+                                 "unloaded catalog companion container", "unloaded container skeleton"):
+                    raise
+                row["catalogSkeletonLineageStatus"] = str(e)
+        return row
+
     def run(self):
+        if self.archetype_registry:
+            _, count = self.descriptor(ARCHETYPE_TYPE)
+            stop = count if self.bucket_count is None else self.bucket_start + self.bucket_count
+            require(0 <= self.bucket_start < stop <= count, "archetype bucket partition outside descriptor")
+            seen, ids, rows = set(), set(), []
+            for bucket in range(self.bucket_start, stop):
+                for owner in self.chain(ARCHETYPE_TYPE, bucket, seen, ids):
+                    rows.append(self.archetype_row(owner))
+            return rows
         if self.database_registry:
             _, count = self.descriptor(4234)
             seen, ids, rows = set(), set(), []
@@ -277,31 +332,32 @@ class Census:
         require(self.owner_id is None or len(rows)==1, "missing or ambiguous exact owner ID")
         return rows
 
-def qualify(reader, base, database_only=False, owner_limit=None, bucket_start=0, database_registry=False, active_state=False, owner_id=None, catalog_lineage=False, bucket_count=None):
-    require(sum((database_only, database_registry, active_state)) <= 1, "capture modes are mutually exclusive")
-    require(not catalog_lineage or (active_state and owner_id is not None), "catalog lineage requires exact owner ID and active state")
+def qualify(reader, base, database_only=False, owner_limit=None, bucket_start=0, database_registry=False, active_state=False, owner_id=None, catalog_lineage=False, bucket_count=None, archetype_registry=False):
+    require(sum((database_only, database_registry, active_state, archetype_registry)) <= 1, "capture modes are mutually exclusive")
+    require(not catalog_lineage or archetype_registry or (active_state and owner_id is not None), "catalog lineage requires exact owner ID and active state or archetype registry")
+    require(not archetype_registry or (owner_id is None and owner_limit is None), "archetype partition requires complete bucket coverage")
     require(bucket_count is None or (isinstance(bucket_count, int) and 1 <= bucket_count <= MAX_BUCKETS and owner_limit is None and owner_id is None and not database_registry),
             "complete bucket partition cannot be mixed with owner limit, exact owner or database registry")
     deadline = time.monotonic() + 5
-    a, b = Census(reader, base, deadline, database_only, owner_limit, bucket_start, database_registry, active_state, owner_id, catalog_lineage, bucket_count), Census(reader, base, deadline, database_only, owner_limit, bucket_start, database_registry, active_state, owner_id, catalog_lineage, bucket_count)
+    a, b = Census(reader, base, deadline, database_only, owner_limit, bucket_start, database_registry, active_state, owner_id, catalog_lineage, bucket_count, archetype_registry), Census(reader, base, deadline, database_only, owner_limit, bucket_start, database_registry, active_state, owner_id, catalog_lineage, bucket_count, archetype_registry)
     rows = a.run()
     other = b.run()
     if rows != other or a.trace != b.trace:
         first = next(((hex(x[0]),len(x[1]),hex(y[0]),len(y[1])) for x,y in zip(a.trace,b.trace) if x!=y),None)
         raise Unqualified(f"mutating or inconsistent snapshots (rowsMatch={rows==other}, traceLengths={len(a.trace)}/{len(b.trace)}, firstDiff={first})")
-    typ = 4234 if database_registry else 4006
+    typ = ARCHETYPE_TYPE if archetype_registry else (4234 if database_registry else 4006)
     buckets, count = a.descriptors[typ]
     # Fingerprint the exact descriptor bucket table address/count and every head, not a claim of scene-wide atomicity.
     topology = hashlib.sha256(struct.pack("<QI", buckets, count) + struct.pack("<" + "Q" * count, *a.bucket_heads[typ])).hexdigest()
     return {"qualification": "two matching bounded holder snapshots only",
             "characterModelVerified": False, "archiveLineageVerified": False,
-            "playbackVerified": False, "rows": rows, "ownerLimit": owner_limit, "bucketStart": bucket_start, "bucketCount": bucket_count, "registryBucketCount": count, "registryTopologySha256": topology, "databaseRegistryOnly": database_registry, "activeStateOnly": active_state, "ownerId": owner_id, "catalogLineage": catalog_lineage, "readsPerSnapshot": len(a.trace)}
+            "playbackVerified": False, "rows": rows, "ownerLimit": owner_limit, "bucketStart": bucket_start, "bucketCount": bucket_count, "registryBucketCount": count, "registryTopologySha256": topology, "databaseRegistryOnly": database_registry, "activeStateOnly": active_state, "ownerId": owner_id, "catalogLineage": catalog_lineage, "readsPerSnapshot": len(a.trace), **({"archetypeRegistryOnly": True, "observedActiveCharacter": False} if archetype_registry else {})}
 
 def file_sha(path):
     with path.open("rb") as stream:
         return hashlib.file_digest(stream, "sha256").hexdigest()
 
-def live(pid, root, database_only=False, owner_limit=None, bucket_start=0, database_registry=False, active_state=False, owner_id=None, catalog_lineage=False, bucket_count=None):
+def live(pid, root, database_only=False, owner_limit=None, bucket_start=0, database_registry=False, active_state=False, owner_id=None, catalog_lineage=False, bucket_count=None, archetype_registry=False):
     """Explicit existing PID only; no automatic target discovery or launch."""
     import ctypes as c
     from ctypes import wintypes as w
@@ -384,6 +440,17 @@ def live(pid, root, database_only=False, owner_limit=None, bucket_start=0, datab
             0x14074d676: "488d8bd0080000488d942480000000e88647e0ff",
             0x140752246: "488d99a008000048833b00755248897c24408bb9b008000085ff7e35",
         }
+        if archetype_registry:
+            signatures.update({
+                0x140cda7b0:"41b820120000488d1563e91b01488bc8e85be68aff",
+                0x140588e78:"488d059967860148890389abf801000089",
+                0x140557e93:"48895110488b84248000000048894118c7412001000000488b8424880000004889412833c948894b30488b442478488943388b442470894340894b44448943484c894b50",
+                0x140cd90dd:"488bda488bf9488d05b6860e01488901488951084c89411033f648897118488971208971286689712c4088712e4088712f488d0523261c01",
+                0x140cd97d2:"b903000000e8d4cd88ff488bf04885c0740d488b10488bc8ff525084c07503498bf64889742430488d15884d0e014489742428488bcfc744242028010000e8bbf987ff",
+                0x140cd985b:"b98a100000e84bcd88ff488bf04885c0740d488b10488bc8ff525084c07503498bf64889742430488d15c75018014489742428488bcfc744242038010000e832f987ff",
+                0x140cd1984:"488b4f084881c158020000488d542430e8272f61ff90488d8b28010000488bd0e8670488ff90488d4c2430e88c818aff488b4f084881c178020000488d542438e8f72e61ff90488d8b38010000488bd0e8370488ff9048",
+                0x140a5dca5:"488d99b80000008bb1b0000000448bc7488bcb8bd6e871bfb1ff84c0751f488b0dce6cfb014533c9448bc78bd6e869eaadff488bd0488b",
+            })
         if active_state:
             signatures.update({
                 0x14089f09f: "4889bb48060000488b07488d542450488bcfff5048488b8b480600004881c1b0010000488d942448010000e8412dcbff4883bb40060000",
@@ -407,7 +474,7 @@ def live(pid, root, database_only=False, owner_limit=None, bucket_start=0, datab
                 expected = bytes.fromhex(hexbytes)
                 require(read(base + va - BASE, len(expected)) == expected, "foreign mapped native code")
         verify_mapped()
-        result = qualify(read, base, database_only, owner_limit, bucket_start, database_registry, active_state, owner_id, catalog_lineage, bucket_count)
+        result = qualify(read, base, database_only, owner_limit, bucket_start, database_registry, active_state, owner_id, catalog_lineage, bucket_count, archetype_registry)
         verify_mapped()
         result.update({"executableSha256": EXE_SHA, "indexSha256": INDEX_SHA, "moduleBase": base, "pid": pid, "processStartTimeFileTime": start_time})
         require(file_sha(exe) == EXE_SHA and file_sha(root / "BigFile_PC.idx") == INDEX_SHA,
@@ -427,11 +494,12 @@ if __name__ == "__main__":
     parser.add_argument("--bucket-count", type=int, choices=range(1,MAX_BUCKETS+1), help="Complete disjoint CHARACTER bucket range, without owner truncation.")
     parser.add_argument("--database-registry", action="store_true")
     parser.add_argument("--active-state", action="store_true")
+    parser.add_argument("--archetype-registry", action="store_true", help="Read exact native4640 primary declared assignments, not active CHARACTER ownership.")
     parser.add_argument("--owner-id", type=int)
     parser.add_argument("--catalog-lineage", action="store_true")
     args = parser.parse_args()
     try:
         require(args.pid > 0, "invalid PID")
-        print(json.dumps(live(args.pid, args.game_root, args.database_only, args.owner_limit, args.bucket_start, args.database_registry, args.active_state, args.owner_id, args.catalog_lineage, args.bucket_count), indent=2))
+        print(json.dumps(live(args.pid, args.game_root, args.database_only, args.owner_limit, args.bucket_start, args.database_registry, args.active_state, args.owner_id, args.catalog_lineage, args.bucket_count, args.archetype_registry), indent=2))
     except (Unqualified, OSError) as e:
         parser.exit(1, f"Unqualified: {e}\n")

@@ -65,12 +65,47 @@ class Program
     if(foreign.Assignments.Count!=0||foreign.Warnings.Count!=1)throw new Exception("Foreign archive inherited live assignments.");
     var duplicateRows=snapshot.Records.ToArray();duplicateRows[0]=duplicateRows[0] with {Type=3,Id=141};
     var duplicate=await GameplayAssignmentEvidence.ReadAsync(snapshot with {Records=duplicateRows},budget);
-    if(duplicate.Assignments.Count!=64||duplicate.Assignments.Any(a=>a.CatalogId==141)||duplicate.Warnings.Count!=1)throw new Exception("Ambiguous catalog was accepted or independently valid assignments lost.");
+    if(duplicate.Assignments.Count!=131||duplicate.Assignments.Any(a=>a.CatalogId==141)||duplicate.Warnings.Count!=1)throw new Exception("Ambiguous catalog was accepted or independently valid assignments lost.");
     var modifiedGraph=snapshot.Records.ToArray();modifiedGraph[9171]=modifiedGraph[9171] with {StoredSize=modifiedGraph[9171].StoredSize-1};
     var changed=await GameplayAssignmentEvidence.ReadAsync(snapshot with{Records=modifiedGraph},budget);
-    if(changed.Assignments.Count!=44||changed.Assignments.Any(a=>a.GraphId==2)||changed.Warnings.Count!=1)throw new Exception("Modified graph source inherited evidence or independently valid assignments lost.");
+    if(changed.Assignments.Count!=100||changed.Assignments.Any(a=>a.GraphId==2)||changed.Warnings.Count!=1)throw new Exception("Modified graph source inherited evidence or independently valid assignments lost.");
     await graph.LoadVerifiedAssignmentsAsync();
-    if(graph.VerifiedAssignments.Count!=66||graph.AssignedModels.Count!=59)throw new Exception("Actual assignment source validation failed: "+((TextBlock)graph.FindName("AssignmentStatus")).Text);
+    if(graph.VerifiedAssignments.Count!=133||graph.AssignedModels.Count!=82)throw new Exception("Actual assignment source validation failed: "+((TextBlock)graph.FindName("AssignmentStatus")).Text);
+    if(graph.VerifiedAssignments.Count(a=>a.ObservedActive)!=79||graph.VerifiedAssignments.Count(a=>a.ArchetypeDeclared)!=116||
+       graph.VerifiedAssignments.Count(a=>a.ObservedActive&&a.ArchetypeDeclared)!=62||
+       graph.VerifiedAssignments.Select(a=>(a.Catalog,a.Database)).Distinct().Count()!=133)
+        throw new Exception("Observed and declared links collapsed or duplicated.");
+    var overlap=graph.VerifiedAssignments.Single(a=>a.CatalogId==141&&a.GraphId==2);
+    var declaredOnly=graph.VerifiedAssignments.Single(a=>a.CatalogId==132&&a.GraphId==2);
+    if(overlap.EvidenceLabel!="Observed active + archetype declared"||declaredOnly.ObservedActive||!declaredOnly.ArchetypeDeclared||
+       declaredOnly.StoredHeadContext is not null||!declaredOnly.AssignmentLabel.Contains("Archetype declared"))
+        throw new Exception("Separate exact evidence classes or unknown name fallback lost.");
+    graph.SelectAssignmentEvidence(1);
+    if(graph.AssignedModels.Count!=69||graph.GraphChoices.Count!=14||graph.GraphChoices.Any(c=>c.Id==40))
+        throw new Exception("Observed-only evidence filter admitted archetype-only graph.");
+    graph.SelectAssignmentEvidence(2);
+    if(graph.AssignedModels.Count!=70||graph.GraphChoices.Count!=7||!graph.GraphChoices.Any(c=>c.Id==40))
+        throw new Exception("Declared evidence filter omitted qualified archetype-only graph.");
+    graph.SelectAssignedModels([declaredOnly.SourceRig]);
+    if(!graph.GraphChoices.Select(c=>c.Id).Order().SequenceEqual(new uint[]{2,7}))
+        throw new Exception("Declared model filter failed exact two graph assignments.");
+    graph.SelectAssignedModels([]);
+    await graph.LoadGraphAsync(29104);
+    var declaredRow=graph.VisibleRows.First(r=>AssignedGameplayClipRequest.CanAttemptPlayback(r.Evidence));
+    ((DataGrid)graph.FindName("GraphRows")).SelectedItem=declaredRow;
+    var declaredChoices=(ComboBox)graph.FindName("ClipActionModel");
+    if(declaredChoices.Items.Count!=4||declaredChoices.SelectedItem is not null||
+       !declaredRow.Character.Contains("Archetype declared")||!provenance.Text.Contains("Archetype declared"))
+        throw new Exception("Declared-only graph did not expose four explicit model choices and exact provenance.");
+    declaredChoices.SelectedItem=declaredChoices.Items.Cast<GameplayAssignedModel>().Single(a=>a.CatalogId==108);
+    if(graph.CurrentAssignedClipRequest is not {Model:{CatalogId:108,ObservedActive:false,ArchetypeDeclared:true},Selector.ExactMemberPath:not null} declaredRequest)
+        throw new Exception("Explicit declared-only source choice was not exact.");
+    var exactDeclared=await declaredRequest.RevalidateAsync(snapshot,budget);
+    if(exactDeclared.Model!=declaredRequest.Model||exactDeclared.Clip!=declaredRequest.Clip||exactDeclared.RowIndex!=declaredRequest.RowIndex)
+        throw new Exception("Declared-only exact source/clip preflight altered identity or proof class.");
+    graph.SelectAssignmentEvidence(0);
+    if(graph.AssignedModels.Count!=82||graph.GraphChoices.Count!=48||graph.VisibleRows.Count!=0)
+        throw new Exception("All evidence reset retained stale selected row or narrowed graph filter.");
     var kara=graph.VerifiedAssignments.Single(a=>a.CatalogId==982&&a.GraphId==43);
     if(kara.GraphId!=43||kara.Graph.Ordinal!=145117||kara.SourceRig.MemberPath!="dc-object/242/2013/493"||
        !kara.ModelLabel.Contains("Kara MAID01")||!kara.ModelLabel.Contains("stored head context"))throw new Exception("Exact named source model assignment missing.");
@@ -87,7 +122,7 @@ class Program
         throw new Exception("Distinct model provenance collapsed under same display name.");
     var duplicateKaraRows=snapshot.Records.ToArray();duplicateKaraRows[0]=duplicateKaraRows[0] with {Type=3,Id=982};
     var dupeKara=await GameplayAssignmentEvidence.ReadAsync(snapshot with {Records=duplicateKaraRows},budget);
-    if(dupeKara.Assignments.Count!=64||dupeKara.Assignments.Any(a=>a.CatalogId==982)||dupeKara.Warnings.Count!=1)
+    if(dupeKara.Assignments.Count!=131||dupeKara.Assignments.Any(a=>a.CatalogId==982)||dupeKara.Warnings.Count!=1)
         throw new Exception("Named ambiguous catalog incorrectly accepted.");
     graph.SelectAssignedModels([kara.SourceRig]);if(!graph.GraphChoices.Select(c=>c.Ordinal).Order().SequenceEqual(new[]{145117L,158299L}))throw new Exception("Named source model did not filter exact graph.");
     await graph.LoadGraphAsync(145117);
@@ -101,6 +136,20 @@ class Program
     var walk=graph.VisibleRows.First(r=>r.Name=="TOWALK135R"&&r.ClipId==8928);
     if(walk.Evidence.Selector is not {ContainerOrdinal:158300,NativeId:8928,ExactMemberPath:"dc-object/61/2033/8928"})
         throw new Exception("Second named model graph did not preserve exact walk clip locator.");
+    var fugi=graph.VerifiedAssignments.Single(a=>a.CatalogId==1606&&a.GraphId==43);
+    if(fugi.SourceRig.MemberPath!="dc-object/194/2013/630"||fugi.SourceRig==kara.SourceRig||fugi.Catalog==kara.Catalog||fugi.StoredHeadContext is not {DisplayName:"Kara FUGI03",LeftExtent.Offset:6724541,RightExtent.Offset:6724586})throw new Exception("Distinct stored Kara source variant not preserved.");
+    graph.SelectAssignedModels([kara.SourceRig,fugi.SourceRig]);await graph.LoadGraphAsync(145117);
+    var sharedVariantRow=graph.VisibleRows.First(r=>AssignedGameplayClipRequest.CanAttemptPlayback(r.Evidence));sortGrid.SelectedItem=sharedVariantRow;
+    var modelChooser=(ComboBox)graph.FindName("ClipActionModel");
+    if(!sharedVariantRow.Character.Contains("Kara MAID01")||!sharedVariantRow.Character.Contains("Kara FUGI03")||modelChooser.Items.Count!=2||modelChooser.SelectedItem is not null||graph.CurrentAssignedClipRequest is not null)throw new Exception("Shared graph auto-selected or collapsed distinct Kara variants.");
+    graph.SelectAssignedModels([fugi.SourceRig]);await graph.LoadGraphAsync(145117);sortGrid.SelectedItem=graph.VisibleRows.First(r=>AssignedGameplayClipRequest.CanAttemptPlayback(r.Evidence));
+    if(graph.CurrentAssignedClipRequest is not {Model.CatalogId:1606,Model.SourceRig.MemberPath:"dc-object/194/2013/630"})throw new Exception("Explicit variant filter did not select exact distinct source rig.");
+    var legacy=graph.VerifiedAssignments.Single(a=>a.CatalogId==1879&&a.GraphId==8);
+    graph.SelectAssignedModels([legacy.SourceRig]);await graph.LoadGraphAsync(185938);
+    if(graph.VisibleRows.Count!=203||graph.VisibleRows.Any(r=>!r.Character.Contains("Character 528 (catalog 1879)")||r.Evidence.ClipIdentity is null))throw new Exception("Older v29 assigned source graph did not retain exact names/model identity.");
+    var partner=graph.VerifiedAssignments.Single(a=>a.CatalogId==593&&a.GraphId==57);
+    graph.SelectAssignedModels([partner.SourceRig]);await graph.LoadGraphAsync(152432);
+    if(graph.VisibleRows.Count!=218||graph.VisibleRows.Any(r=>!r.Character.Contains("Character 222 (catalog 593)")||r.Evidence.ClipIdentity is null))throw new Exception("Partners new assigned source graph not searchable.");
     var connor=graph.VerifiedAssignments.Single(a=>a.CatalogId==1551&&a.GraphId==34);
     var unnamed=graph.VerifiedAssignments.Single(a=>a.CatalogId==3149&&a.GraphId==62);
     if(connor.SourceRig.MemberPath!="dc-object/552/2013/429"||connor.StoredHeadContext is not {DisplayName:"Connor INT02"}||
@@ -129,17 +178,22 @@ class Program
     var assignedClip=graph.VisibleRows.First(r=>r.Evidence.Selector is not null);sortGrid.SelectedItem=assignedClip;
     if(!provenance.Text.Contains("dc-object/83/2013/28")||!provenance.Text.Contains("Dynamic rig identity not verified")||!provenance.Text.Contains(assignedClip.Evidence.ClipIdentity!.MemberPath!))throw new Exception("Assigned model and exact selected clip provenance not independent.");
     graph.Filter="Character 28";if(graph.VisibleRows.Count!=421)throw new Exception("Source model filter failed.");
-    graph.SelectAssignedModels([]);await graph.LoadGraphAsync(29104);if(graph.VisibleRows.Any(r=>r.Character!="Unknown"))throw new Exception("Unobserved graph acquired assignment.");
+    graph.SelectAssignedModels([]);var unknownOrdinal=graph.GraphChoices.First(c=>!graph.VerifiedAssignments.Any(a=>a.Graph.Ordinal==c.Ordinal)).Ordinal;await graph.LoadGraphAsync(unknownOrdinal);if(graph.VisibleRows.Count==0||graph.VisibleRows.Any(r=>r.Character!="Unknown"))throw new Exception("Unobserved graph acquired assignment.");
     using(var cancel=new CancellationTokenSource()){cancel.CancelAfter(10);await graph.LoadAllGraphsAsync(cancel.Token);if(graph.CurrentBulkIndex is not null||graph.IsBulkMode)throw new Exception("Cancelled partial bulk index was published.");}
     var bulkTimer=System.Diagnostics.Stopwatch.StartNew();
     graph.Filter="";await graph.LoadAllGraphsAsync();
     var bulk=graph.CurrentBulkIndex??throw new Exception("Bulk graph index not published: "+graph.ActivityStatus);
     Console.WriteLine($"Bulk source evidence: graphs={bulk.Graphs.Count}/{bulk.TotalGraphs}, namedRows={bulk.NamedRows}, exactRows={bulk.ExactRows}, distinctClips={bulk.UniqueClips}, unresolved={bulk.UnresolvedRows}, failures={bulk.Failures.Count}, elapsed={bulkTimer.Elapsed.TotalSeconds:F2}s, retainedBudget={budget.UsedBytes:N0}");
-    var observedOrdinals=graph.VerifiedAssignments.Select(a=>a.Graph.Ordinal).ToHashSet();
+    var observedOrdinals=graph.VerifiedAssignments.Where(a=>a.ObservedActive).Select(a=>a.Graph.Ordinal).ToHashSet();
     var knownGraphs=bulk.Graphs.Values.Where(g=>observedOrdinals.Contains(g.Source.Ordinal)).ToArray();
     var unknownGraphs=bulk.Graphs.Values.Where(g=>!observedOrdinals.Contains(g.Source.Ordinal)).ToArray();
     Console.WriteLine($"Observed-graph coverage: knownGraphs={knownGraphs.Length}, knownRows={knownGraphs.Sum(g=>g.Rows.Count)}, knownClips={GameplayAnimationBulkIndex.CountUniqueClips(knownGraphs)}; unknownGraphs={unknownGraphs.Length}, unknownRows={unknownGraphs.Sum(g=>g.Rows.Count)}, unknownClips={GameplayAnimationBulkIndex.CountUniqueClips(unknownGraphs)}");
-    if(knownGraphs.Length!=12||knownGraphs.Sum(g=>g.Rows.Count)!=6135||unknownGraphs.Length!=36||unknownGraphs.Sum(g=>g.Rows.Count)!=6005)throw new Exception("Bulk source graph assignment coverage counts changed.");
+    if(knownGraphs.Length!=14||knownGraphs.Sum(g=>g.Rows.Count)!=6556||unknownGraphs.Length!=34||unknownGraphs.Sum(g=>g.Rows.Count)!=5584)throw new Exception("Bulk source graph assignment coverage counts changed.");
+    var availableOrdinals=graph.VerifiedAssignments.Select(a=>a.Graph.Ordinal).ToHashSet();
+    var available=bulk.Graphs.Values.Where(g=>availableOrdinals.Contains(g.Source.Ordinal)).ToArray();
+    var noAssignment=bulk.Graphs.Values.Where(g=>!availableOrdinals.Contains(g.Source.Ordinal)).ToArray();
+    if(available.Length!=15||noAssignment.Length!=33||!available.Any(g=>g.Source.Ordinal==29104))throw new Exception("Declared graph availability coverage failed.");
+    Console.WriteLine($"Combined-graph coverage: known={available.Length} graphs/{available.Sum(g=>g.Rows.Count)} rows/{GameplayAnimationBulkIndex.CountUniqueClips(available)} unique clips; unknown={noAssignment.Length} graphs/{noAssignment.Sum(g=>g.Rows.Count)} rows/{GameplayAnimationBulkIndex.CountUniqueClips(noAssignment)} unique clips");
     if(bulk.Graphs[95831].FormatVersion!=33||bulk.Graphs[156822].FormatVersion!=29||bulk.Graphs[152428].FormatVersion!=30||bulk.Graphs[140732].FormatVersion!=32)throw new Exception("Older native graph versions absent in bulk search.");
     foreach(var failure in bulk.Failures)Console.WriteLine($"  unavailable graph {failure.Id}@{failure.Ordinal}: {failure.Diagnostic}");
     if(!graph.IsBulkMode||bulk.Graphs.Count!=48||bulk.NamedRows!=12140||bulk.UniqueClips!=5228||bulk.Failures.Count!=0||bulk.ExactRows!=bulk.Graphs.Values.Sum(g=>g.Rows.Count(r=>r.ClipIdentity is not null))||graph.VisibleRows.Any(r=>r.DurationSeconds is not null))throw new Exception("Bulk exact name coverage or deferred timing failed.");
@@ -178,6 +232,16 @@ class Program
         var bmp=new RenderTargetBitmap(1600,900,96,96,PixelFormats.Pbgra32);bmp.Render(capture);
         var enc=new PngBitmapEncoder();enc.Frames.Add(BitmapFrame.Create(bmp));
         using(var file=File.Create(Path.Combine(args[1],light?"VerifiedAssignments-Light.png":"VerifiedAssignments-Dark.png")))enc.Save(file);
+        capture.GameplayGraph.SelectAssignmentEvidence(2);
+        var declaredModel=capture.GameplayGraph.VerifiedAssignments.Single(a=>a.CatalogId==108&&a.GraphId==40);
+        capture.GameplayGraph.SelectAssignedModels([declaredModel.SourceRig]);
+        await capture.GameplayGraph.LoadGraphAsync(29104);
+        captureGrid.SelectedItem=capture.GameplayGraph.VisibleRows.First(r=>AssignedGameplayClipRequest.CanAttemptPlayback(r.Evidence));
+        capture.Measure(new Size(1600,900));capture.Arrange(new Rect(0,0,1600,900));capture.UpdateLayout();
+        await dispatcher.InvokeAsync(()=>{},DispatcherPriority.Render);
+        var declaredBmp=new RenderTargetBitmap(1600,900,96,96,PixelFormats.Pbgra32);declaredBmp.Render(capture);
+        var declaredEnc=new PngBitmapEncoder();declaredEnc.Frames.Add(BitmapFrame.Create(declaredBmp));
+        using(var file=File.Create(Path.Combine(args[1],light?"DeclaredAssignments-Light.png":"DeclaredAssignments-Dark.png")))declaredEnc.Save(file);
         await capture.DisposeAsync();
       }
     }
@@ -191,7 +255,7 @@ class Program
     graph.AssignedClipProvider=null;
     await view.ClearAsync();if(graph.VisibleRows.Count!=0||graph.GraphChoices.Count!=0||graph.AssignedModels.Count!=0||graph.VerifiedAssignments.Count!=0)throw new Exception("Workspace clear retained graph data.");
     await view.DisposeAsync();if(budget.UsedBytes!=0)throw new Exception("Graph budget did not release.");
-    Console.WriteLine("57 actual WPF Animations view checks passed (hidden; no window shown).");exit=0;
+    Console.WriteLine("71 actual WPF Animations view checks passed (hidden; no window shown).");exit=0;
    }catch(Exception error){Console.Error.WriteLine(error);}finally{theme.GetMethod("Dispose",BindingFlags.Public|BindingFlags.Static)!.Invoke(null,null);app.Shutdown(exit);}
   });app.Run();Environment.ExitCode=exit;
  }
