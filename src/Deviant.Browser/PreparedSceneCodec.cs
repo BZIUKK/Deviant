@@ -55,6 +55,7 @@ public static class PreparedSceneCodec
                     textureIds[(pair.Value.NativeIdentity, pair.Value.RgbaSha256, pair.Value.Sampling?.RawWord)])).ToArray())).ToArray(),
             textures.Select(texture => TextureRow.From(texture)).ToArray(), source.Meshes.Count)
         {
+            CatalogEvidence = ScenePreparedCatalogEvidence.Pack(source.CatalogOccurrenceEvidence,source.Revision,source.SourceExtents,token),
             RequiredMaterialKeys = source.Meshes.Values.SelectMany(mesh => mesh.MaterialsByPrimitive?.Values ??
                 Enumerable.Empty<ResourceIdentity>()).Select(identity => identity.Key).Distinct(StringComparer.Ordinal).ToArray()
         };
@@ -63,7 +64,10 @@ public static class PreparedSceneCodec
         {
         using (var writer = new BinaryWriter(file, System.Text.Encoding.UTF8, true))
         {
-            writer.Write(Magic); writer.Write(FormatVersion); WriteJson(writer, manifest);
+            writer.Write(Magic); writer.Write(FormatVersion);
+            try { WriteJson(writer, manifest); }
+            catch (InvalidDataException) when (manifest.CatalogEvidence is not null)
+            { WriteJson(writer, manifest with { CatalogEvidence = null }); }
             foreach (var mesh in source.Meshes.Values)
             {
                 token.ThrowIfCancellationRequested();
@@ -139,12 +143,12 @@ public static class PreparedSceneCodec
             });
 
         public Task<RenderAssetSnapshot> ReadAsync(string key, ArchiveSourceSession source, ArchiveSnapshot archive,
-            AssetMemoryBudget budget, bool allowLargeData, CancellationToken token, Func<IDisposable> acquireBackingOwner)
+            AssetMemoryBudget budget, bool allowLargeData, CancellationToken token, Func<IDisposable> acquireBackingOwner, ResourceIdentity? expectedScene = null)
         {
             var file = input ?? throw new InvalidOperationException("The scene has not been validated.");
             file.Position = geometryStart;
             return ReadCoreAsync(file, key, source, archive, budget, allowLargeData, token, acquireBackingOwner,
-                manifest, metadata);
+                manifest, metadata, expectedScene);
         }
 
         public void Dispose()
@@ -245,16 +249,16 @@ public static class PreparedSceneCodec
 
     public static async Task<RenderAssetSnapshot> ReadAsync(string path, string key, ArchiveSourceSession source,
         ArchiveSnapshot archive, AssetMemoryBudget budget, bool allowLargeData, CancellationToken token = default,
-        Func<IDisposable>? acquireBackingOwner = null)
+        Func<IDisposable>? acquireBackingOwner = null, ResourceIdentity? expectedScene = null)
     {
         using var file = File.OpenRead(path);
         return await ReadCoreAsync(file, key, source, archive, budget, allowLargeData, token, acquireBackingOwner,
-            null, null).ConfigureAwait(false);
+            null, null, expectedScene).ConfigureAwait(false);
     }
 
     private static async Task<RenderAssetSnapshot> ReadCoreAsync(FileStream file, string key, ArchiveSourceSession source,
         ArchiveSnapshot archive, AssetMemoryBudget budget, bool allowLargeData, CancellationToken token,
-        Func<IDisposable>? acquireBackingOwner, Manifest? verified, AssetMemoryBudget.Reservation? metadata)
+        Func<IDisposable>? acquireBackingOwner, Manifest? verified, AssetMemoryBudget.Reservation? metadata, ResourceIdentity? expectedScene)
     {
         using var timing = AssetLoadDiagnostics.Measure("PreparedSceneRead", key);
         var resources = new List<IDisposable>();
@@ -364,8 +368,10 @@ public static class PreparedSceneCodec
             await source.VerifyAsync(manifest.Extents, token, SourceExtentVerifier.MaximumBytes,
                 SourceExtentVerifier.MaximumLargeExtentCount).ConfigureAwait(false);
             source.EnsureCurrent();
+            var evidence=ScenePreparedCatalogEvidence.Restore(manifest.CatalogEvidence,expectedScene,manifest.Revision,manifest.Extents,archive,budget,resources,token);
+            token.ThrowIfCancellationRequested(); source.EnsureCurrent();
             return new(manifest.Revision, meshes, manifest.Occurrences, materials, manifest.Region, manifest.Issues,
-                manifest.Hierarchy, manifest.Coverage, manifest.Extents, budget, resources);
+                manifest.Hierarchy, manifest.Coverage, manifest.Extents, budget, resources) { CatalogOccurrenceEvidence=evidence };
         }
         catch { foreach (var owned in resources) owned.Dispose(); throw; }
     }
@@ -549,6 +555,8 @@ public static class PreparedSceneCodec
         SourceExtent[] Extents, MaterialRow[] Materials, TextureRow[] Textures, int MeshCount)
     {
         public string[]? RequiredMaterialKeys { get; init; }
+        [System.Text.Json.Serialization.JsonIgnore(Condition=System.Text.Json.Serialization.JsonIgnoreCondition.WhenWritingNull)]
+        public JsonElement? CatalogEvidence { get; init; }
     }
     private sealed record SlotRow(int Slot, int Texture);
     private sealed record MaterialRow(MaterialAsset Asset, GraphRow? Graph, SlotRow[] Slots);

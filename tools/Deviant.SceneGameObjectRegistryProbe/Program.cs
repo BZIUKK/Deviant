@@ -131,6 +131,47 @@ Check(ProjectFixture(g:projectionGroup with{Objects=[..projectionGroup.Objects,p
 var compactTerminal=new SceneAuthoredTerminalEvidence(terminalBody,rev,[first,second],terminalFrame.Identity,12095,nodeFrame.Identity,
     terminalLocal,nodeFrame.PayloadExtent,new(terminalBody,terminalFrame.PayloadExtent.Offset+44,8),[physical]);
 var captured=settled with {AuthoredTerminals=[compactTerminal]};
+var preparedCodec=typeof(PreparedSceneCodec).Assembly.GetType("Deviant.Browser.ScenePreparedCatalogEvidence")!;
+var packedMethod=preparedCodec.GetMethod("Pack",System.Reflection.BindingFlags.Static|System.Reflection.BindingFlags.NonPublic)!;
+var restoreMethod=preparedCodec.GetMethod("Restore",System.Reflection.BindingFlags.Static|System.Reflection.BindingFlags.NonPublic)!;
+System.Text.Json.JsonElement? PackWitness(SettledSceneCatalogEvidence? e,IReadOnlyList<SourceExtent>? sources=null)=>
+    (System.Text.Json.JsonElement?)packedMethod.Invoke(null,[e,rev,sources??[physical],CancellationToken.None]);
+var witnessBudget=new AssetMemoryBudget(8*1024*1024);
+var witnessOwners=new List<IDisposable>();
+SettledSceneCatalogEvidence? RestoreWitness(System.Text.Json.JsonElement? e,ResourceIdentity? owner=null,
+    IReadOnlyList<SourceExtent>? sources=null,AssetMemoryBudget? b=null,CancellationToken token=default)=>
+    (SettledSceneCatalogEvidence?)restoreMethod.Invoke(null,[e,owner??scene,rev,sources??[physical],null,b??witnessBudget,witnessOwners,token]);
+var witness=PackWitness(captured with{TargetedOnly=true,ManifestPartial=true});
+var restored=RestoreWitness(witness);
+Check(restored is {TargetedOnly:true,ManifestPartial:true,ScopeComplete:false}&&restored.Candidates.Count==2&&
+    restored.AuthoredTerminals.Count==1&&restored.AuthoredTerminals[0].ContainerWorld==compactTerminal.ContainerWorld&&witnessBudget.UsedBytes>0,
+    "prepared witness roundtrip retains exact typed evidence, partial flags and budget");
+foreach(var held in witnessOwners)held.Dispose();witnessOwners.Clear();
+Check(witnessBudget.UsedBytes==0,"prepared witness ownership release");
+Check(RestoreWitness(null)==null&&RestoreWitness(witness,firstBody)==null&&RestoreWitness(witness,sources:[])==null,
+    "legacy missing, foreign and unverified source witness unknown");
+Check(PackWitness(captured with{Candidates=[firstReceipt,firstReceipt,secondReceipt]})==null&&
+    PackWitness(captured with{Candidates=[firstReceipt,secondReceipt with{World=Matrix4x4.CreateTranslation(float.NaN,0,0)}]})==null&&
+    PackWitness(captured with{AuthoredTerminals=[compactTerminal with{PhysicalExtents=[]}]})==null,
+    "duplicate catalog, nonfinite transform and missing terminal extent refused");
+var smallWitnessBudget=new AssetMemoryBudget(1);
+Check(RestoreWitness(witness,b:smallWitnessBudget)==null&&smallWitnessBudget.UsedBytes==0&&witnessOwners.Count==0,
+    "optional overbudget witness omitted, no retained leases");
+using(var invalidJson=System.Text.Json.JsonDocument.Parse("{\"Candidates\":{},\"AuthoredTerminals\":[]}"))
+    Check(RestoreWitness(invalidJson.RootElement)==null,"malformed optional witness ignored");
+using(var overlongJson=System.Text.Json.JsonDocument.Parse("{\"Candidates\":[],\"AuthoredTerminals\":[],\"FutureOptional\":\""+new string('x',600*1024)+"\"}"))
+    Check(RestoreWitness(overlongJson.RootElement)==null&&witnessBudget.UsedBytes==0,"oversized optional JSON bounded before typed materialization");
+var repeatedTerminal=RestoreWitness(PackWitness(captured with{AuthoredTerminals=[compactTerminal,compactTerminal]}));
+Check(repeatedTerminal?.AuthoredTerminals.Count==2,"duplicate terminals retain ambiguity rather than deduplicate");
+foreach(var held in witnessOwners)held.Dispose();witnessOwners.Clear();
+Check(witnessBudget.UsedBytes==0,"bounded prepared witness ambiguity ownership releases");
+using(var cancelWitness=new CancellationTokenSource())
+{
+    cancelWitness.Cancel();
+    try{RestoreWitness(witness,token:cancelWitness.Token);throw new Exception("cancellation not observed");}
+    catch(System.Reflection.TargetInvocationException e) when(e.InnerException is OperationCanceledException)
+    {Check(witnessBudget.UsedBytes==0&&witnessOwners.Count==0,"prepared witness cancellation releases ownership");}
+}
 SceneAuthoredPathResult ProjectCaptured(SettledSceneCatalogEvidence e)=>SceneAuthoredPathProjection.Project(projectionGroup,childGuid,rootReceipt,e);
 Check(ProjectCaptured(captured) is {Status:SceneAuthoredPathStatus.QualifiedObservedPath,Receipt:{ } capturedReceipt}&&
     capturedReceipt.StoredWorld==terminalLocal*secondLocal*firstLocal&&capturedReceipt.Terminal==terminalFrame.Identity,

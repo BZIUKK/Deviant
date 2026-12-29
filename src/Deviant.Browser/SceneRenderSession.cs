@@ -155,7 +155,7 @@ public sealed class SceneRenderSession : IAsyncDisposable
                 using var cacheOwner = new RenderResourceGroup();
                 cacheOwner.Add(cached);
                 var result = await verified.ReadAsync(key, sourceSession.Session,
-                    snapshot, budget, request.AllowLargeData, token, cacheOwner.AcquireLease).ConfigureAwait(false);
+                    snapshot, budget, request.AllowLargeData, token, cacheOwner.AcquireLease, request.Section.Result.Value?.SourceContainer).ConfigureAwait(false);
                 try
                 {
                     result.OwnPreparedResource(cacheOwner.AcquireLease());

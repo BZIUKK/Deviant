@@ -307,6 +307,41 @@ internal static class Program
                     "targeted subset never claims generic catalog count or full scene scope");
                 Check(inspected.WithResident(archive,null).InspectedCatalogPlacements is null&&inspected.WithResident(archive with{PhysicalSourceStamp="stale"},rendered).InspectedCatalogPlacements is null,"missing resident and foreign revision discard optional placement count");
                 Console.WriteLine($"OCCURRENCE RESULT count={evidence.Candidates.Count} nested={evidence.Candidates.Count(r=>r.InstancePath.Count>1)} unresolved={evidence.Unresolved} capped={evidence.Capped}; scene geometry={rendered.Occurrences.Count}");
+                if(authoredFixture is not null&&Environment.GetEnvironmentVariable("DEVIANT_PREPARED_WITNESS")=="1")
+                {
+                    // Prepare through the ordinary cache writer, then retire the cold snapshot.
+                    // The warm render request has identical geometry key and no metadata read fallback.
+                    var witnessCachePath=Path.Combine(scratch,"witness-cache");
+                    Check(!Directory.Exists(witnessCachePath)||!Directory.EnumerateFiles(witnessCachePath,"*.scene",SearchOption.AllDirectories).Any(),"actual warm witness fixture uses an empty prepared cache");
+                    using var witnessCache=new CacheManager(Path.Combine(scratch,"witness-settings"),
+                        new CacheSettings(Path.Combine(scratch,"witness-cache"),256L*1024*1024));
+                    await using var warmRenderer=new SceneRenderSession(archive,models,budget,witnessCache);
+                    var key=(string)typeof(SceneRenderSession).GetMethod("CreatePreparedKey",Flags)!.Invoke(null,[renderRequest,rendered.Revision])!;
+                    var beforeWitness=SceneStoredTargetPresentation.Create(authoredFixture.Link,section,archive,rendered);
+                    var expectedMesh=rendered.Meshes.Count;var expectedOcc=rendered.Occurrences.Count;var expectedMaterials=rendered.Materials.Count;
+                    var expectedSource=rendered.SourceExtents.ToArray();
+                    await (Task)typeof(SceneRenderSession).GetMethod("StorePreparedSceneAsync",Flags)!.Invoke(warmRenderer,[key,rendered,sceneToken])!;
+                    rendered.Dispose();
+                    long retiredBudget=budget.UsedBytes;
+                    var metrics=new PreparedWitnessMetrics();
+                    using var subscription=AssetLoadDiagnostics.Listener.Subscribe(metrics);
+                    using(var warm=await warmRenderer.LoadAsync(renderRequest,token:sceneToken))
+                    {
+                        Check(metrics.Hits==1&&metrics.Misses==0&&metrics.ArchiveDecodeReads==0,"actual prepared scene cache hit without geometry source decode");
+                        Check(warm.Meshes.Count==expectedMesh&&warm.Occurrences.Count==expectedOcc&&warm.Materials.Count==expectedMaterials&&
+                            warm.SourceExtents.SequenceEqual(expectedSource),"actual cache geometry materials and verified source inventory unchanged");
+                        var after=SceneStoredTargetPresentation.Create(authoredFixture.Link,section,archive,warm);
+                        Check(after==beforeWitness&&after.Text.Contains("(0, 0, 75)")&&warm.CatalogOccurrenceEvidence is {TargetedOnly:true,ScopeComplete:false,ManifestPartial:false},
+                            "actual retired and reopened cache preserves exact stored script target and subset flags");
+                        var exact=SceneAuthoredPathProjection.Project(authoredFixture.Group,authoredFixture.Link.Declaration!.Guid,
+                            authoredFixture.Root,warm.CatalogOccurrenceEvidence!,sceneToken);
+                        Check(exact.Receipt is {} receipt&&receipt.Terminal.Ordinal==64909&&receipt.Terminal.MemberPath=="dc-object/334/2064/12095"&&
+                            receipt.StoredWorld.Translation==new Vector3(0,0,75),"actual warm witness terminal identity and stored transform unchanged");
+                        Console.WriteLine($"PREPARED WITNESS hit={metrics.Hits}; decode={metrics.ArchiveDecodeReads}; verification bytes={metrics.VerificationBytes}; witness bytes={budget.CategoryUsage.GetValueOrDefault("prepared scene authored witness")}");
+                    }
+                    Check(budget.CategoryUsage.GetValueOrDefault("prepared scene authored witness")==0&&budget.UsedBytes==retiredBudget,
+                        "actual warm snapshot releases witness and geometry budget");
+                }
                 continue;
             }
             if(sweep)
@@ -374,6 +409,21 @@ internal static class Program
         if(sweep)Console.WriteLine($"SWEEP END cancelled={token.IsCancellationRequested} transfer={io?.Transferred??0} io-cap={io?.ReachedLimit??false}");
     }
     // Only our diagnostic process is queried; no target-process access.
+    private sealed class PreparedWitnessMetrics:IObserver<KeyValuePair<string,object?>>
+    {
+        public int Hits,Misses,ArchiveDecodeReads;
+        public long VerificationBytes;
+        public void OnNext(KeyValuePair<string,object?> item)
+        {
+            if(item.Value is not AssetLoadMeasurement m)return;
+            if(m.Stage=="PreparedScene"&&m.CacheHit==true)Interlocked.Increment(ref Hits);
+            if(m.Stage=="PreparedScene"&&m.CacheHit==false)Interlocked.Increment(ref Misses);
+            if(m.Stage is "ArchiveRead" or "CatalogRead")Interlocked.Increment(ref ArchiveDecodeReads);
+            if(m.Stage=="VerificationRead")Interlocked.Add(ref VerificationBytes,m.RequestedBytes);
+        }
+        public void OnError(Exception error){}
+        public void OnCompleted(){}
+    }
     private sealed class SweepIoBudget:IDisposable
     {
         [System.Runtime.InteropServices.StructLayout(System.Runtime.InteropServices.LayoutKind.Sequential)]
