@@ -11,7 +11,7 @@ public sealed record GameplayAnimationGraphRow(GameplayAnimationGraphLabel Label
     public CompatibleArchiveClipSelector? Selector => ClipIdentity is { } id ? new(id.Ordinal,Label.ClipNativeId,id.MemberPath) : null;
 }
 public sealed record GameplayAnimationGraphInspection(ResourceIdentity Source,ResourceIdentity Container,SourceRevision Revision,
-    IReadOnlyList<GameplayAnimationGraphRow> Rows,string GraphSha256,int UnparsedGraphBytes);
+    IReadOnlyList<GameplayAnimationGraphRow> Rows,string GraphSha256,int UnparsedGraphBytes,uint FormatVersion=37);
 
 /// <summary>Resolve stored graph labels to one exact referenced native clip directory, never globally by numeric ID.</summary>
 public sealed class GameplayAnimationGraphInspector
@@ -72,6 +72,6 @@ public sealed class GameplayAnimationGraphInspector
         if(revisions.Capture(snapshot.IndexPath)!=snapshot.IndexStamp||revisions.Capture(graphVolume.FilePath)!=graphVolume.Stamp)
             throw new ArchiveException("SourceChanged","Gameplay graph source changed during clip resolution.");
         var hash=Convert.ToHexString(System.Security.Cryptography.SHA256.HashData(bytes)).ToLowerInvariant();
-        return new(source,target,lease.Revision,Array.AsReadOnly(results.ToArray()),hash,graph.RemainingBytes);
+        return new(source,target,lease.Revision,Array.AsReadOnly(results.ToArray()),hash,graph.RemainingBytes,graph.FormatVersion);
     }
 }

@@ -139,9 +139,10 @@ class Program
     var knownGraphs=bulk.Graphs.Values.Where(g=>observedOrdinals.Contains(g.Source.Ordinal)).ToArray();
     var unknownGraphs=bulk.Graphs.Values.Where(g=>!observedOrdinals.Contains(g.Source.Ordinal)).ToArray();
     Console.WriteLine($"Observed-graph coverage: knownGraphs={knownGraphs.Length}, knownRows={knownGraphs.Sum(g=>g.Rows.Count)}, knownClips={GameplayAnimationBulkIndex.CountUniqueClips(knownGraphs)}; unknownGraphs={unknownGraphs.Length}, unknownRows={unknownGraphs.Sum(g=>g.Rows.Count)}, unknownClips={GameplayAnimationBulkIndex.CountUniqueClips(unknownGraphs)}");
-    if(knownGraphs.Length!=12||knownGraphs.Sum(g=>g.Rows.Count)!=6135||unknownGraphs.Sum(g=>g.Rows.Count)!=5125)throw new Exception("Bulk source graph assignment coverage counts changed.");
+    if(knownGraphs.Length!=12||knownGraphs.Sum(g=>g.Rows.Count)!=6135||unknownGraphs.Length!=36||unknownGraphs.Sum(g=>g.Rows.Count)!=6005)throw new Exception("Bulk source graph assignment coverage counts changed.");
+    if(bulk.Graphs[95831].FormatVersion!=33||bulk.Graphs[156822].FormatVersion!=29||bulk.Graphs[152428].FormatVersion!=30||bulk.Graphs[140732].FormatVersion!=32)throw new Exception("Older native graph versions absent in bulk search.");
     foreach(var failure in bulk.Failures)Console.WriteLine($"  unavailable graph {failure.Id}@{failure.Ordinal}: {failure.Diagnostic}");
-    if(!graph.IsBulkMode||bulk.Graphs.Count<40||bulk.NamedRows<11260||bulk.ExactRows!=bulk.Graphs.Values.Sum(g=>g.Rows.Count(r=>r.ClipIdentity is not null))||graph.VisibleRows.Any(r=>r.DurationSeconds is not null))throw new Exception("Bulk exact name coverage or deferred timing failed.");
+    if(!graph.IsBulkMode||bulk.Graphs.Count!=48||bulk.NamedRows!=12140||bulk.UniqueClips!=5228||bulk.Failures.Count!=0||bulk.ExactRows!=bulk.Graphs.Values.Sum(g=>g.Rows.Count(r=>r.ClipIdentity is not null))||graph.VisibleRows.Any(r=>r.DurationSeconds is not null))throw new Exception("Bulk exact name coverage or deferred timing failed.");
     var duplicateNames=graph.VisibleRows.GroupBy(r=>r.Name).FirstOrDefault(g=>g.Select(r=>r.Evidence.ClipIdentity).Distinct().Count()>1);
     if(duplicateNames is null)throw new Exception("Bulk distinct members collapsed under same label.");
     graph.SelectAssignedModels([kara.SourceRig,connor.SourceRig]);
@@ -190,7 +191,7 @@ class Program
     graph.AssignedClipProvider=null;
     await view.ClearAsync();if(graph.VisibleRows.Count!=0||graph.GraphChoices.Count!=0||graph.AssignedModels.Count!=0||graph.VerifiedAssignments.Count!=0)throw new Exception("Workspace clear retained graph data.");
     await view.DisposeAsync();if(budget.UsedBytes!=0)throw new Exception("Graph budget did not release.");
-    Console.WriteLine("56 actual WPF Animations view checks passed (hidden; no window shown).");exit=0;
+    Console.WriteLine("57 actual WPF Animations view checks passed (hidden; no window shown).");exit=0;
    }catch(Exception error){Console.Error.WriteLine(error);}finally{theme.GetMethod("Dispose",BindingFlags.Public|BindingFlags.Static)!.Invoke(null,null);app.Shutdown(exit);}
   });app.Run();Environment.ExitCode=exit;
  }

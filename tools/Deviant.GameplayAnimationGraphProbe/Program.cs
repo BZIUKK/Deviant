@@ -11,19 +11,21 @@ using System.Numerics;
 int checks=0;
 void Assert(bool value,string reason){if(!value)throw new Exception(reason);checks++;}
 void Reject(byte[] bytes){try{GameplayAnimationGraphReader.Decode(bytes);throw new Exception("Required malformed metadata was accepted.");}catch(InvalidDataException){checks++;}}
-byte[] Fixture(bool duplicate=false,uint type=2033,bool duplicateContainer=false){
+byte[] Fixture(bool duplicate=false,uint type=2033,bool duplicateContainer=false,uint version=37,bool wrongRowStride=false,bool kind1=false){
  using var output=new MemoryStream();using var bw=new BinaryWriter(output,Encoding.UTF8,true);
  void Tag(string label,uint version,byte[] body){bw.Write(Encoding.ASCII.GetBytes(label));bw.Write(version);bw.Write(body.Length);bw.Write(body);}
  byte[] Body(Action<BinaryWriter> fn){using var m=new MemoryStream();using var w=new BinaryWriter(m);fn(w);return m.ToArray();}
  Tag("COM_CONT",6,Body(w=>{w.Write(duplicateContainer?3:2);w.Write(29u);w.Write(71u);w.Write((byte)1);w.Write(907u);w.Write(42u);w.Write((byte)1);if(duplicateContainer){w.Write(29u);w.Write(72u);w.Write((byte)1);}}));
  Tag("LOADCONT",2,[]);
- Tag("MG_DATA_",37,Body(w=>{
+ Tag("MG_DATA_",version,Body(w=>{
   void Name(string s){var b=Encoding.UTF8.GetBytes(s);w.Write(b.Length);w.Write(b);}
   void Node(uint kind,ushort id,string name,uint index){w.Write(kind);w.Write(id);w.Write(0u);w.Write(uint.MaxValue);Name(name);w.Write(index);}
   w.Write(1u);w.Write(1u);Name("request");w.Write(1u);Name("parameter");w.Write(0.5f);
-  for(int i=0;i<70;i++)w.Write(i==0?3u:i==17?1u:i==19?2u:0u);
+  for(int i=0;i<17;i++)w.Write(i==0?3u:0u);
+  for(int i=0;i<40;i++)if(i<35||(i<=37&&version>=28)||(i==38&&version>=31)||(i==39&&version>=34))w.Write(i==0?1u:i==1&&kind1?1u:i==2?2u:0u);
+  for(int i=0;i<13;i++)w.Write(0u);
   Node(2,0,"Idle_A",1);Node(0,1,"Not a clip",0);Node(2,2,"Idle_B",duplicate?1u:0u);
-  w.Write(new byte[12]);for(int n=0;n<2;n++){w.Write(new byte[142]);w.Write(type);w.Write(80u);}
+  w.Write(new byte[12]);for(int n=0;n<2;n++){w.Write(new byte[(version<32)^wrongRowStride?150:142]);w.Write(type);w.Write(80u);}
   w.Write(new byte[]{0xFE,0xED,0xFB,0xAE}); // unrelated later graph sections are untouched
  }));return output.ToArray();
 }
@@ -59,6 +61,14 @@ var exactRequest=new AssignedGameplayClipRequest(new("fixture","revision"),assig
 Assert(exactRequest.ExportClipName=="Idle_A"&&exactRequest.ExportFileLabel=="Character 4 - Idle_A","selected graph label retained in exported name");
 Assert((exactRequest with{StoredGraphLabel="bad\nlabel"}).ExportClipName=="Archive clip 7:80","unsafe graph label retains numeric export fallback");
 Reject(Fixture(duplicate:true));Reject(Fixture(type:2212));Reject(Fixture(duplicateContainer:true));Reject(fixture[..^5]);
+foreach(uint version in new uint[]{29,30,32,33,37}){
+ var old=GameplayAnimationGraphReader.Decode(Fixture(version:version));
+ Assert(old.FormatVersion==version&&old.Labels.Count==2&&old.Labels.All(r=>r.ClipNativeId==80),$"v{version} exact native label/clip paths");
+ Assert(Math.Abs(old.Labels[0].ReferenceOffset-old.Labels[1].ReferenceOffset)==(version<32?158:150),$"v{version} exact native row stride");
+ Reject(Fixture(version:version,wrongRowStride:true));Reject(Fixture(version:version,kind1:true));
+}
+foreach(uint version in new uint[]{28,31,34,35,36,38})Reject(Fixture(version:version));
+var wrongHeader=(byte[])fixture.Clone();BinaryPrimitives.WriteUInt32LittleEndian(wrongHeader.AsSpan(wrongHeader.AsSpan().IndexOf("MG_DATA_"u8)+8),29);Reject(wrongHeader);
 var altered=(byte[])fixture.Clone();BinaryPrimitives.WriteUInt32LittleEndian(altered.AsSpan(12),uint.MaxValue);Reject(altered);
 if(args.Length>0){
  var snapshot=await new ArchiveReader().OpenAsync(args[0]);
@@ -72,7 +82,19 @@ if(args.Length>0){
     accepted++;usages+=g.Labels.Count;
    }catch(InvalidDataException error){failed++;Console.WriteLine($"Unsupported graph {r.Ordinal} ({r.Id}): {error.Message}");}
   }
-  Console.WriteLine($"Graph metadata coverage: {accepted} supported, {failed} unsupported, {usages} named node-reference rows. Clip member resolution only tested on four selected sources.");
+  Assert(accepted==48&&failed==0&&usages==12140,"all retail graph versions exact prefix coverage");
+  Console.WriteLine($"Graph metadata coverage: {accepted} supported, {failed} unsupported, {usages} named node-reference rows.");
+  var budgetAll=new AssetMemoryBudget();using(var all=await GameplayAnimationBulkIndex.ReadAsync(snapshot,budgetAll)){
+   Assert(all.Graphs.Count==48&&all.ExactRows==12140&&all.UniqueClips==5228&&all.UnresolvedRows==0&&all.Failures.Count==0,"all graph roots independently exact native member resolution");
+   var versions=all.Graphs.Values.GroupBy(g=>g.FormatVersion).ToDictionary(g=>g.Key,g=>g.Count());Assert(versions.Count==5&&versions[29]==2&&versions[30]==2&&versions[32]==1&&versions[33]==3&&versions[37]==40,"all qualified graph version counts");
+   foreach(var expected in new[]{(95831L,95832L,33u,103,69,"IDLE03",14777u,22589),(140732L,140733L,32u,99,70,"WALK45R",10280u,12818),(152428L,152429L,30u,54,37,"STD_CYC",224u,11887),(156822L,156823L,29u,3,3,"X9902X_TEAMMATES_PROTO_CT_X02CCONNOR_ATIC03",4114u,991),(158303L,158304L,33u,58,36,"STD_CYC",12902u,10600),(185938L,185939L,29u,203,51,"ROOT_ROTATION",219u,33946),(210050L,210051L,33u,309,125,"STD_CYC",5687u,59322),(233203L,233204L,30u,51,37,"STD",8u,11710)}){
+    var graph=all.Graphs[expected.Item1];var first=graph.Rows.Single(r=>r.Label.GraphRowIndex==0);
+    Assert(graph.Container.Ordinal==expected.Item2&&graph.FormatVersion==expected.Item3&&graph.Rows.Count==expected.Item4&&graph.Rows.Select(r=>r.ClipIdentity).Distinct().Count()==expected.Item5&&graph.Rows.All(r=>r.ClipIdentity is not null),"older exact graph/container membership "+expected.Item1);
+    Assert(first.Label.StoredName==expected.Item6&&first.Label.ClipNativeId==expected.Item7&&first.Label.ReferenceOffset==expected.Item8&&first.Selector?.ExactMemberPath==$"dc-object/1/2033/{expected.Item7}","older exact native reference offset and member "+expected.Item1);
+   }
+   Console.WriteLine($"All {all.Graphs.Count} graphs: {all.ExactRows} exact references, {all.UniqueClips} unique clip members across five qualified versions.");
+  }
+  Assert(budgetAll.UsedBytes==0,"bulk graph budget drained");
  }
  foreach(var expected in new[]{(4299L,4300L,21,16,"STD_CYC",11510u),(9171L,9172L,421,241,"STD_COFFEECYC",3400u),(9176L,9177L,760,271,"STD_CYC",224u)}){
   var data=await new GameplayAnimationGraphInspector().ReadAsync(snapshot,expected.Item1,new AssetMemoryBudget(512L*1024*1024));
