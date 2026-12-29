@@ -6,6 +6,15 @@ using System.Text.Json;
 using Deviant.Formats.Narrative;
 using Deviant.Core;
 using Deviant.Export.Models;
+if(args.Contains("--precision-gates")){ValidateLinearPrecisionGate();return;}
+if(args.Contains("--strict-intervals")){await StrictIntervalProbe.RunAsync(args[0]);return;}
+if(args.Contains("--stratified")||args.Contains("--stratified-gates"))
+{
+    if(args.Contains("--stratified-gates")){StratifiedProbe.TestAdmission();return;}
+    var capArg=args.SingleOrDefault(a=>a.StartsWith("--archive-byte-cap=",StringComparison.Ordinal));
+    long cap=capArg is null?4L*1024*1024*1024:long.Parse(capArg["--archive-byte-cap=".Length..],System.Globalization.CultureInfo.InvariantCulture);
+    await StratifiedProbe.RunAsync(args[0],ValidateIndependentChannels,ValidateRigidChannels,cap);return;
+}
 var source=await new ArchiveReader().OpenAsync(args[0]);using var stop=new CancellationTokenSource(TimeSpan.FromMinutes(12));var token=stop.Token;var budget=new AssetMemoryBudget(1024L*1024*1024);
 if(args.Length>1&&args[1]=="--gates")
 {
@@ -225,7 +234,7 @@ static void ValidateIndependentChannels(NativeAnimationRigBinding binding,FbxAni
     var tracks=input.Tracks;int joints=tracks.Count, count=tracks[0].Keys.Count;
     if(joints!=binding.Joints.Count||tracks.Any(t=>t.Keys.Count!=count))throw new InvalidDataException("Readback tracks mismatch.");
     var prior=new (Vector3 T,Vector3 S,Vector3 E)[joints];
-    double maxRot=0,maxTrans=0,maxScale=0;long checks=0;
+    double maxRot=0,maxTrans=0,maxScale=0,maxRoundedT=0,maxRoundedS=0,maxLegacyT=0,maxLegacyS=0;long checks=0;
     for(int k=0;k<count;k++)
     {
         token.ThrowIfCancellationRequested();
@@ -267,7 +276,8 @@ static void ValidateIndependentChannels(NativeAnimationRigBinding binding,FbxAni
                         2*(qx*qz+qy*qw)/n,2*(qy*qz-qx*qw)/n,1-2*(qx*qx+qy*qy)/n];
                     double sum=0;for(int lane=0;lane<9;lane++){double d=stored[lane]-actual[lane];sum+=d*d;}
                     double r=2*Math.Asin(Math.Clamp(Math.Sqrt(sum/8),0,1));
-                    double te=Vector3.Distance(Vector3.Lerp(a.T,b.T,(float)f),t),se=Vector3.Distance(Vector3.Lerp(a.S,b.S,(float)f),s);
+                    var trans=IndependentLinearErrors(a.T,b.T,t,f);var scale=IndependentLinearErrors(a.S,b.S,s,f);double te=trans.Exact,se=scale.Exact;
+                    maxRoundedT=Math.Max(maxRoundedT,trans.Rounded);maxRoundedS=Math.Max(maxRoundedS,scale.Rounded);maxLegacyT=Math.Max(maxLegacyT,trans.Legacy);maxLegacyS=Math.Max(maxLegacyS,scale.Legacy);
                     if(!double.IsFinite(r)||!double.IsFinite(te)||!double.IsFinite(se))throw new InvalidDataException("Nonfinite independent channel readback.");
                     maxRot=Math.Max(maxRot,r);maxTrans=Math.Max(maxTrans,te);maxScale=Math.Max(maxScale,se);checks++;
                 }
@@ -275,9 +285,9 @@ static void ValidateIndependentChannels(NativeAnimationRigBinding binding,FbxAni
         }
         prior=current;
     }
-    Console.WriteLine($"INDEPENDENT CHANNEL READBACK {checks} comparisons; max rotation {maxRot:R}; translation {maxTrans:R}; scale {maxScale:R}; {count} frames");
+    Console.WriteLine($"INDEPENDENT CHANNEL READBACK {checks} comparisons; max rotation {maxRot:R}; translation {maxTrans:R}; scale {maxScale:R}; final-rounded T/S {maxRoundedT:R}/{maxRoundedS:R}; legacy float T/S {maxLegacyT:R}/{maxLegacyS:R}; {count} frames");
     var limits=new NativeAnimationFbxSamplingOptions();
-    if(maxRot>limits.MaximumRotationErrorRadians||maxTrans>limits.MaximumTranslationError||maxScale>limits.MaximumScaleError)
+    if(maxRot>limits.MaximumRotationErrorRadians||maxTrans>limits.MaximumTranslationError||maxScale>limits.MaximumScaleError||maxRoundedT>limits.MaximumTranslationError||maxRoundedS>limits.MaximumScaleError)
         throw new InvalidDataException("Independent channel readback exceeds unchanged tolerances.");
 }
 static void ValidateRigidChannels(NativeRigidItemAnimationSession item,FbxRigidAnimationExportInput input,CancellationToken token)
@@ -286,7 +296,7 @@ static void ValidateRigidChannels(NativeRigidItemAnimationSession item,FbxRigidA
     var indices=tracks.Select(t=>nodeMap[t.NodeKey]).ToArray();int count=tracks[0].Keys.Count;
     if(tracks.Any(t=>t.Keys.Count!=count))throw new InvalidDataException("Rigid readback track times differ.");
     var prior=new (Vector3 T,Vector3 S,Vector3 E)[tracks.Count];
-    double maxRot=0,maxTrans=0,maxScale=0;long checks=0;
+    double maxRot=0,maxTrans=0,maxScale=0,maxRoundedT=0,maxRoundedS=0,maxLegacyT=0,maxLegacyS=0;long checks=0;
     for(int k=0;k<count;k++)
     {
         token.ThrowIfCancellationRequested();
@@ -322,7 +332,8 @@ static void ValidateRigidChannels(NativeRigidItemAnimationSession item,FbxRigidA
                         2*(qx*qz+qy*qw)/n,2*(qy*qz-qx*qw)/n,1-2*(qx*qx+qy*qy)/n];
                     double sum=0;for(int lane=0;lane<9;lane++){double d=stored[lane]-actual[lane];sum+=d*d;}
                     double r=2*Math.Asin(Math.Clamp(Math.Sqrt(sum/8),0,1));
-                    double te=Vector3.Distance(Vector3.Lerp(a.T,b.T,(float)frac),t),se=Vector3.Distance(Vector3.Lerp(a.S,b.S,(float)frac),s);
+                    var trans=IndependentLinearErrors(a.T,b.T,t,frac);var scale=IndependentLinearErrors(a.S,b.S,s,frac);double te=trans.Exact,se=scale.Exact;
+                    maxRoundedT=Math.Max(maxRoundedT,trans.Rounded);maxRoundedS=Math.Max(maxRoundedS,scale.Rounded);maxLegacyT=Math.Max(maxLegacyT,trans.Legacy);maxLegacyS=Math.Max(maxLegacyS,scale.Legacy);
                     if(!double.IsFinite(r)||!double.IsFinite(te)||!double.IsFinite(se))throw new InvalidDataException("Nonfinite independent rigid channel readback.");
                     maxRot=Math.Max(maxRot,r);maxTrans=Math.Max(maxTrans,te);maxScale=Math.Max(maxScale,se);checks++;
                 }
@@ -331,7 +342,49 @@ static void ValidateRigidChannels(NativeRigidItemAnimationSession item,FbxRigidA
         prior=current;
     }
     var limits=new NativeAnimationFbxSamplingOptions();
-    Console.WriteLine($"RIGID INDEPENDENT CHANNELS {checks} comparisons; max rotation {maxRot:R}; translation {maxTrans:R}; scale {maxScale:R}");
-    if(maxRot>limits.MaximumRotationErrorRadians||maxTrans>limits.MaximumTranslationError||maxScale>limits.MaximumScaleError)
+    Console.WriteLine($"RIGID INDEPENDENT CHANNELS {checks} comparisons; max rotation {maxRot:R}; translation {maxTrans:R}; scale {maxScale:R}; final-rounded T/S {maxRoundedT:R}/{maxRoundedS:R}; legacy float T/S {maxLegacyT:R}/{maxLegacyS:R}");
+    if(maxRot>limits.MaximumRotationErrorRadians||maxTrans>limits.MaximumTranslationError||maxScale>limits.MaximumScaleError||maxRoundedT>limits.MaximumTranslationError||maxRoundedS>limits.MaximumScaleError)
         throw new InvalidDataException("Independent rigid readback exceeds unchanged tolerance.");
+}
+static (double Exact,double Rounded,double Legacy) IndependentLinearErrors(Vector3 a,Vector3 b,Vector3 source,double f)
+{
+    // Independent weighted-endpoint evaluation, not the production difference-based helper.
+    double x=(1-f)*a.X+f*b.X,y=(1-f)*a.Y+f*b.Y,z=(1-f)*a.Z+f*b.Z;
+    double dx=x-source.X,dy=y-source.Y,dz=z-source.Z;
+    double ex=(double)(float)x-source.X,ey=(double)(float)y-source.Y,ez=(double)(float)z-source.Z;
+    return(Math.Sqrt(dx*dx+dy*dy+dz*dz),Math.Sqrt(ex*ex+ey*ey+ez*ez),Vector3.Distance(Vector3.Lerp(a,b,(float)f),source));
+}
+static void ValidateLinearPrecisionGate()
+{
+    // Real-valued linear channels retain the same float keys. Find a deterministic
+    // near-boundary synthetic source value whose extra legacy interpolation rounding
+    // would wrongly reject an otherwise sufficient exact linear curve.
+    Vector3 a=new(-237.7638f,15.274216f,34.7756f),b=new(-237.76381f,15.274696f,34.775604f);
+    var limits=new NativeAnimationFbxSamplingOptions();double guard=limits.MaximumTranslationError*.95;
+    bool exercised=false;
+    for(int n=1;n<32;n++)
+    {
+        double f=n/32d;
+        float x=(float)((1-f)*a.X+f*b.X),y=(float)((1-f)*a.Y+f*b.Y),z=(float)((1-f)*a.Z+f*b.Z);
+        foreach(float px in new[]{MathF.BitDecrement(x),x,MathF.BitIncrement(x)})
+        foreach(float py in new[]{MathF.BitDecrement(y),y,MathF.BitIncrement(y)})
+        foreach(float pz in new[]{MathF.BitDecrement(z),z,MathF.BitIncrement(z)})
+        {
+            var source=new Vector3(px,py,pz);var independent=IndependentLinearErrors(a,b,source,f);
+            var measured=AnimationFbxLinearChannels.Measure(a,b,source,f);
+            if(Math.Abs(measured.Exact-independent.Exact)>1e-12||Math.Abs(measured.Rounded-independent.Rounded)>1e-12)throw new InvalidOperationException("Independent linear precision differs.");
+            if(independent.Legacy>guard&&independent.Exact<=guard&&independent.Rounded<=limits.MaximumTranslationError){exercised=true;}
+        }
+    }
+    var bad=new Vector3(-237.7648f,15.2744f,34.7756f);
+    if(!exercised||AnimationFbxLinearChannels.Measure(a,b,bad,.5).Exact<=limits.MaximumTranslationError||
+       AnimationFbxLinearChannels.Measure(a,a,a,0)!=(0d,0d)||AnimationFbxLinearChannels.Measure(b,b,b,1)!=(0d,0d))
+        throw new InvalidOperationException("Synthetic safe-roundoff / genuinely bad required input precision gates failed.");
+    // An exact line may meet the guard yet its final float result may violate the
+    // public limit. The latter is an independent required admission gate.
+    var large=new Vector3(256,0,0);var next=new Vector3(MathF.BitIncrement(256),0,0);
+    var roundedBad=AnimationFbxLinearChannels.Measure(large,next,large,.51);
+    if(roundedBad.Exact>guard||roundedBad.Rounded<=limits.MaximumTranslationError)
+        throw new InvalidOperationException("Final-rounded required rejection control invalid.");
+    Console.WriteLine("PASS exact float endpoint linear channel arithmetic, harmless intermediate roundoff, genuine bad required error, exact endpoints; original limits unchanged.");
 }

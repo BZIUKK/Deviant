@@ -13,9 +13,29 @@ public static class AssetLoadDiagnostics
     public static DiagnosticListener Listener { get; } = new(ListenerName);
     public static bool CountersEnabled => Listener.IsEnabled(CounterName);
 
+    private static readonly AsyncLocal<Action<string,long>?> archiveReadAdmission = new();
+
+    /// <summary>Optional diagnostic-only, async-context-scoped admission for instrumented archive
+    /// file reads, before their requested bytes are issued. Normal callers have no admission hook.
+    /// CatalogRead may conservatively overlap a subsequent ArchiveRead in a shared session.</summary>
+    public static IDisposable UseArchiveReadAdmission(Action<string,long> admit)
+    {
+        ArgumentNullException.ThrowIfNull(admit);
+        var previous=archiveReadAdmission.Value;archiveReadAdmission.Value=admit;
+        return new AdmissionScope(previous);
+    }
+    private sealed class AdmissionScope(Action<string,long>? previous):IDisposable
+    {
+        private bool disposed;
+        public void Dispose(){if(disposed)return;disposed=true;archiveReadAdmission.Value=previous;}
+    }
     public static IDisposable? Measure(string stage, string? key = null, string? relativeSource = null,
-        long offset = 0, long requestedBytes = 0) => Listener.IsEnabled(MeasurementName)
-        ? new Timing(stage, key, relativeSource, offset, requestedBytes) : null;
+        long offset = 0, long requestedBytes = 0)
+    {
+        if(requestedBytes>0&&stage is "ArchiveRead" or "VerificationRead" or "CatalogRead")
+            archiveReadAdmission.Value?.Invoke(stage,requestedBytes);
+        return Listener.IsEnabled(MeasurementName)?new Timing(stage,key,relativeSource,offset,requestedBytes):null;
+    }
 
     public static void Cache(string stage, string key, bool hit)
     {

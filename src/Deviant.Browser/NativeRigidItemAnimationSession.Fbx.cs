@@ -49,7 +49,7 @@ public sealed partial class NativeRigidItemAnimationSession
         var tracked=nodes.Select((n,i)=>(n,i)).Where(p=>p.n.Track is not null).ToArray();
         if(tracked.Length==0)throw new InvalidDataException("No exact rigid animated nodes.");
         int maximumFrames=sampling.MaximumKeys/tracked.Length;var frames=new SortedDictionary<double,SampledRigidFrame>();
-        var reservations=new List<IDisposable>();double duration=Duration;string lastMismatch="";
+        var reservations=new List<IDisposable>();double duration=Duration;string lastMismatch="";int lastMismatchNode=-1;double lastMismatchFraction=0;
         try
         {
             var times=new SortedSet<double>{0,duration};
@@ -114,15 +114,18 @@ public sealed partial class NativeRigidItemAnimationSession
                 {
                     var rotation=FbxEulerContinuity.InterpolateRotation(startEuler[i],endEuler[i],fraction);
                     double re=FbxEulerContinuity.RotationError(rotation,c.Rotation[i]);
-                    double te=Vector3.Distance(Vector3.Lerp(a.Translation[i],b.Translation[i],(float)fraction),c.Translation[i]);
-                    double se=Vector3.Distance(Vector3.Lerp(a.Scale[i],b.Scale[i],(float)fraction),c.Scale[i]);
+                    var translation=AnimationFbxLinearChannels.Measure(a.Translation[i],b.Translation[i],c.Translation[i],fraction);double te=translation.Exact;
+                    var scale=AnimationFbxLinearChannels.Measure(a.Scale[i],b.Scale[i],c.Scale[i],fraction);double se=scale.Exact;
                     const double interpolationSafetyMargin=.95;
                     if(!double.IsFinite(re)||!double.IsFinite(te)||!double.IsFinite(se)||
                         re>sampling.MaximumRotationErrorRadians*interpolationSafetyMargin||
                         te>sampling.MaximumTranslationError*interpolationSafetyMargin||
-                        se>sampling.MaximumScaleError*interpolationSafetyMargin)
+                        se>sampling.MaximumScaleError*interpolationSafetyMargin||
+                        !double.IsFinite(translation.Rounded)||!double.IsFinite(scale.Rounded)||
+                        translation.Rounded>sampling.MaximumTranslationError||scale.Rounded>sampling.MaximumScaleError)
                     {
-                        lastMismatch=FormattableString.Invariant($"node {tracked[i].n.Key}, seconds {a.Time:G9}..{b.Time:G9}, fraction {fraction:G3}, rotation {re:G9} rad, translation {te:G9}, scale {se:G9}; refinement guard 95% of tolerance");
+                        lastMismatchNode=i;lastMismatchFraction=fraction;
+                        lastMismatch=FormattableString.Invariant($"node {tracked[i].n.Key}, seconds {a.Time:G9}..{b.Time:G9}, fraction {fraction:G3}, rotation {re:G9} rad, translation {te:G9}, scale {se:G9}, final-rounded T/S {translation.Rounded:G9}/{scale.Rounded:G9}; refinement guard 95% of tolerance");
                         return false;
                     }
                 }
@@ -134,7 +137,15 @@ public sealed partial class NativeRigidItemAnimationSession
             var endEuler=b.Euler.Select((v,i)=>FbxEulerContinuity.NearestEquivalent(v,startEuler[i])).ToArray();
             if(SegmentMatches(a,b,startEuler,endEuler))return endEuler;
             if(depth>=16||b.Time-a.Time<=1d/sampling.MaximumSamplesPerSecond)
+            {
+                if(AnimationFbxFailureDiagnostics.IsActive&&lastMismatchNode>=0)
+                {
+                    int n=lastMismatchNode;
+                    AnimationFbxFailureDiagnostics.Report(Clip,Catalog,tracked[n].n.Key,tracked[n].i,a.Time,b.Time,lastMismatchFraction,
+                        a.Matrices[n],b.Matrices[n],startEuler[n],endEuler[n],lastMismatch);
+                }
                 throw new InvalidDataException("RigidAnimationFbxInterpolationTolerance: "+lastMismatch);
+            }
             var m=Retain((a.Time+b.Time)/2);
             var middleEuler=Refine(a,m,startEuler,depth+1);
             return Refine(m,b,middleEuler,depth+1);

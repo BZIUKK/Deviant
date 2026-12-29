@@ -19,6 +19,7 @@ internal static partial class Program
     private static int Main(string[] args)
     {
         if (args.Length == 3 && args[0] == "--retention") return RunRetention(args[1],args[2]);
+        if (args.Length == 3 && args[0] == "--transforms") return RunTransformPreview(args[1],args[2]);
         var app = new Application { ShutdownMode = ShutdownMode.OnExplicitShutdown };
         app.Resources.MergedDictionaries.Add(new ResourceDictionary { Source = new Uri("pack://application:,,,/Deviant;component/ControlStyles.xaml") });
         int exit = 1;

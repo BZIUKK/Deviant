@@ -90,7 +90,7 @@ public sealed class NativeModelAnimationFbxInputs : IDisposable
         token.ThrowIfCancellationRequested();
         var reservations = new List<IDisposable>();
         var frames = new SortedDictionary<double, SampledFrame>();
-        string lastMismatch = "";
+        string lastMismatch = "";int lastMismatchNode=-1;double lastMismatchFraction=0;
         try
         {
             // Keep the native/30Hz base timeline. Higher sampling ceiling permits refinement only where the same error limits require it.
@@ -179,17 +179,21 @@ public sealed class NativeModelAnimationFbxInputs : IDisposable
                         var a = first.Values[node]; var b = last.Values[node]; var c = actual.Values[node];
                         var predicted = FbxEulerContinuity.InterpolateRotation(firstEuler[node],lastEuler[node],fraction);
                         double rotationError = FbxEulerContinuity.RotationError(predicted, c.Rotation);
-                        double translationError = Vector3.Distance(Vector3.Lerp(a.Translation, b.Translation, (float)fraction), c.Translation);
-                        double scaleError = Vector3.Distance(Vector3.Lerp(a.Scale, b.Scale, (float)fraction), c.Scale);
+                        var translation = AnimationFbxLinearChannels.Measure(a.Translation,b.Translation,c.Translation,fraction);
+                        double translationError=translation.Exact;
+                        var scale = AnimationFbxLinearChannels.Measure(a.Scale,b.Scale,c.Scale,fraction);double scaleError=scale.Exact;
                         // Leave a small conservative margin for extrema between the
                         // discrete probes. The public tolerance remains unchanged.
                         const double interpolationSafetyMargin = .95;
                         if (!double.IsFinite(rotationError) || !double.IsFinite(translationError) || !double.IsFinite(scaleError) ||
                             rotationError > options.MaximumRotationErrorRadians * interpolationSafetyMargin ||
                             translationError > options.MaximumTranslationError * interpolationSafetyMargin ||
-                            scaleError > options.MaximumScaleError * interpolationSafetyMargin)
+                            scaleError > options.MaximumScaleError * interpolationSafetyMargin ||
+                            !double.IsFinite(translation.Rounded)||!double.IsFinite(scale.Rounded)||
+                            translation.Rounded>options.MaximumTranslationError||scale.Rounded>options.MaximumScaleError)
                         {
-                            lastMismatch = FormattableString.Invariant($"joint {keys[node]}, seconds {first.Time:G9}..{last.Time:G9}, fraction {fraction:G3}, rotation {rotationError:G9} rad, translation {translationError:G9}, scale {scaleError:G9}; refinement guard 95% of tolerance");
+                            lastMismatchNode=node;lastMismatchFraction=fraction;
+                            lastMismatch = FormattableString.Invariant($"joint {keys[node]}, seconds {first.Time:G9}..{last.Time:G9}, fraction {fraction:G3}, rotation {rotationError:G9} rad, translation {translationError:G9}, scale {scaleError:G9}, final-rounded T/S {translation.Rounded:G9}/{scale.Rounded:G9}; refinement guard 95% of tolerance");
                             matches = false; break;
                         }
                     }
@@ -203,7 +207,15 @@ public sealed class NativeModelAnimationFbxInputs : IDisposable
                     FbxEulerContinuity.NearestEquivalent(value.Euler,firstEuler[node])).ToArray();
                 if (SegmentMatches(first,last,firstEuler,lastEuler)) return lastEuler;
                 if (depth >= 16 || last.Time - first.Time <= 1d / options.MaximumSamplesPerSecond)
+                {
+                    if(AnimationFbxFailureDiagnostics.IsActive&&lastMismatchNode>=0)
+                    {
+                        int n=lastMismatchNode;
+                        AnimationFbxFailureDiagnostics.Report(binding.ClipIdentity,binding.SkeletonIdentity,keys[n],n,first.Time,last.Time,lastMismatchFraction,
+                            first.Transforms[n],last.Transforms[n],firstEuler[n],lastEuler[n],lastMismatch);
+                    }
                     throw new InvalidDataException("AnimationFbxInterpolationTolerance: " + lastMismatch);
+                }
                 var middle = Retain((first.Time + last.Time) / 2);
                 var middleEuler = Refine(first, middle, firstEuler, depth + 1);
                 return Refine(middle, last, middleEuler, depth + 1);

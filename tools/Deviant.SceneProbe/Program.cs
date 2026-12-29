@@ -6,6 +6,9 @@ using Deviant.Formats.Scenes;
 using Deviant.Formats.Containers;
 using Deviant.Core;
 
+if (args.Length == 2 && args[0] == "--node-translation-roundtrip")
+    return await NodeTranslationRoundTripChecks.RunAsync(args[1]);
+
 if (args.Length == 3 && args[0] is "structure" or "section" && long.TryParse(args[2], NumberStyles.None, CultureInfo.InvariantCulture, out var structureOrdinal))
     return await InspectStructureAsync(args[1], structureOrdinal, args[0] == "section");
 

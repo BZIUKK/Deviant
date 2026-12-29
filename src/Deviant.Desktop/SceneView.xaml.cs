@@ -561,6 +561,7 @@ public partial class SceneView : UserControl, IAsyncDisposable
         PropertiesText.Text = $"Transform {node.TransformStatus}\nParent {(parentNode is null ? "Root" : $"Node {parentNode.Record.NativeId}")}\nChildren {node.Children.Count:N0}";
         LocalMatrix.Text = Format(node.LocalTransform);
         WorldMatrix.Text = Format(node.WorldTransform);
+        RefreshTransformPreview();
         Entities.ItemsSource = entities.Select(entity => new SceneEntityRow(entity, $"Entity {entity.NativeType}/{entity.NativeId}")).ToArray();
         QueryTextures.IsEnabled = entities.Count > 0 && TextureOwnerQueryProvider is not null;
         TextureResults.ItemsSource = null;

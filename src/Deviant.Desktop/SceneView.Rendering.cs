@@ -689,6 +689,7 @@ public partial class SceneView
         var row = source.Hierarchy.FirstOrDefault(item => item.OccurrenceKey == occurrence.Key);
         LocalMatrix.Text = row is null ? "" : FormatMatrix(row.Local);
         WorldMatrix.Text = FormatMatrix(occurrence.World);
+        RefreshTransformPreview();
         Entities.ItemsSource = null;
         QueryTextures.IsEnabled = false; TextureResults.ItemsSource = null;
         MappedTextures.ItemsSource = BuildTextureRows(materials);
@@ -727,7 +728,7 @@ public partial class SceneView
     {
         InspectOccurrence(selected.LastOrDefault()?.OccurrenceKey, true, selected);
         SelectionSummary.Text = selected.Count == 0 ? "" : $"{selected.Count:N0} selected · Ctrl+click to add";
-        ExportSelectionButton.IsEnabled = selected.Count > 0 && renderSnapshot?.IncompletePreviewReason is null;
+        ExportSelectionButton.IsEnabled = !transformPreviewBusy && SceneViewport.PreviewOccurrenceKey is null && selected.Count > 0 && renderSnapshot?.IncompletePreviewReason is null;
         if (selected.LastOrDefault()?.PrimitiveKey is { } primitiveKey && selectedOccurrence is { } occurrence && renderSnapshot is { } source)
         {
             var mesh = source.Meshes[occurrence.GeometryKey];
@@ -753,6 +754,7 @@ public partial class SceneView
         ClearLightingInspector();
         SelectedName.Text = "Select an object";
         Footer.Text = RenderSummary.Text = IdentityText.Text = PropertiesText.Text = LocalMatrix.Text = WorldMatrix.Text = Advanced.Text = "";
+        RefreshTransformPreview();
         Entities.ItemsSource = References.ItemsSource = TextureResults.ItemsSource = MappedTextures.ItemsSource = null;
         QueryTextures.IsEnabled = OpenReference.IsEnabled = OpenModelButton.IsEnabled = false;
         MappedTexturesPanel.Visibility = Visibility.Collapsed;
@@ -918,6 +920,7 @@ public partial class SceneView
             MappedTexturesPanel.Visibility = Visibility.Collapsed;
             IdentityText.Text = row.Node.Node.Key; PropertiesText.Text = "";
             LocalMatrix.Text = FormatMatrix(row.Node.Local); WorldMatrix.Text = FormatMatrix(row.Node.World);
+            RefreshTransformPreview();
             Entities.ItemsSource = null; References.ItemsSource = null; OpenReference.IsEnabled = false;
             SetComponentInspector(row.Node.Node);
             Advanced.Text = $"Path {row.Node.Key}\n" + string.Join("\n", row.Node.References.Select(reference => $"{reference.ResourceType}/{reference.Id}"));
