@@ -234,6 +234,7 @@
           <TabItem Header="Cutscenes"><DockPanel Margin="0,4">
             <TextBlock x:Name="LinkedTimelineStatus" DockPanel.Dock="Top" Text="Choose a linked script to find its named cutscenes." TextWrapping="Wrap" Margin="0,0,0,4"/>
             <Button x:Name="FindLinkedTimelinesButton" DockPanel.Dock="Top" Content="Find cutscenes" Click="FindLinkedTimelines_Click" IsEnabled="False" HorizontalAlignment="Left" Margin="0,0,0,4"/>
+            <Button x:Name="FindLinkedAnimationsButton" DockPanel.Dock="Top" Content="Find its animations" Click="FindLinkedAnimations_Click" IsEnabled="False" HorizontalAlignment="Left" Margin="0,0,0,4" ToolTip="Open this exact stored cutscene in the existing animation library. No automatic indexing."/>
             <WrapPanel DockPanel.Dock="Bottom"><Button x:Name="LinkedTimelinePrevious" Content="Previous actions" Click="LinkedTimelinePrevious_Click" IsEnabled="False"/><TextBlock x:Name="LinkedTimelineRange" VerticalAlignment="Center" Margin="5,0"/><Button x:Name="LinkedTimelineNext" Content="Next actions" Click="LinkedTimelineNext_Click" IsEnabled="False"/></WrapPanel>
             <Grid><Grid.RowDefinitions><RowDefinition Height="*"/><RowDefinition Height="*"/></Grid.RowDefinitions>
               <ListBox x:Name="LinkedTimelineList" DisplayMemberPath="Label" SelectionChanged="LinkedTimelineSelection_Changed" VirtualizingPanel.IsVirtualizing="True" VirtualizingPanel.VirtualizationMode="Recycling"/>
@@ -263,12 +264,12 @@
       <TextBlock Text="World matrix" FontWeight="SemiBold"/><TextBox x:Name="WorldMatrix" IsReadOnly="True" FontFamily="Consolas" TextWrapping="Wrap" Margin="0,3,0,8"/>
       <Expander x:Name="TransformPreviewPanel" Header="Preview transform (not a scene edit)" IsExpanded="False" Margin="0,4,0,10">
        <StackPanel>
-        <TextBlock Text="One rendered leaf only. World-axis offsets, about original origin; X then Y then Z rotation. No source changes." TextWrapping="Wrap" Margin="0,0,0,5"/>
+        <TextBlock Text="One rendered object or selected parent group. World-axis offsets about the original selected origin; X then Y then Z rotation. Temporary preview only, no source changes." TextWrapping="Wrap" Margin="0,0,0,5"/>
         <TextBlock Text="Position offset (X Y Z, source units)"/><TextBox x:Name="TransformPreviewPosition" Text="0 0 0" Margin="0,2,0,5"/>
         <TextBlock Text="Rotation offset (X Y Z, degrees)"/><TextBox x:Name="TransformPreviewRotation" Text="0 0 0" Margin="0,2,0,5"/>
         <TextBlock Text="Scale factors (X Y Z)"/><TextBox x:Name="TransformPreviewScale" Text="1 1 1" Margin="0,2,0,5"/>
         <StackPanel Orientation="Horizontal"><Button x:Name="TransformPreviewApply" Content="Apply preview" Click="TransformPreviewApply_Click" IsEnabled="False" Margin="0,0,6,0"/><Button x:Name="TransformPreviewReset" Content="Reset" Click="TransformPreviewReset_Click" IsEnabled="False"/></StackPanel>
-        <TextBlock x:Name="TransformPreviewStatus" Text="Select one exact rendered leaf object." TextWrapping="Wrap" Margin="0,5,0,3"/>
+        <TextBlock x:Name="TransformPreviewStatus" Text="Select one rendered leaf or a parent in the Rendered tree." TextWrapping="Wrap" Margin="0,5,0,3"/>
         <TextBox x:Name="TransformPreviewMatrix" IsReadOnly="True" FontFamily="Consolas" TextWrapping="Wrap"/>
        </StackPanel>
       </Expander>

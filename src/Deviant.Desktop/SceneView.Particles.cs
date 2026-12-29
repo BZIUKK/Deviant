@@ -30,7 +30,7 @@ public partial class SceneView
             get
             {
                 string body=Particle is { } p?$"Emitter {p.Emitter.NativeId} | "+
-                    (p.Shape is { } s?$"Shape {s.NativeId}":$"Shape {p.Emitter.Relation?.Status.ToString()??"unqualified"}"):
+                    (p.Shape is { } s?$"Shape {s.NativeId}":$"Shape {p.Emitter.Relation?.Status.ToString()??"unqualified"}")+(p.Instances is { } i?$" | {i.ExactEmitterReferences:N0}{(i.Complete?"":"+")} stored instance refs":" | Instance refs unavailable"):
                     $"{Component!.ClassLabel} {Component.NativeId}"+(string.IsNullOrWhiteSpace(Component.StoredName)?"":$" | {DisplayName(Component.StoredName)}");
                 return $"{SceneLabel} (#{SceneOrdinal}) | {body}"+(CanNavigate?"":" | No qualified node");
             }
@@ -79,7 +79,9 @@ public partial class SceneView
             particleIndex=candidate;candidate=null;particleSceneLabels=labels;
             var coverage=particleIndex.ParticleCoverage!;var camera=particleIndex.CameraCoverage!;var light=particleIndex.LightCoverage!;
             ParticleIndexStatus.Text=$"{coverage.QualifiedEmitters}/{coverage.Emitters} particle emitters, {coverage.QualifiedShapes}/{coverage.Shapes} shapes; {camera.Qualified}/{camera.Observed} cameras; {light.Rows.Sum(r=>r.Qualified)}/{light.Rows.Sum(r=>r.Observed)} lights. {particleIndex.QualifiedSections}/{particleIndex.Candidates} scene roots qualified. " +
-                $"{particleIndex.ParticleInstancePrefixCount:N0} PEMITINS class prefixes (not verified instance links). {coverage.Diagnostics.Concat(camera.Diagnostics).Concat(light.Diagnostics).Distinct().Count()} findings reported across profiles. Stored fields only; no simulation, runtime behavior or rendered appearance inferred.";
+                $"{particleIndex.ParticleInstancePrefixCount:N0} PEMITINS class prefixes. "+(particleIndex.ParticleInstanceCoverage is { } links?
+                $"{links.Sampled:N0}/{links.Prefixes:N0} inspected; {links.ExactEmitterReferences:N0} exact stored emitter links, {links.ExactNodeReferences:N0} also exact local NODE; {links.AbsentEmitter:N0} absent, {links.Other:N0} unresolved, {links.Truncated:N0} unavailable, {links.Skipped:N0} uninspected. ":"Instance links unavailable. ")+
+                $"{coverage.Diagnostics.Concat(camera.Diagnostics).Concat(light.Diagnostics).Distinct().Count()} findings reported across profiles. Stored fields only; no simulation, runtime behavior or rendered appearance inferred.";
             FilterParticleRows();
         }
         catch(OperationCanceledException){ParticleIndexStatus.Text="Component search cancelled; no partial index retained.";}
@@ -163,6 +165,7 @@ public partial class SceneView
         var emitter=row.Particle!.Emitter;var shape=row.Particle.Shape;
         ParticleIndexDetails.Text=$"Exact source: {row.Label}\n{emitter.Identity.Key}\nPARTICLE v21: {(emitter.Qualified?"qualified":"unqualified")}; source pair {(emitter.UniqueSource?"unique":"ambiguous")}; payload {emitter.Payload.Offset}+{emitter.Payload.Length}; unknown bytes {emitter.UnknownBytes}\n"+
             $"NODE: {Link(emitter.Node)}\nParticle shape: {Link(emitter.Relation)}\nEmitter LifeTime: {Value(emitter.LifeTime)}; WindStrength: {Value(emitter.WindStrength)}\n"+
+            (row.Particle.Instances is { } links?$"Stored instance references in this scene: {links.ExactEmitterReferences:N0}{(links.Complete?"":" or more (partial inspection)")}; {links.ExactNodeReferences:N0} also exact local NODE records. Not active spawned particles.\n":"Stored instance references unavailable.\n")+
             (shape is null?"Shape body unavailable.":$"Shape PARTICLE v28, unknown bytes {shape.UnknownBytes}\nShader: {Link(shape.Relation)}\nShape LifeTime: {Value(shape.LifeTime)}; SpawnVel: {Value(shape.SpawnVel)}; MaxParticleSize: {Value(shape.MaxParticleSize)}")+
             "\nExact stored values; units and runtime behavior not inferred.";
     }

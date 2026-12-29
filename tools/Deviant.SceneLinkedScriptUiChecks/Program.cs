@@ -27,15 +27,16 @@ internal static class Program
                 using var timeout=new CancellationTokenSource(TimeSpan.FromMinutes(4));var token=timeout.Token;
                 var cyclo=await ReadSection(snapshot,64905,token);var outside=await ReadSection(snapshot,61016,token);
                 using var catalog=new ActualSectionFixture(snapshot,[cyclo,outside]);var budget=new AssetMemoryBudget(512L*1024*1024);
-                SceneScriptGameObjectLink? navigated=null;
-                view=new SceneView{LinkedScriptBudgetProvider=()=>budget,OpenLinkedScriptProvider=(link,ct)=>{ct.ThrowIfCancellationRequested();navigated=link;return Task.CompletedTask;}};
+                SceneScriptGameObjectLink? navigated=null;CinematicCutsceneLocator? cutsceneOpened=null;int cutsceneOpenCalls=0;
+                view=new SceneView{LinkedScriptBudgetProvider=()=>budget,OpenLinkedScriptProvider=(link,ct)=>{ct.ThrowIfCancellationRequested();navigated=link;return Task.CompletedTask;},OpenLinkedCutsceneProvider=(locator,ct)=>{ct.ThrowIfCancellationRequested();cutsceneOpened=locator;cutsceneOpenCalls++;return Task.FromResult<string?>("Open Animations and select Find animations first.");}};
                 int passed=0;void Check(bool ok,string label){if(!ok)throw new InvalidOperationException(label);Console.WriteLine("PASS "+label);passed++;}
                 T Control<T>(string name) where T:FrameworkElement=>view.FindName(name) as T??throw new InvalidOperationException("Missing control "+name);
                 var list=Control<ListBox>("LinkedScriptRowsList");var status=Control<TextBlock>("LinkedScriptStatus");var search=Control<TextBox>("LinkedScriptSearch");var details=Control<TextBox>("LinkedScriptDetails");var open=Control<Button>("OpenLinkedScriptButton");var indexButton=Control<Button>("IndexLinkedScriptsButton");
                 Check(!view.HasLinkedScriptIndex&&list.Items.Count==0&&!indexButton.IsEnabled,"no eager linked index");
                 var timelines=Control<ListBox>("LinkedTimelineList");var timelineStatus=Control<TextBlock>("LinkedTimelineStatus");
                 var actions=Control<TextBox>("LinkedTimelineActions");var find=Control<Button>("FindLinkedTimelinesButton");
-                Check(!find.IsEnabled&&timelines.Items.Count==0,"no eager timeline search");
+                var findAnimations=Control<Button>("FindLinkedAnimationsButton");
+                Check(!find.IsEnabled&&timelines.Items.Count==0&&!findAnimations.IsEnabled,"no eager timeline or animation library search");
                 var duplicate=MakeHeader("same");var duplicate2=MakeHeader("same");
                 var equal=SceneLinkedTimelineReader.DiscoverFramedLists([..duplicate,..duplicate2],0,duplicate.Length+duplicate2.Length,token);
                 Check(equal.Lists.Count==2&&equal.Lists.All(t=>t.Name=="same"&&t.Complete)&&equal.Lists[0].Offset!=equal.Lists[1].Offset,
@@ -109,6 +110,27 @@ internal static class Program
                 Console.WriteLine($"OUTSIDE actual {view.LinkedTimelineRows.Count} lists; {funfair.Name} {funfair.Actions.Count}/{funfair.DeclaredCount}, {condition.Name} {condition.Actions.Count}/{condition.DeclaredCount}");
                 int fidx=Array.FindIndex(view.LinkedTimelineRows.ToArray(),t=>t==funfair);timelines.SelectedIndex=fidx;
                 Check(actions.Text.Contains("Camera system event: introparc")&&actions.Text.Contains("FX event: HOOD_OFF")&&actions.Text.Contains("FX event: HOOD_ON")&&actions.Text.Contains("Cloth state: BAG / dynamic")&&actions.Text.Contains("Cloth state: BAG / skin")&&actions.Text.Contains("Shot: MARCHE2 (10 channels, 18 keys; 3 secondary groups)")&&actions.Text.Contains("Camera shake: SOFT EPAULE EMOTIONNAL.pst")&&actions.Text.Contains("Camera smoothing: CamFx Smooth")&&actions.Text.Contains("X0701K_INTRO_OUTSIDE_CT_X07KKARA_WALKSNOW")&&!actions.Text.Contains("Remaining actions unavailable")&&!actions.Text.Contains("0x"),"complete list names camera, smoothing and stored character animation without unsupported suffix");
+                Check(findAnimations.IsEnabled,"selected exact OUTSIDE cutscene enables one direct animation-library action");
+                await view.OpenSelectedLinkedCutsceneAsync(new CancellationToken(true));Check(cutsceneOpenCalls==0,"pre-cancelled cutscene handoff does not navigate");
+                await view.OpenSelectedLinkedCutsceneAsync(token);
+                var selectedLink=view.LinkedScriptRows.First(l=>l.Script.Ordinal==232613&&l.Alias.StoredName.Contains("FUN_FAIR"));
+                Check(cutsceneOpenCalls==1&&cutsceneOpened is {ListStart:16919,ListEnd:60241,DeclaredActions:86,QualifiedActions:86,Complete:true} locator&&locator.Script.Ordinal==232613&&locator.Revision==new SourceRevision(snapshot.IndexContentId,snapshot.PhysicalSourceStamp)&&locator.ScriptSha256==selectedLink.ScriptSha256&&locator.TrailerStart==selectedLink.TrailerStart&&locator.TrailerSha256==selectedLink.TrailerSha256&&locator.ListSha256==funfair.Sha256&&timelineStatus.Text.Contains("Find animations")&&view.LinkedTimelineRows.Contains(funfair),"exact selected full cutscene locator, unindexed refusal leaves scene list and selection intact");
+                var actualLocator=cutsceneOpened!;
+                var actualEntry=new CinematicCutsceneEntry(actualLocator.Revision,actualLocator.Script,actualLocator.ScriptSha256,actualLocator.TrailerStart,actualLocator.TrailerSha256,actualLocator.ListStart,actualLocator.ListEnd,actualLocator.ListSha256,"LookForFunFair",86,86,true,22,[]);
+                var sameNamedOtherPages=Enumerable.Range(0,130).Select(i=>actualEntry with{ListStart=i,ListEnd=i+1}).Append(actualEntry).ToArray();
+                var exactPage=typeof(CinematicAnimationLibraryView).GetMethod("ExactCutscenePageIndex",BindingFlags.Static|BindingFlags.NonPublic)!;
+                Check((int?)exactPage.Invoke(null,[sameNamedOtherPages,actualEntry])==1&&exactPage.Invoke(null,[sameNamedOtherPages,actualEntry with{}]) is null,"destination exact retained reference reveals correct later page despite identical names; equal-but-foreign object refused");
+                long existingLease=budget.UsedBytes;await using(var destination=new AnimationRecordView())
+                {
+                    await destination.LoadAsync(snapshot,token,budget);
+                    var unavailable=destination.PrepareExactCutscene(cutsceneOpened!,token);
+                    Check(unavailable is not null&&unavailable.Contains("Find animations")&&destination.ScriptRoles.CurrentCinematicIndex is null,"real destination preflight with unbuilt index refuses without eager scanning");
+                    try{destination.PrepareExactCutscene(cutsceneOpened!,new CancellationToken(true));throw new Exception("cancel ignored");}catch(OperationCanceledException){Check(true,"destination cancellation before navigation");}
+                }
+                Check(budget.UsedBytes==existingLease,"unindexed animation destination releases only its own metadata");
+                timelines.SelectedItem=null;Check(!findAnimations.IsEnabled,"cleared timeline selection disables direct route");
+                await view.OpenSelectedLinkedCutsceneAsync(token);Check(cutsceneOpenCalls==1,"stale prior cutscene cannot be opened after deselection");
+                timelines.SelectedIndex=fidx;
                 var eventDocument=await new MovieTimelineInspector().ReadAsync(snapshot,new(snapshot.IndexContentId,232613),16919,60241,token,false);
                 var exactCamera=eventDocument.Actions.First().Action.CameraSystemEvent!;
                 var summaryMethod=typeof(MovieTimelineInspectionView).GetMethod("CameraEventSummary",BindingFlags.Static|BindingFlags.NonPublic)!;
@@ -164,7 +186,7 @@ internal static class Program
                 try{using var ignored=await SceneLinkedTimelineReader.ReadAsync(snapshot,realIndex,outside.Result.Value!,exactOutside with{ScriptSha256=new string('0',64)},budget,token);throw new Exception("stale script accepted");}
                 catch(InvalidDataException){Check(true,"stale script identity/hash rejected");}
                 search.Text="this_is_not_a_stored_alias";Check(list.Items.Count==0&&!open.IsEnabled,"unknown alias does not fabricate results");
-                await view.UnloadAsync();Check(!view.HasLinkedScriptIndex&&budget.UsedBytes==0&&list.Items.Count==0,"unload releases index budget and UI rows");
+                await view.UnloadAsync();Check(!view.HasLinkedScriptIndex&&budget.UsedBytes==0&&list.Items.Count==0&&!findAnimations.IsEnabled,"unload releases index budget and UI rows");
                 Console.WriteLine($"Scene linked script UI checks: {passed}");exit=0;
             }
             catch(Exception e){Console.Error.WriteLine(e);}

@@ -616,6 +616,7 @@ public partial class SceneView
     private void BuildRenderHierarchy(RenderAssetSnapshot source)
     {
         using var timing = AssetLoadDiagnostics.Measure("SceneRenderTree");
+        selectedPreviewGroup = null;
         renderRows.Clear();
         var occurrences = source.Occurrences.ToDictionary(occurrence => occurrence.Key, StringComparer.Ordinal);
         foreach (var node in source.Hierarchy)
@@ -649,6 +650,7 @@ public partial class SceneView
 
     private void InspectOccurrence(string? key, bool selectTree, IReadOnlyList<RenderMeshSelection>? selection)
     {
+        selectedPreviewGroup = null;
         InvalidateTextureQuery();
         ClearLightingInspector();
         selectedOccurrence = key is null ? null : renderSnapshot?.Occurrences.FirstOrDefault(item => item.Key == key);
@@ -728,7 +730,7 @@ public partial class SceneView
     {
         InspectOccurrence(selected.LastOrDefault()?.OccurrenceKey, true, selected);
         SelectionSummary.Text = selected.Count == 0 ? "" : $"{selected.Count:N0} selected · Ctrl+click to add";
-        ExportSelectionButton.IsEnabled = !transformPreviewBusy && SceneViewport.PreviewOccurrenceKey is null && selected.Count > 0 && renderSnapshot?.IncompletePreviewReason is null;
+        ExportSelectionButton.IsEnabled = !transformPreviewBusy && !SceneViewport.HasTemporaryPreview && selected.Count > 0 && renderSnapshot?.IncompletePreviewReason is null;
         if (selected.LastOrDefault()?.PrimitiveKey is { } primitiveKey && selectedOccurrence is { } occurrence && renderSnapshot is { } source)
         {
             var mesh = source.Meshes[occurrence.GeometryKey];
@@ -747,6 +749,7 @@ public partial class SceneView
 
     private void ClearRenderInspector()
     {
+        selectedPreviewGroup = null;
         ClearComponentInspector();
         SelectionSummary.Text = "";
         ExportSelectionButton.IsEnabled = false;
@@ -900,8 +903,12 @@ public partial class SceneView
         SceneViewport?.RendererIssues.Any(issue => issue.Code == AssetViewportService.UnsupportedMaterialPassIssueCode) == true;
     private void RenderHierarchy_SelectionChanged(object sender, RoutedPropertyChangedEventArgs<object> e)
     {
-        if (selectingRenderTree || e.NewValue is not RenderTreeRow row) return;
-        if (row.Node.OccurrenceKey is { } key)
+        if (selectingRenderTree) return;
+        selectedPreviewGroup = null;
+        if(e.NewValue is not RenderTreeRow row || !ReferenceEquals(renderRows.GetValueOrDefault(row.Node.Key),row))
+        {RefreshTransformPreview();return;}
+        bool parent = row.Children.Count>0 && !Keyboard.Modifiers.HasFlag(ModifierKeys.Control);
+        if (!parent && row.Node.OccurrenceKey is { } key)
         {
             var selected = Keyboard.Modifiers.HasFlag(ModifierKeys.Control) ? SceneViewport.SelectedMeshes.ToHashSet() : [];
             var item = new RenderMeshSelection(key);
@@ -913,6 +920,7 @@ public partial class SceneView
             InvalidateTextureQuery();
             ClearLightingInspector();
             selectedOccurrence = null; SceneViewport.SetSelection(null); OpenModelButton.IsEnabled = false;
+            if(parent){selectedPreviewGroup=row;selectedPreviewGroupGeneration=renderGeneration;}
             SelectionSummary.Text = "";
             ExportSelectionButton.IsEnabled = false;
             SelectedName.Text = row.Label; RenderSummary.Text = ""; Footer.Text = "";

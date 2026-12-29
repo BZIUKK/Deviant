@@ -28,6 +28,8 @@ public partial class SceneView
     private sealed record LinkedTimelineRow(SceneLinkedTimelineEntry Timeline,string Label);
     public Func<AssetMemoryBudget?>? LinkedScriptBudgetProvider {get;set;}
     public Func<SceneScriptGameObjectLink,CancellationToken,Task>? OpenLinkedScriptProvider {get;set;}
+    public Func<CinematicCutsceneLocator,CancellationToken,Task<string?>>? OpenLinkedCutsceneProvider {get;set;}
+    private bool linkedCutsceneOpening;
     public IReadOnlyList<SceneScriptGameObjectLink> LinkedScriptRows=>linkedRows;
     public bool HasLinkedScriptIndex=>linkedIndex is not null;
     private sealed record LinkedScriptRow(SceneScriptGameObjectLink Link)
@@ -113,6 +115,8 @@ public partial class SceneView
         CancelLinkedScriptsButton.IsEnabled=linkedScriptsActive;LinkedScriptPrevious.IsEnabled=linkedPage>0;LinkedScriptNext.IsEnabled=(linkedPage+1)*LinkedPageSize<linkedFiltered.Length;
         OpenLinkedScriptButton.IsEnabled=!linkedScriptsActive&&OpenLinkedScriptProvider is not null&&LinkedScriptRowsList.SelectedItem is LinkedScriptRow;
         if(FindLinkedTimelinesButton is not null)FindLinkedTimelinesButton.IsEnabled=!linkedScriptsActive&&timelineCancel is null&&LinkedScriptRowsList.SelectedItem is LinkedScriptRow;
+        if(FindLinkedAnimationsButton is not null)FindLinkedAnimationsButton.IsEnabled=!linkedScriptsActive&&!linkedCutsceneOpening&&timelineCancel is null&&OpenLinkedCutsceneProvider is not null&&
+            timelineResult is {} result&&LinkedScriptRowsList.SelectedItem is LinkedScriptRow script&&ReferenceEquals(result.Link,script.Link)&&LinkedTimelineList.SelectedItem is LinkedTimelineRow timeline&&result.Timelines.Any(t=>ReferenceEquals(t,timeline.Timeline));
     }
     private async void IndexLinkedScripts_Click(object sender,RoutedEventArgs e)=>await IndexSceneLinkedScriptsAsync();
     private void CancelLinkedScripts_Click(object sender,RoutedEventArgs e){linkedCancel?.Cancel();timelineCancel?.Cancel();}
@@ -142,6 +146,7 @@ public partial class SceneView
         LinkedTimelineList.ItemsSource=null;
         LinkedTimelineActions.Text="";LinkedTimelineRange.Text="";
         LinkedTimelinePrevious.IsEnabled=LinkedTimelineNext.IsEnabled=false;
+        UpdateLinkedButtons();
         LinkedTimelineStatus.Text=LinkedScriptRowsList?.SelectedItem is LinkedScriptRow?
             "Find named cutscenes stored in this script. It references this scene; placement and runtime activation are not proven.":
             "Choose a linked script to find its named cutscenes.";
@@ -194,7 +199,27 @@ public partial class SceneView
         finally{candidate?.Dispose();linkedScriptsActive=false;linkedProgress=null;UpdateLinkedButtons();UpdateLoadingProgress();}
     }
     private async void FindLinkedTimelines_Click(object sender,RoutedEventArgs e)=>await FindSceneLinkedTimelinesAsync();
-    private void LinkedTimelineSelection_Changed(object sender,SelectionChangedEventArgs e){timelinePage=0;RenderTimelineActions();}
+    private void LinkedTimelineSelection_Changed(object sender,SelectionChangedEventArgs e){timelinePage=0;RenderTimelineActions();UpdateLinkedButtons();}
+    private async void FindLinkedAnimations_Click(object sender,RoutedEventArgs e)=>await OpenSelectedLinkedCutsceneAsync();
+    public async Task OpenSelectedLinkedCutsceneAsync(CancellationToken token=default)
+    {
+        if(token.IsCancellationRequested||linkedScriptsActive||linkedCutsceneOpening||timelineCancel is not null||timelineResult is not {} result||
+           LinkedTimelineList.SelectedItem is not LinkedTimelineRow row||LinkedScriptRowsList.SelectedItem is not LinkedScriptRow script||
+           !ReferenceEquals(result.Link,script.Link)||section?.Result.Value is not {} document||OpenLinkedCutsceneProvider is not {} open)return;
+        using var own=CancellationTokenSource.CreateLinkedTokenSource(token,lifetime.Token);
+        linkedCutsceneOpening=true;UpdateLinkedButtons();
+        try
+        {
+            own.Token.ThrowIfCancellationRequested();
+            if(linkedIndex?.LinksForDecodedScene(document).Contains(script.Link)!=true||!result.Timelines.Any(t=>ReferenceEquals(t,row.Timeline)))return;
+            var locator=CinematicCutsceneLocator.Create(result,row.Timeline);
+            var refusal=await open(locator,own.Token);
+            if(refusal is not null&&!own.IsCancellationRequested&&ReferenceEquals(timelineResult,result)&&ReferenceEquals(LinkedTimelineList.SelectedItem,row))LinkedTimelineStatus.Text=refusal;
+        }
+        catch(OperationCanceledException){}
+        catch(Exception error){if(ReferenceEquals(timelineResult,result)&&ReferenceEquals(LinkedTimelineList.SelectedItem,row))LinkedTimelineStatus.Text=error.Message;}
+        finally{linkedCutsceneOpening=false;UpdateLinkedButtons();}
+    }
     private void LinkedTimelinePrevious_Click(object sender,RoutedEventArgs e){if(timelinePage>0){timelinePage--;RenderTimelineActions();}}
     private void LinkedTimelineNext_Click(object sender,RoutedEventArgs e)
     {if(LinkedTimelineList.SelectedItem is LinkedTimelineRow row&&(timelinePage+1)*TimelineActionPageSize<row.Timeline.Actions.Count){timelinePage++;RenderTimelineActions();}}

@@ -266,6 +266,13 @@ foreach(var (ordinal,expected,expectedSha) in new[]{(232613,7,"75e332e1cdffdc81d
   {
    var ff=catalog.Rows.Single(r=>r.StoredName=="LookForFunFair");
    Assert(ff.ListStart==16919&&ff.ListEnd==60241&&ff.Complete&&ff.DeclaredActions==86&&ff.QualifiedActions==86&&ff.QualifiedAnimationActions==22&&ff.UnmatchedAnimationActions==0&&ff.ExactIndexedAnimations.Select(a=>a.RoleName).Distinct().Count()==4,"full exact 86/86 cutscene joins all22 existing animation locator rows and four role labels, no rig claim");
+   var locator=new CinematicCutsceneLocator(ff.Revision,ff.Script,ff.ScriptSha256,ff.TrailerStart,ff.TrailerSha256,ff.ListStart,ff.ListEnd,ff.ListSha256,ff.DeclaredActions,ff.QualifiedActions,ff.Complete);
+   Assert(ReferenceEquals(locator.ResolveUnique(catalog.Rows),ff),"scene-to-library exact locator resolves the original retained list by all source fields");
+   var sameName=ff with{ListStart=ff.ListStart+1};var renamedExact=ff with{StoredName="different display label"};
+   Assert(ReferenceEquals(locator.ResolveUnique([sameName,ff]),ff)&&ReferenceEquals(locator.ResolveUnique([renamedExact]),renamedExact),"same-name foreign extent cannot match and display label is not identity");
+   Assert(locator.ResolveUnique([ff,renamedExact]) is null,"duplicate exact locator is ambiguous and refused");
+   foreach(var changed in new[]{locator with{Script=new(snapshot.IndexContentId,ordinal+1)},locator with{Revision=new(new string('0',64),snapshot.PhysicalSourceStamp)},locator with{ScriptSha256=new string('0',64)},locator with{TrailerStart=locator.TrailerStart+1},locator with{TrailerSha256=new string('0',64)},locator with{ListEnd=locator.ListEnd+1},locator with{ListSha256=new string('0',64)},locator with{DeclaredActions=85},locator with{QualifiedActions=85},locator with{Complete=false}})
+    Assert(changed.ResolveUnique(catalog.Rows) is null,"foreign or stale exact list identity rejected");
    var first=ff.ExactIndexedAnimations[0];
    var negatives=exactRows.Select(r=>ReferenceEquals(r,first)?r with{ActionSha256=new string('0',64)}:r).ToArray();
    using(var bad=new CinematicCutsceneCatalog(cutBudget))

@@ -15,6 +15,8 @@ public sealed record SceneNativeSchemaKey(uint NativeType,string Chain,int Decla
     public bool HasUnknownDeeperClasses=>ObservedClasses<DeclaredClasses;
 }
 public sealed record SceneNativeSchemaProfile(SceneNativeSchemaKey Key,SceneSchemaCapability Capability,string Decoder,string Qualification);
+// Only the already-qualified ENTITY v7 NODE pair and first PEMITINS v1 typed pair; the remaining body stays opaque.
+public sealed record SceneParticleInstancePrefix(uint NodeType,uint NodeId,uint EmitterType,uint EmitterId);
 
 /// <summary>Exact numeric class, serialized tag/version chain and class count. Capability describes available
 /// field reader, not a claim every payload qualifies. Unknown deeper layers are never guessed or tag-scanned.</summary>
@@ -53,7 +55,7 @@ public static class SceneNativeSchemaRegistry
         return new(key,SceneSchemaCapability.RawMetadata,"No scene-specific field reader","Observed metadata only; raw fields remain unknown.");
     }
     public static async Task<SceneNativeSchemaProfile> ReadPrefixAsync(uint nativeType,long payloadOffset,long payloadLength,
-        Func<long,int,CancellationToken,Task<byte[]>> read,CancellationToken token=default)
+        Func<long,int,CancellationToken,Task<byte[]>> read,CancellationToken token=default,Action<SceneParticleInstancePrefix?>? observeInstance=null)
     {
         token.ThrowIfCancellationRequested();ArgumentNullException.ThrowIfNull(read);
         if(payloadOffset<0||payloadLength<0||payloadOffset>long.MaxValue-payloadLength)throw new InvalidDataException("Invalid native payload extent.");
@@ -70,9 +72,20 @@ public static class SceneNativeSchemaRegistry
                 if(classes>=3&&pos<=payloadLength-12&&Layer(await Exact(pos,12).ConfigureAwait(false)) is {} third)
                 {
                     chain.Add(third);
-                    if(third==new SceneNativeClassLayer("ENTITY  ",7)&&classes>=4&&pos<=payloadLength-61&&Layer(await Exact(pos+49,12).ConfigureAwait(false)) is {} fourth)
+                    if(third==new SceneNativeClassLayer("ENTITY  ",7)&&classes>=4&&pos<=payloadLength-61)
                     {
+                        byte[]? instance=null;
+                        // One contiguous qualified body-prefix read replaces the existing fourth-tag read; no full payload copy.
+                        if(nativeType==2220&&classes==4&&observeInstance is not null&&pos<=payloadLength-69)
+                        {
+                            try{instance=await Exact(pos+12,57).ConfigureAwait(false);}
+                            catch(InvalidDataException error) when(!error.Message.Contains("cap",StringComparison.OrdinalIgnoreCase)){/* optional prefix unavailable; retain ordinary schema header */}
+                        }
+                        var fourth=instance is null?Layer(await Exact(pos+49,12).ConfigureAwait(false)):Layer(instance.AsSpan(37,12));
+                        if(fourth is null)return Describe(new(nativeType,string.Join('/',chain.Select(l=>$"{l.Tag}:{l.Version}")),(int)classes,chain.Count));
                         chain.Add(fourth);
+                        if(nativeType==2220&&classes==4&&fourth==new SceneNativeClassLayer("PEMITINS",1)&&observeInstance is not null)
+                            observeInstance(instance is null?null:new(Word(instance,0),Word(instance,4),Word(instance,49),Word(instance,53)));
                         if(classes==5&&fourth==new SceneNativeClassLayer("LIGHTABC",25)&&SceneLightReader.IsLightType(nativeType)&&
                             await SceneLightReader.LocateSubclassAsync(payloadOffset+pos+61,payloadLength-pos-61,read,token).ConfigureAwait(false) is {} relative&&
                             Layer(await Exact(pos+61+relative,12).ConfigureAwait(false)) is {} fifth)chain.Add(fifth);

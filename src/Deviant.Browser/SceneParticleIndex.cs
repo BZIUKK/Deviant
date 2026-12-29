@@ -8,15 +8,24 @@ public sealed record ParticleIndexLink(uint Type,uint Id,ReferenceStatus Status,
 public sealed record ParticleIndexFrame(ResourceIdentity Identity,uint NativeType,uint NativeId,DecodedExtent Payload,
     bool Qualified,bool UniqueSource,ParticleIndexLink? Node,ParticleIndexLink? Relation,float? LifeTime,float? WindStrength,
     float? SpawnVel,float? MaxParticleSize,int UnknownBytes);
+public sealed record ParticleEmitterInstanceSummary(int ExactEmitterReferences,int ExactNodeReferences,bool Complete);
+public sealed record ParticleInstanceLinkCoverage(long Prefixes,long Sampled,long ExactEmitterReferences,long ExactNodeReferences,long AbsentEmitter,long Other,long Truncated)
+{public long Skipped=>Prefixes-Sampled;}
+public sealed record ParticleInstanceClassification(ParticleIndexLink Emitter,ParticleIndexLink Node,bool UniqueSource);
 public sealed record ParticleEmitterIndexRow(ParticleIndexFrame Emitter,ParticleIndexFrame? Shape)
 {
+    public ParticleEmitterInstanceSummary? Instances{get;init;}
     public long SceneOrdinal=>Emitter.Identity.Ordinal;
     public bool CanNavigate=>Emitter.NativeType==SceneParticleReader.EmitterType&&Emitter.Qualified&&Emitter.UniqueSource&&
         Emitter.Node is {Type:NodeRecordReader.NativeType,Status:ReferenceStatus.Unique,Target:not null};
 }
 public static class SceneParticleIndex
 {
-    public const int MaximumFrames=4096;
+    public const int MaximumFrames=4096,MaximumInstancePrefixes=32768;
+    public static ParticleInstanceClassification ClassifyInstance(ResourceIdentity scene,uint nativeId,SceneParticleInstancePrefix value,
+        IReadOnlyDictionary<(uint,uint),int> counts,IReadOnlyDictionary<(uint,uint),int> positions)=>new(
+            Resolve(scene,value.EmitterType,value.EmitterId,SceneParticleReader.EmitterType,counts,positions),
+            Resolve(scene,value.NodeType,value.NodeId,NodeRecordReader.NativeType,counts,positions),counts.GetValueOrDefault((2220u,nativeId))==1);
     public static IReadOnlyList<ParticleEmitterIndexRow> Join(IReadOnlyList<ParticleIndexFrame> frames)
     {
         if(frames.Count>MaximumFrames)throw new InvalidDataException("Particle index frame cap.");

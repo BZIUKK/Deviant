@@ -84,7 +84,27 @@ public partial class CinematicAnimationLibraryView
     }
     private bool CurrentCutsceneSources()=>research is {} r&&projectedCinematic is {} c&&projectedRegistry is {} g&&projectedCompatibility is {} k&&
         ReferenceEquals(c,r.CurrentCinematicIndex)&&ReferenceEquals(g,r.CurrentRegistryRoleIndex)&&ReferenceEquals(k,r.CurrentRigCompatibilityIndex)&&c.Revision==g.Revision&&c.Revision==k.Revision;
-    private void RefreshCutsceneList()
+    /// <summary>Reveal the unique retained reference, not the first matching display name.
+    /// No archive work; an unavailable or capped library remains unavailable.</summary>
+    internal bool TryRevealExactCutscene(CinematicCutsceneLocator locator)
+    {
+        if(operation is not null||!CurrentCutsceneSources()||projectedCinematic is not {} index||locator.ResolveUnique(index.Cutscenes) is not {} entry)return false;
+        bool old=updating;updating=true;
+        try
+        {
+            ClearGlobalResults(true);ClearCutsceneResults(true);BrowseByCutscene.IsChecked=true;cutsceneModeActive=true;
+            Models.ItemsSource=null;Animations.ItemsSource=null;CutsceneSearch.Text="";AnimationSearch.Text="";ModelSearch.Text="";IncludeAliases.IsChecked=false;
+        }
+        finally{updating=old;}
+        UpdateBrowseHeadings();RefreshCutsceneList(entry);UpdateButtons();
+        return CutsceneList.SelectedItem is CutsceneChoice shown&&ReferenceEquals(shown.Entry,entry);
+    }
+    internal static int? ExactCutscenePageIndex(IReadOnlyList<CinematicCutsceneEntry> sorted,CinematicCutsceneEntry preferred)
+    {
+        for(int i=0;i<sorted.Count;i++)if(ReferenceEquals(sorted[i],preferred))return i/CutscenePageSize;
+        return null;
+    }
+    private void RefreshCutsceneList(CinematicCutsceneEntry? preferred=null)
     {
         if(!IsCutsceneFirst||CutsceneList is null)return;
         ClearCutsceneResults(false);
@@ -102,7 +122,9 @@ public partial class CinematicAnimationLibraryView
             using var scratch=memory.Reserve(checked(4096L+all.Count*160L+all.Sum(e=>8L*Math.Min(512,e.StoredName?.Length??0))),"cutscene search scratch");
             // Exact source identity remains on each entry; disambiguate duplicate displayed names without raw IDs.
             var sorted=all.Where(e=>term.Length==0||(e.StoredName?.Contains(term,StringComparison.OrdinalIgnoreCase)==true||e.DisplayName.Contains(term,StringComparison.OrdinalIgnoreCase))).OrderBy(e=>e.DisplayName,StringComparer.OrdinalIgnoreCase).ThenBy(e=>e.Script.Ordinal).ThenBy(e=>e.ListStart).ToArray();
-            cutsceneResultCount=sorted.Length;cutscenePageIndex=Math.Clamp(cutscenePageIndex,0,Math.Max(0,(sorted.Length-1)/CutscenePageSize));
+            cutsceneResultCount=sorted.Length;
+            if(preferred is not null&&ExactCutscenePageIndex(sorted,preferred) is int pageIndex)cutscenePageIndex=pageIndex;
+            cutscenePageIndex=Math.Clamp(cutscenePageIndex,0,Math.Max(0,(sorted.Length-1)/CutscenePageSize));
             int start=cutscenePageIndex*CutscenePageSize,end=Math.Min(start+CutscenePageSize,sorted.Length);var page=new List<CutsceneChoice>(end-start);
             for(int i=0;i<sorted.Length;)
             {
@@ -111,7 +133,8 @@ public partial class CinematicAnimationLibraryView
                 if(j>=end)break;i=j;
             }
             cutscenePageLease=memory.Reserve(checked(4096L+page.Count*512L),"cutscene search page");cutscenePage=page.ToArray();
-            bool old=updating;updating=true;try{CutsceneList.ItemsSource=cutscenePage;}finally{updating=old;}
+            bool old=updating;updating=true;try{CutsceneList.ItemsSource=cutscenePage;CutsceneList.SelectedItem=preferred is null?null:cutscenePage.SingleOrDefault(e=>ReferenceEquals(e.Entry,preferred));}finally{updating=old;}
+            if(CutsceneList.SelectedItem is CutsceneChoice)RefreshCutsceneActions(true);
             CutsceneCount.Text=sorted.Length==0?"No cutscenes match your search.":$"{sorted.Length:N0} stored {(sorted.Length==1?"cutscene":"cutscenes")}.";
         }
         catch(ArchiveException ex)when(ex.Code=="AssetMemoryLimit"){ClearCutsceneResults(true);CutsceneCount.Text="Cutscene search exceeds spare memory. Existing animation library is unchanged.";}

@@ -48,6 +48,41 @@ internal static class Program
                 await view.LoadAsync(catalog,token);await view.SelectResourceAsync(cyclo.Hierarchy.Nodes.Single(n=>n.Record.NativeId==486569).Identity,token);var details=Control<TextBox>("ComponentDetails");
                 Check(details.Text.Contains("Selected particle emitter")&&details.Text.Contains("PARTICLE v28")&&details.Text.Contains("SpawnVel")&&details.Text.Contains("Opaque shader block"),"actual selected emitter displays exact shape values/read-only shader metadata");
                 await view.SelectResourceAsync(cyclo.Hierarchy.Nodes.Single(n=>n.Record.NativeId==486573).Identity,token);Check(details.Text.Contains("PEMITINS")&&details.Text.Contains("Exact Particle reference (emitter)")&&details.Text.Contains("PARTICLE v28"),"existing emitter instance resolves exact emitter and shape from same local directory");
+                // Independent local inspector positive; only the already-qualified two pairs are interpreted.
+                var instanceNode=cyclo.Hierarchy.Nodes.Single(n=>n.Record.NativeId==486573).Identity;
+                var instanceCard=inspector.ReadNode(instanceNode).Single(c=>c.NativeType==2220);
+                var instanceFrame=cyclo.Objects.Single(f=>f.Identity==instanceCard.Identity);
+                var instanceRef=instanceCard.References.Single(x=>x.Field=="Particle");
+                Check(instanceRef.Reference?.ResourceType==2019&&instanceRef.Resolution.Status==ReferenceStatus.Unique,"actual CYCLO PEMITINS exact local emitter reference");
+                var instanceEntity=new SceneEntityReader();Check(instanceEntity.TryRead(instanceFrame,out var actualEntity,out _)&&actualEntity is not null,"actual PEMITINS ENTITY v7 base");
+                byte[] instanceBytes=instanceFrame.RawPayload.ToArray();
+                async Task<(SceneNativeSchemaProfile Profile,bool Called,SceneParticleInstancePrefix? Link)> Prefix(byte[] bytes,bool inspect=true,uint type=2220)
+                {
+                    bool called=false;SceneParticleInstancePrefix? link=null;
+                    var result=await SceneNativeSchemaRegistry.ReadPrefixAsync(type,0,bytes.Length,(offset,length,ct)=>Task.FromResult(bytes.AsSpan((int)offset,length).ToArray()),token,
+                        inspect?x=>{called=true;link=x;}:null);
+                    return(result,called,link);
+                }
+                var prefix=await Prefix(instanceBytes);Check(prefix.Called&&prefix.Link is {NodeType:2002,NodeId:486573,EmitterType:2019} exact&&
+                    exact.EmitterId.ToString(System.Globalization.CultureInfo.InvariantCulture)==instanceRef.Reference!.Id,"streamed PEMITINS pair independently agrees with local inspector");
+                var extended=await Prefix([..instanceBytes,0xAA,0xBB]);Check(extended.Link==prefix.Link&&extended.Profile.Key==prefix.Profile.Key,"opaque instance suffix harmless and uninterpreted");
+                int body=actualEntity!.NextClassOffset+12;var truncated=await Prefix(instanceBytes[..(body+7)]);
+                Check(truncated.Called&&truncated.Link is null&&truncated.Profile.Key==prefix.Profile.Key,"truncated optional instance link leaves exact class prefix but no link");
+                var wrong=instanceBytes.ToArray();System.Buffers.Binary.BinaryPrimitives.WriteUInt32LittleEndian(wrong.AsSpan(body-4),2);
+                Check(!(await Prefix(wrong)).Called&&!(await Prefix(instanceBytes,type:2221)).Called,"wrong class or version never interpreted as instance");
+                var skipped=await Prefix(instanceBytes,false);Check(!skipped.Called&&skipped.Profile.Key==prefix.Profile.Key,"optional prefix capture skipped without changing existing schema");
+                var actualLink=prefix.Link!;var instancePairs=cyclo.Objects.GroupBy(f=>(f.NativeType,f.NativeId)).ToDictionary(g=>g.Key,g=>g.Count());
+                var instancePositions=cyclo.Objects.Select((f,i)=>(f,i)).GroupBy(x=>(x.f.NativeType,x.f.NativeId)).ToDictionary(g=>g.Key,g=>g.First().i);
+                var classified=SceneParticleIndex.ClassifyInstance(cyclo.SourceContainer,instanceFrame.NativeId,actualLink,instancePairs,instancePositions);
+                Check(classified.UniqueSource&&classified.Node.Target==instanceNode&&classified.Emitter.Target==instanceRef.Resolution.Candidates.Single(),"exact source, NODE and emitter identity triad");
+                var alternate=SceneParticleIndex.ClassifyInstance(cyclo.SourceContainer with{Ordinal=61016},instanceFrame.NativeId,actualLink,instancePairs,instancePositions);
+                Check(alternate.Emitter.Target!=classified.Emitter.Target&&alternate.Node.Target!=classified.Node.Target,"same numeric pairs in another container do not share identity");
+                var duplicateCounts=new Dictionary<(uint,uint),int>(instancePairs){[(2220,instanceFrame.NativeId)]=2,[(2019,actualLink.EmitterId)]=2};
+                var duplicated=SceneParticleIndex.ClassifyInstance(cyclo.SourceContainer,instanceFrame.NativeId,actualLink,duplicateCounts,instancePositions);
+                Check(!duplicated.UniqueSource&&duplicated.Emitter.Status==ReferenceStatus.Ambiguous&&duplicated.Emitter.Target is null,"duplicate instance/emitter cannot contribute exact aggregate");
+                var badNode=SceneParticleIndex.ClassifyInstance(cyclo.SourceContainer,instanceFrame.NativeId,actualLink with{NodeId=uint.MaxValue},instancePairs,instancePositions);
+                var badEmitter=SceneParticleIndex.ClassifyInstance(cyclo.SourceContainer,instanceFrame.NativeId,actualLink with{EmitterType=2020},instancePairs,instancePositions);
+                Check(badNode.Emitter.Target==classified.Emitter.Target&&badNode.Node.Status==ReferenceStatus.Missing&&badEmitter.Emitter.Target is null,"missing NODE and wrong emitter type remain distinct unresolved links");
                 var globalBudget=new AssetMemoryBudget(512L*1024*1024);view.LinkedScriptBudgetProvider=()=>globalBudget;
                 var globalRows=Control<ListBox>("ParticleIndexRows");var search=Control<TextBox>("ParticleIndexSearch");var range=Control<TextBlock>("ParticleIndexRange");var globalStatus=Control<TextBlock>("ParticleIndexStatus");var globalDetails=Control<TextBox>("ParticleIndexDetails");
                 var open=Control<Button>("OpenParticleEmitterButton");var next=Control<Button>("ParticleNextButton");
@@ -57,11 +92,37 @@ internal static class Program
                 await view.ReadGlobalParticleIndexAsync(token);
                 var index=view.CurrentParticleIndex??throw new InvalidOperationException("Global particle index unavailable: "+globalStatus.Text);
                 Check(active&&!view.ActivityProgress.IsActive&&index.ParticleRows.Count==240&&index.ParticleCoverage?.QualifiedShapes==112&&index.ParticleCoverage.Sections==42&&index.CameraCoverage?.Qualified==217&&index.LightCoverage?.Rows.Sum(r=>r.Qualified)==7591&&index.LightCameraRows.Count==7808,"one actual bounded global discovery of all exact emitter, camera and light definitions");
-                Check(globalRows.Items.Count==32&&range.Text=="1-32 / 240"&&globalStatus.Text.Contains("23,331")&&globalStatus.Text.Contains("not verified instance links"),"paged list and separate class-prefix count");
+                Check(globalRows.Items.Count==32&&range.Text=="1-32 / 240"&&globalStatus.Text.Contains("23,331")&&globalStatus.Text.Contains("exact stored emitter links"),"paged list and separate class-prefix count");
+                var links=index.ParticleInstanceCoverage??throw new InvalidOperationException("Instance aggregate unavailable");
+                Console.WriteLine($"INSTANCE PREFIXES {links.Prefixes} sampled={links.Sampled} emitter={links.ExactEmitterReferences} node={links.ExactNodeReferences} absent={links.AbsentEmitter} unresolved={links.Other} unavailable={links.Truncated} skipped={links.Skipped} physical={index.PhysicalBytesRead} peak={globalBudget.PeakBytes}");
+                Check(links.Prefixes==23331&&links.Sampled>0&&links.Sampled<=links.Prefixes&&links.ExactEmitterReferences+links.AbsentEmitter+links.Other+links.Truncated==links.Sampled&&
+                    links.ExactNodeReferences<=links.ExactEmitterReferences&&index.ParticleRows.Sum(r=>r.Instances?.ExactEmitterReferences??0)==links.ExactEmitterReferences&&
+                    index.ParticleRows.Sum(r=>r.Instances?.ExactNodeReferences??0)==links.ExactNodeReferences&&index.PhysicalBytesRead<=128L*1024*1024,"global compact instance ledger reconciles exactly without dropping definitions");
+                // Independently count the four pre-existing loaded section documents with exact local inspector references.
+                foreach(var loaded in scenes)
+                {
+                    var doc=loaded.Result.Value!;var localCounts=new Dictionary<ResourceIdentity,(int Emitter,int Node)>();
+                    var localPairs=doc.Objects.GroupBy(x=>(x.NativeType,x.NativeId)).ToDictionary(g=>g.Key,g=>g.ToArray());
+                    var exactEmitters=doc.Objects.Where(x=>x.NativeType==2019&&localPairs[(2019,x.NativeId)].Length==1)
+                        .ToDictionary(x=>x.NativeId,x=>SceneParticleReader.Read(x,doc.Revision,token).Identity);
+                    foreach(var f in doc.Objects.Where(f=>f.NativeType==2220))
+                    {
+                        token.ThrowIfCancellationRequested();
+                        if(localPairs[(2220,f.NativeId)].Length!=1||!instanceEntity.TryRead(f,out var entity,out _,token)||entity is null||entity.ClassCount!=4)continue;
+                        int at=entity.NextClassOffset;var raw=f.RawPayload;
+                        if(at>raw.Length-20||!raw.Span.Slice(at,8).SequenceEqual("PEMITINS"u8)||System.Buffers.Binary.BinaryPrimitives.ReadUInt32LittleEndian(raw.Span[(at+8)..])!=1)continue;
+                        uint type=System.Buffers.Binary.BinaryPrimitives.ReadUInt32LittleEndian(raw.Span[(at+12)..]),id=System.Buffers.Binary.BinaryPrimitives.ReadUInt32LittleEndian(raw.Span[(at+16)..]);
+                        if(type!=2019||!exactEmitters.TryGetValue(id,out var target))continue;
+                        bool localNode=entity.Node is {ResourceType:2002} node&&uint.TryParse(node.Id,out uint nodeId)&&localPairs.GetValueOrDefault((2002u,nodeId)) is {Length:1};
+                        var tally=localCounts.GetValueOrDefault(target);localCounts[target]=(tally.Emitter+1,tally.Node+(localNode?1:0));
+                    }
+                    var localRows=index.ParticleRows.Where(r=>r.SceneOrdinal==doc.SourceContainer.Ordinal).ToArray();
+                    Check(localRows.All(r=>r.Instances is {Complete:true} sum&&sum.ExactEmitterReferences==localCounts.GetValueOrDefault(r.Emitter.Identity).Emitter&&sum.ExactNodeReferences==localCounts.GetValueOrDefault(r.Emitter.Identity).Node),"actual local inspector cross-check scene "+doc.SourceContainer.Ordinal);
+                }
                 next.RaiseEvent(new RoutedEventArgs(Button.ClickEvent));Check(range.Text=="33-64 / 240","next page changes list without scanning");
                 search.Text="#64905";Check(globalRows.Items.Count==4&&range.Text=="1-4 / 4","filter exact scene scope");
                 globalRows.SelectedItem=globalRows.Items.Cast<object>().Single(r=>r.GetType().GetProperty("Label")!.GetValue(r)!.ToString()!.Contains("Emitter 8574"));
-                Check(open.IsEnabled&&globalDetails.Text.Contains("Shape LifeTime: 3")&&globalDetails.Text.Contains("SpawnVel")&&globalDetails.Text.Contains("Shader: 2133/85665 (Unique)"),"selected real emitter/shape/shader compact stored fields");
+                Check(open.IsEnabled&&globalDetails.Text.Contains("Shape LifeTime: 3")&&globalDetails.Text.Contains("SpawnVel")&&globalDetails.Text.Contains("Shader: 2133/85665 (Unique)")&&globalDetails.Text.Contains("Stored instance references in this scene:")&&globalDetails.Text.Contains("Not active spawned particles"),"selected real emitter/shape/shader compact stored fields");
                 await view.OpenSelectedParticleEmitterAsync(token);Check(view.SelectedIdentity==cyclo.Hierarchy.Nodes.Single(n=>n.Record.NativeId==486569).Identity&&details.Text.Contains("Selected particle emitter")&&view.CurrentRenderSnapshot is null,"open exact emitter validates actual section and selects node without rendering");
                 search.Text="#61016";globalRows.SelectedItem=globalRows.Items.Cast<object>().Single(r=>r.GetType().GetProperty("Label")!.GetValue(r)!.ToString()!.Contains("Emitter 8300"));
                 await view.OpenSelectedParticleEmitterAsync(token);

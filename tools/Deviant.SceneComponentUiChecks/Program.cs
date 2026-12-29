@@ -21,6 +21,7 @@ internal static partial class Program
         if (args.Length == 3 && args[0] == "--event-targets") return RunEventTargetMarkers(args[1],args[2]);
         if (args.Length == 3 && args[0] == "--retention") return RunRetention(args[1],args[2]);
         if (args.Length == 3 && args[0] == "--transforms") return RunTransformPreview(args[1],args[2]);
+        if (args.Length == 3 && args[0] == "--group-transform-frame") return RunGroupTransformFrame(args[1],args[2]);
         var app = new Application { ShutdownMode = ShutdownMode.OnExplicitShutdown };
         app.Resources.MergedDictionaries.Add(new ResourceDictionary { Source = new Uri("pack://application:,,,/Deviant;component/ControlStyles.xaml") });
         int exit = 1;

@@ -17,6 +17,26 @@ public sealed record CinematicCutsceneEntry(SourceRevision Revision,ResourceIden
     public int UnmatchedAnimationActions=>QualifiedAnimationActions-ExactIndexedAnimations.Count;
 }
 
+/// <summary>Exact immutable bridge from a selected scene-linked list to the already-retained
+/// global cutscene projection. Display names are deliberately not part of the identity.</summary>
+public sealed record CinematicCutsceneLocator(SourceRevision Revision,ResourceIdentity Script,string ScriptSha256,
+    int TrailerStart,string TrailerSha256,int ListStart,int ListEnd,string ListSha256,int DeclaredActions,int QualifiedActions,bool Complete)
+{
+    public static CinematicCutsceneLocator Create(SceneLinkedTimelineResult result,SceneLinkedTimelineEntry entry)
+    {
+        if(!result.Timelines.Any(t=>ReferenceEquals(t,entry)))throw new InvalidDataException("Selected cutscene no longer belongs to the active linked script.");
+        var link=result.Link;
+        return new(link.Revision,link.Script,link.ScriptSha256,link.TrailerStart,link.TrailerSha256,entry.Offset,entry.End,entry.Sha256,entry.DeclaredCount,entry.Actions.Count,entry.Complete);
+    }
+    public bool Matches(CinematicCutsceneEntry entry)=>entry.Revision==Revision&&entry.Script==Script&&entry.ScriptSha256==ScriptSha256&&
+        entry.TrailerStart==TrailerStart&&entry.TrailerSha256==TrailerSha256&&entry.ListStart==ListStart&&entry.ListEnd==ListEnd&&
+        entry.ListSha256==ListSha256&&entry.DeclaredActions==DeclaredActions&&entry.QualifiedActions==QualifiedActions&&entry.Complete==Complete;
+    public CinematicCutsceneEntry? ResolveUnique(IEnumerable<CinematicCutsceneEntry> entries)
+    {
+        var exact=entries.Where(Matches).Take(2).ToArray();return exact.Length==1?exact[0]:null;
+    }
+}
+
 /// <summary>Optional compact side projection of scripts already read for the animation index. No I/O.
 /// A skipped script or cap does not revoke essential animation rows.</summary>
 public sealed class CinematicCutsceneCatalog:IDisposable

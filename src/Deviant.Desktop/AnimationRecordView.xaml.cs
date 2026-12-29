@@ -55,6 +55,23 @@ public partial class AnimationRecordView : UserControl, IAsyncDisposable
         if(snapshot is not {} source||LoadedRevision!=revision||script.IndexContentId!=source.IndexContentId||script.MemberPath is not null||script.Ordinal<0||script.Ordinal>=source.Records.Count||source.Records[(int)script.Ordinal].Type!=4288)throw new InvalidOperationException("Script source identity is unavailable.");
         ShowResearch(ScriptRoleTab);await ScriptRoleView.LoadScriptsAsync([script.Ordinal],token);
     }
+    /// <summary>Prepare the exact destination in the existing current animation library before navigating.
+    /// Does not build or refresh source indexes, read resources or guess by name.</summary>
+    public string? PrepareExactCutscene(CinematicCutsceneLocator locator,CancellationToken token=default)
+    {
+        token.ThrowIfCancellationRequested();
+        if(snapshot is not {} source||LoadedRevision!=locator.Revision)return "Open Animations and select Find animations for this archive first, then return to the cutscene.";
+        if(CinematicLibrary.IsProcessing)return "Wait for the current animation library operation to finish.";
+        if(ScriptRoleView.CurrentCinematicIndex is not {} cinematic||ScriptRoleView.CurrentRegistryRoleIndex is not {} registry||ScriptRoleView.CurrentRigCompatibilityIndex is not {} rig)
+            return "Open Animations and select Find animations first, then return to the cutscene.";
+        try{cinematic.EnsureCurrent(source);registry.EnsureCurrent(source);}
+        catch(ArchiveException){return "The animation library no longer matches this archive. Reopen it and explicitly Find animations before returning here.";}
+        if(cinematic.Revision!=locator.Revision||registry.Revision!=locator.Revision||rig.Revision!=locator.Revision||locator.ResolveUnique(cinematic.Cutscenes) is null)
+            return "This exact cutscene is not available in the current animation library. No name-only match or automatic indexing was used.";
+        CinematicLibrary.RefreshIfIndexed();token.ThrowIfCancellationRequested();
+        if(!CinematicLibrary.TryRevealExactCutscene(locator))return "The exact cutscene could not be displayed with the current library and available memory.";
+        WorkspaceTabs.SelectedItem=CinematicTab;return null;
+    }
     public event EventHandler? SelectedResourceChanged;
     public ResourceIdentity? SelectedIdentity => (Rows.SelectedItem as AnimationResourceChoice)?.Identity;
     public string? SelectedLabel => (Rows.SelectedItem as AnimationResourceChoice)?.Label;
