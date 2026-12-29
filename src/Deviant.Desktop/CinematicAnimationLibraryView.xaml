@@ -2,7 +2,7 @@
  <DockPanel Margin="12">
   <StackPanel DockPanel.Dock="Top" Margin="0,0,0,14">
    <TextBlock Text="Cinematic animations" FontSize="22" FontWeight="SemiBold"/>
-   <TextBlock Text="Choose a character or model, find an animation by its stored name, then preview it or export animated FBX." TextWrapping="Wrap" Margin="0,4,0,10"/>
+   <TextBlock Text="Choose a character, model, or animated object, find an animation by its stored name, then preview it or export animated FBX." TextWrapping="Wrap" Margin="0,4,0,10"/>
    <WrapPanel>
     <Button x:Name="FindAnimations" Content="Find animations" IsEnabled="False" Click="FindAnimations_Click" Margin="0,0,8,0"/>
     <Button x:Name="CancelOperation" Content="Cancel" IsEnabled="False" Click="CancelOperation_Click"/>
@@ -21,7 +21,7 @@
    <Grid.ColumnDefinitions><ColumnDefinition Width="290" MinWidth="180" MaxWidth="500"/><ColumnDefinition Width="8"/><ColumnDefinition Width="*"/></Grid.ColumnDefinitions>
    <DockPanel>
     <StackPanel DockPanel.Dock="Top" Margin="0,0,0,6">
-     <TextBlock Text="1. Character / model" FontWeight="SemiBold" FontSize="15"/>
+     <TextBlock Text="1. Character / model / object" FontWeight="SemiBold" FontSize="15"/>
      <TextBlock Text="Search model name" Margin="0,4,0,0"/><TextBox x:Name="ModelSearch" TextChanged="ModelSearch_Changed" Margin="0,6,0,0" AutomationProperties.Name="Search character or model" ToolTip="Search the stored character and model names"/><CheckBox x:Name="IncludeAliases" Content="Include other role names" Checked="Aliases_Changed" Unchecked="Aliases_Changed" Margin="0,5,0,0"/>
     </StackPanel>
     <ListBox x:Name="Models" DisplayMemberPath="DisplayLabel" SelectionChanged="ModelChanged" ScrollViewer.CanContentScroll="True" VirtualizingPanel.IsVirtualizing="True" VirtualizingPanel.VirtualizationMode="Recycling" AutomationProperties.Name="Character or model"/>

@@ -9,18 +9,47 @@ public sealed partial class NativeRigidItemAnimationSession
 {
     private sealed record SampledRigidFrame(double Time,SourceTransform[] Matrices,Vector3[] Translation,Vector3[] Scale,Quaternion[] Rotation,Vector3[] Euler);
 
+    /// <summary>Retained strict sampled rigid tracks; owns their memory charge through export.</summary>
+    public sealed class RigidFbxInputs : IDisposable
+    {
+        private List<IDisposable>? reservations;
+        private FbxRigidAnimationExportInput? animation;
+        internal RigidFbxInputs(FbxRigidAnimationExportInput animation,List<IDisposable> reservations)
+        {this.animation=animation;this.reservations=reservations;}
+        public FbxRigidAnimationExportInput Animation=>animation??throw new ObjectDisposedException(nameof(RigidFbxInputs));
+        public void Dispose()
+        {
+            var leases=Interlocked.Exchange(ref reservations,null);if(leases is null)return;
+            animation=null;for(int i=leases.Count-1;i>=0;i--)leases[i].Dispose();
+        }
+    }
+
     public async Task<FbxGeometryExportReport> ExportFbxAsync(string destination,FbxGeometryExportOptions? options=null,
         NativeAnimationFbxSamplingOptions? sampling=null,CancellationToken token=default)
+    {
+        using var prepared=await CreateFbxInputsAsync(sampling,token).ConfigureAwait(false);
+        var decoded=new DecodeResult<GeometryAsset>(Geometry,Catalog,Revision,container.SourceExtents,[],[],[],new Dictionary<string,string>());
+        var input=new FbxModelExportInput(decoded,new(Catalog,"rigid-item-source-hierarchy"),MemoryBudget.Reserve)
+        {
+            ValidateGeometrySourceRevision=ValidateSourceAsync,RigidAnimation=prepared.Animation,CoordinateMetadata=FbxCoordinateMetadataPolicy.PreserveSourceNumbers
+        };
+        token.ThrowIfCancellationRequested();
+        return await new FbxGeometryExporter().ExportAsync(input,Path.GetDirectoryName(source.IndexPath)!,destination,
+            options??new FbxGeometryExportOptions(),token).ConfigureAwait(false);
+    }
+
+    public async Task<RigidFbxInputs> CreateFbxInputsAsync(NativeAnimationFbxSamplingOptions? sampling=null,CancellationToken token=default)
     {
         ObjectDisposedException.ThrowIf(disposed,this);token.ThrowIfCancellationRequested();
         sampling??=new();
         if(sampling.MaximumKeys is <2 or >2_000_000||!double.IsFinite(sampling.MaximumSamplesPerSecond)||sampling.MaximumSamplesPerSecond is <30 or >1920||
             !Positive(sampling.MaximumTranslationError)||!Positive(sampling.MaximumScaleError)||!Positive(sampling.MaximumRotationErrorRadians))
             throw new ArgumentOutOfRangeException(nameof(sampling));
+        await ValidateSourceAsync(token).ConfigureAwait(false);
         var tracked=nodes.Select((n,i)=>(n,i)).Where(p=>p.n.Track is not null).ToArray();
         if(tracked.Length==0)throw new InvalidDataException("No exact rigid animated nodes.");
         int maximumFrames=sampling.MaximumKeys/tracked.Length;var frames=new SortedDictionary<double,SampledRigidFrame>();
-        var reservations=new List<IDisposable>();double duration=Duration;
+        var reservations=new List<IDisposable>();double duration=Duration;string lastMismatch="";
         try
         {
             var times=new SortedSet<double>{0,duration};
@@ -29,34 +58,24 @@ public sealed partial class NativeRigidItemAnimationSession
                 double t=i*(double)samples.Timing.Period;if(t<duration)times.Add(t);
                 if(times.Count>maximumFrames)throw new InvalidDataException("RigidAnimationFbxKeyLimit");
             }
-            SampledRigidFrame? prior=null;
+            SampledRigidFrame? prior=null;Vector3[]? priorEuler=null;
+            // Match the same chronological continuity used by the FBX writer.
+            // Subdivide using each already emitted endpoint, not independent
+            // canonical branches which can fail later at accumulated turns.
             foreach(var t in times)
             {
-                var frame=Retain(t);if(prior is not null)Refine(prior,frame,0);prior=frame;
-            }
-            // Match the final sequential Euler branch choices used by the existing FBX writer.
-            SampledRigidFrame? before=null;Vector3[]? priorEuler=null;
-            foreach(var frame in frames.Values)
-            {
-                token.ThrowIfCancellationRequested();
-                var e=frame.Euler.Select((v,i)=>priorEuler is null?v:FbxEulerContinuity.NearestEquivalent(v,priorEuler[i])).ToArray();
-                if(before is not null&&!SegmentMatches(before,frame,priorEuler,e))throw new InvalidDataException("RigidAnimationFbxInterpolationTolerance");
-                before=frame;priorEuler=e;
+                var frame=Retain(t);
+                priorEuler=prior is null?frame.Euler.ToArray():Refine(prior,frame,priorEuler!,0);
+                prior=frame;
             }
             var tracks=tracked.Select((p,i)=>new FbxNodeAnimationTrack(p.n.Key,Array.AsReadOnly(frames.Values
                 .Select(frame=>new FbxJointAnimationKey(frame.Time,frame.Matrices[i])).ToArray()))).ToArray();
             var animation=new FbxRigidAnimationExportInput(Clip,Revision,ClipName,Catalog,Revision,duration,tracks,ValidateSourceAsync);
-            var decoded=new DecodeResult<GeometryAsset>(Geometry,Catalog,Revision,container.SourceExtents,[],[],[],new Dictionary<string,string>());
-            var input=new FbxModelExportInput(decoded,new(Catalog,"rigid-item-source-hierarchy"),MemoryBudget.Reserve)
-            {
-                ValidateGeometrySourceRevision=ValidateSourceAsync,RigidAnimation=animation,CoordinateMetadata=FbxCoordinateMetadataPolicy.PreserveSourceNumbers
-            };
+            await ValidateSourceAsync(token).ConfigureAwait(false);
             token.ThrowIfCancellationRequested();
-            return await new FbxGeometryExporter().ExportAsync(input,Path.GetDirectoryName(source.IndexPath)!,destination,
-                options??new FbxGeometryExportOptions(),token).ConfigureAwait(false);
+            return new RigidFbxInputs(animation,reservations);
         }
-        finally{for(int i=reservations.Count-1;i>=0;i--)reservations[i].Dispose();}
-
+        catch{for(int i=reservations.Count-1;i>=0;i--)reservations[i].Dispose();throw;}
         SampledRigidFrame Retain(double t)
         {
             if(frames.TryGetValue(t,out var prior))return prior;
@@ -84,28 +103,41 @@ public sealed partial class NativeRigidItemAnimationSession
             }
             return new(t,matrices,move,scale,rot,euler);
         }
-        bool SegmentMatches(SampledRigidFrame a,SampledRigidFrame b,Vector3[]? startEuler=null,Vector3[]? endEuler=null)
+        bool SegmentMatches(SampledRigidFrame a,SampledRigidFrame b,Vector3[] startEuler,Vector3[] endEuler)
         {
             token.ThrowIfCancellationRequested();
-            foreach(double fraction in new[]{.25,.5,.75})
+            for(int step=1;step<16;step++)
             {
+                double fraction=step/16d;
                 var c=Sample(a.Time+(b.Time-a.Time)*fraction);
                 for(int i=0;i<tracked.Length;i++)
                 {
-                    var e=Vector3.Lerp(startEuler?[i]??a.Euler[i],endEuler?[i]??FbxEulerContinuity.NearestEquivalent(b.Euler[i],a.Euler[i]),(float)fraction);
-                    if(FbxEulerContinuity.RotationError(FbxEulerContinuity.ToRotation(e),c.Rotation[i])>sampling.MaximumRotationErrorRadians||
-                        Vector3.Distance(Vector3.Lerp(a.Translation[i],b.Translation[i],(float)fraction),c.Translation[i])>sampling.MaximumTranslationError||
-                        Vector3.Distance(Vector3.Lerp(a.Scale[i],b.Scale[i],(float)fraction),c.Scale[i])>sampling.MaximumScaleError)return false;
+                    var rotation=FbxEulerContinuity.InterpolateRotation(startEuler[i],endEuler[i],fraction);
+                    double re=FbxEulerContinuity.RotationError(rotation,c.Rotation[i]);
+                    double te=Vector3.Distance(Vector3.Lerp(a.Translation[i],b.Translation[i],(float)fraction),c.Translation[i]);
+                    double se=Vector3.Distance(Vector3.Lerp(a.Scale[i],b.Scale[i],(float)fraction),c.Scale[i]);
+                    const double interpolationSafetyMargin=.95;
+                    if(!double.IsFinite(re)||!double.IsFinite(te)||!double.IsFinite(se)||
+                        re>sampling.MaximumRotationErrorRadians*interpolationSafetyMargin||
+                        te>sampling.MaximumTranslationError*interpolationSafetyMargin||
+                        se>sampling.MaximumScaleError*interpolationSafetyMargin)
+                    {
+                        lastMismatch=FormattableString.Invariant($"node {tracked[i].n.Key}, seconds {a.Time:G9}..{b.Time:G9}, fraction {fraction:G3}, rotation {re:G9} rad, translation {te:G9}, scale {se:G9}; refinement guard 95% of tolerance");
+                        return false;
+                    }
                 }
             }
             return true;
         }
-        void Refine(SampledRigidFrame a,SampledRigidFrame b,int depth)
+        Vector3[] Refine(SampledRigidFrame a,SampledRigidFrame b,Vector3[] startEuler,int depth)
         {
-            if(SegmentMatches(a,b))return;
+            var endEuler=b.Euler.Select((v,i)=>FbxEulerContinuity.NearestEquivalent(v,startEuler[i])).ToArray();
+            if(SegmentMatches(a,b,startEuler,endEuler))return endEuler;
             if(depth>=16||b.Time-a.Time<=1d/sampling.MaximumSamplesPerSecond)
-                throw new InvalidDataException("RigidAnimationFbxInterpolationTolerance");
-            var m=Retain((a.Time+b.Time)/2);Refine(a,m,depth+1);Refine(m,b,depth+1);
+                throw new InvalidDataException("RigidAnimationFbxInterpolationTolerance: "+lastMismatch);
+            var m=Retain((a.Time+b.Time)/2);
+            var middleEuler=Refine(a,m,startEuler,depth+1);
+            return Refine(m,b,middleEuler,depth+1);
         }
     }
     private static bool Positive(double value)=>double.IsFinite(value)&&value>0;

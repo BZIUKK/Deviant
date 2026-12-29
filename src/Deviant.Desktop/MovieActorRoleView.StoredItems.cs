@@ -1,6 +1,9 @@
 using System.Windows;
 using System.Windows.Controls;
 using Deviant.Browser;
+using Deviant.Export.Models;
+using Microsoft.Win32;
+using System.IO;
 
 namespace Deviant.Desktop;
 
@@ -22,31 +25,74 @@ public partial class MovieActorRoleView
     private void UpdateStoredItemButton()
     {
         if(PreviewStoredItem is null||StoredItemChoice is null)return;
-        PreviewStoredItem.IsEnabled=cancellation is null&&bulkMode&&StoredItemChoice.SelectedItem is ItemChoice item&&
+        PreviewStoredItem.IsEnabled=cancellation is null&&!authoredActionActive&&!itemWindowProcessing&&bulkMode&&StoredItemChoice.SelectedItem is ItemChoice item&&
             NativeRigidItemAnimationSession.CanAttempt(item.Link);
         PreviewStoredItem.ToolTip=PreviewStoredItem.IsEnabled?"Validate exact source hierarchy and full inline motion before preview.":
             "Select one stored target with complete unique standalone node-track metadata; unsupported links remain inspectable.";
     }
     private void StoredItemChoice_Changed(object sender,SelectionChangedEventArgs e)=>UpdateStoredItemButton();
-    public async Task<NativeRigidItemAnimationSession> OpenSelectedRigidItemAsync(CancellationToken token=default)
+    public Task<NativeRigidItemAnimationSession> OpenSelectedRigidItemAsync(CancellationToken token=default)
     {
-        if(!bulkMode||bulkIndex is not {} index||snapshot is not {} source||budget is not {} memory||
-            RoleRows.SelectedItem is not BulkRow row||StoredItemChoice.SelectedItem is not ItemChoice choice||
-            !NativeRigidItemAnimationSession.CanAttempt(choice.Link)||cancellation is not null)
+        if(!bulkMode||RoleRows.SelectedItem is not BulkRow row||StoredItemChoice.SelectedItem is not ItemChoice choice)
             throw new InvalidOperationException("Select one supported, exact stored item target.");
+        return OpenRigidItemCoreAsync(row.Evidence,choice.Link,()=>ReferenceEquals((RoleRows.SelectedItem as BulkRow)?.Evidence,row.Evidence)&&
+            ReferenceEquals((StoredItemChoice.SelectedItem as ItemChoice)?.Link,choice.Link),token);
+    }
+    private async Task<NativeRigidItemAnimationSession> OpenRigidItemCoreAsync(CinematicActionReference action,CinematicStoredItemLink item,
+        Func<bool>? selectionStillCurrent,CancellationToken token)
+    {
+        if(bulkIndex is not {} index||snapshot is not {} source||budget is not {} memory||
+            !NativeRigidItemAnimationSession.CanAttempt(item)||cancellation is not null||authoredActionActive||itemWindowProcessing)
+            throw new InvalidOperationException("Selected animated object is unavailable; refresh animations.");
         var own=cancellation=CancellationTokenSource.CreateLinkedTokenSource(token);long current=generation;
-        UpdateButtons();RoleStatus.Text="Validating exact item hierarchy, geometry and inline clip.";
-        var task=Task.Run(()=>NativeRigidItemAnimationSession.OpenAsync(source,index,row.Evidence,choice.Link,memory,own.Token),own.Token);
+        UpdateButtons();RoleStatus.Text="Validating the selected object's exact geometry and motion.";
+        var task=Task.Run(()=>NativeRigidItemAnimationSession.OpenAsync(source,index,action,item,memory,own.Token),own.Token);
         active.Add(task);NativeRigidItemAnimationSession? candidate=null;
         try
         {
             candidate=await task;own.Token.ThrowIfCancellationRequested();
-            if(current!=generation||!ReferenceEquals(snapshot,source)||!ReferenceEquals((RoleRows.SelectedItem as BulkRow)?.Evidence,row.Evidence)||
-                !ReferenceEquals((StoredItemChoice.SelectedItem as ItemChoice)?.Link,choice.Link))throw new OperationCanceledException(own.Token);
-            RoleStatus.Text="Exact source-space rigid animation validated. Scene-relative placement remains unknown; geometry-only preview.";
+            if(current!=generation||!ReferenceEquals(snapshot,source)||!ReferenceEquals(bulkIndex,index)||
+                selectionStillCurrent is not null&&!selectionStillCurrent())throw new OperationCanceledException(own.Token);
+            RoleStatus.Text="Exact isolated object motion validated. Full scene placement and material textures are not included.";
             var result=candidate;candidate=null;return result;
         }
         finally{candidate?.Dispose();active.Remove(task);if(current==generation){cancellation=null;UpdateButtons();}own.Dispose();}
+    }
+
+    /// <summary>Optional presenter for a host or headless fixture. The exact native session
+    /// is always opened first; the presenter cannot substitute a different model or clip.</summary>
+    public Func<NativeRigidItemAnimationSession,bool,CancellationToken,Task>? LibraryRigidItemPresenter{get;set;}
+    public async Task RunLibraryRigidItemAsync(CinematicActionReference action,CinematicStoredItemLink item,bool export,CancellationToken token=default,Window? owner=null)
+    {
+        NativeRigidItemAnimationSession? session=null;long current=generation;bool presentationOwned=false;
+        try
+        {
+            session=await OpenRigidItemCoreAsync(action,item,null,token);token.ThrowIfCancellationRequested();
+            presentationOwned=itemWindowProcessing=true;UpdateButtons();
+            if(LibraryRigidItemPresenter is {} presenter)
+                await presenter(session,export,token);
+            else if(export)
+            {
+                var name=string.Concat((session.StoredLabel+"-"+session.ClipName).Select(c=>Path.GetInvalidFileNameChars().Contains(c)?'_':c));
+                if(name.Length>150)name=name[..150];
+                var dialog=new SaveFileDialog{Filter="FBX model (*.fbx)|*.fbx",FileName=name+"-animated.fbx",AddExtension=true,DefaultExt=".fbx",OverwritePrompt=true};
+                if((owner is null?dialog.ShowDialog():dialog.ShowDialog(owner))!=true)throw new OperationCanceledException(token);
+                RoleStatus.Text="Exporting exact animated object FBX.";
+                var retained=session;
+                await Task.Run(()=>retained.ExportFbxAsync(dialog.FileName,new(Overwrite:true,MediaPackaging:FbxMediaPackaging.Embedded),token:token),token);
+            }
+            else
+            {
+                using var window=new RigidItemPreviewWindow(session);if(owner is not null)window.Owner=owner;session=null;
+                window.ProcessingChanged+=(_,_)=>itemWindowProcessing=window.IsProcessing;
+                window.ShowDialog();
+            }
+            token.ThrowIfCancellationRequested();
+            if(current==generation)RoleStatus.Text=export?"Animated object FBX complete.":"Exact isolated object animation preview complete.";
+        }
+        catch(OperationCanceledException){if(current==generation)RoleStatus.Text="Object animation operation cancelled.";throw;}
+        catch(Exception error){if(current==generation)RoleStatus.Text="Object animation unavailable: "+error.Message;throw;}
+        finally{if(presentationOwned)itemWindowProcessing=false;session?.Dispose();if(current==generation)UpdateButtons();}
     }
     private async void PreviewStoredItem_Click(object sender,RoutedEventArgs e)
     {

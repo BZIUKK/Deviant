@@ -283,12 +283,15 @@ public sealed partial class NativeMaterialReader
         bool ratioWriter = false;
         var highlightSwitch = HighlightSwitch(layout.ScalarConstants);
         var conflicting = new HashSet<string>(StringComparer.Ordinal);
-        var forwardedSources = new Dictionary<List<Token>, bool>();
+        var forwardedSources = new Dictionary<List<Token>, (bool Forwarded, bool Saturated)>();
         bool ForwardsOpacity(List<Token> source, List<Token> main, string result)
         {
             if (!forwardedSources.TryGetValue(source, out var forwarded))
-                forwardedSources[source] = forwarded = ForwardsPixelOpacity(source, main, result, token);
-            return forwarded;
+                {
+                var accepted = ForwardsPixelOpacity(source, main, result, token, out var saturated);
+                forwardedSources[source] = forwarded = (accepted, accepted && saturated);
+            }
+            return forwarded.Forwarded;
         }
 
         var preferPixelCoverage = sources.Any(source =>
@@ -375,6 +378,8 @@ public sealed partial class NativeMaterialReader
             var localColor = FindOutput(values, "baseColor", "bcbaseColor", "diffuseColor", "color");
             var localOpacity = directPixelAlpha || forwardedOpacity || discardConsumesAlpha
                 ? FindOutput(values, "transparency") : consumesTransparency || testsTransparency || zeroAlphaCoverage ? transparencyOpacity : Value.Unknown;
+            if (forwardedOpacity && forwardedSources[source.Tokens].Saturated)
+                localOpacity = PureCall("saturate", [localOpacity]);
             var localCutoff = discardConsumesAlpha ? FindOutput(values, "alphaTestValue") : testsTransparency ? transparencyCutoff : Value.Unknown;
             var selectedCoverage = !preferPixelCoverage || directPixelAlpha || forwardedOpacity || consumesTransparency || zeroAlphaCoverage;
             var terminal = ReadTerminalOutput(source.Tokens, main, body, resultVariable, values, identityCalls, source.Source);

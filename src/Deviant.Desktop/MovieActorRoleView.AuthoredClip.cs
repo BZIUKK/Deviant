@@ -13,7 +13,7 @@ public partial class MovieActorRoleView
         RoleRows.IsEnabled=RoleFilter.IsEnabled=BulkEvidenceFilter.IsEnabled=BulkSort.IsEnabled=BulkDescending.IsEnabled=!authoredActionActive;
         if(authoredActionActive){IndexAll.IsEnabled=FindSelected.IsEnabled=ReadScripts.IsEnabled=OpenClip.IsEnabled=IndexRegistryRoles.IsEnabled=IndexRigCompatibility.IsEnabled=BulkPrevious.IsEnabled=BulkNext.IsEnabled=false;}
         else if(bulkMode){BulkPrevious.IsEnabled=page>0;BulkNext.IsEnabled=(page+1)*BulkPageSize<matches.Length;}
-        bool available=!authoredActionActive&&cancellation is null&&bulkMode&&AuthoredClipProvider is not null&&RoleRows.SelectedItem is BulkRow row&&AuthoredCinematicClipRequest.CanAttempt(row.Registry,row.RigCompatibility);
+        bool available=!authoredActionActive&&!itemWindowProcessing&&cancellation is null&&bulkMode&&AuthoredClipProvider is not null&&RoleRows.SelectedItem is BulkRow row&&AuthoredCinematicClipRequest.CanAttempt(row.Registry,row.RigCompatibility);
         PreviewAuthoredClip.IsEnabled=ExportAuthoredClip.IsEnabled=available;
         PreviewAuthoredClip.ToolTip=available?"Validate the exact authored variant and full inline motion before opening isolated preview.":"Requires exact authored catalog, matching nonroot keys and qualified root/track metadata. Unsupported profiles remain inspectable.";
         ExportAuthoredClip.ToolTip="Opens the exact variant and validates actual preview, then attempts bounded animated FBX sampling. Export may be rejected if the strict interpolation profile cannot be represented.";
@@ -28,7 +28,7 @@ public partial class MovieActorRoleView
     }
     public async Task RunLibraryAuthoredAsync(CinematicActionReference action,bool export,CancellationToken token=default)
     {
-        if(authoredActionActive||cancellation is not null||snapshot is not {} source||bulkIndex is not {} cinematic||registryRoleIndex is not {} registry||rigCompatibilityIndex is not {} compatibility||
+        if(authoredActionActive||itemWindowProcessing||cancellation is not null||snapshot is not {} source||bulkIndex is not {} cinematic||registryRoleIndex is not {} registry||rigCompatibilityIndex is not {} compatibility||
             AuthoredClipProvider is not {} provider||!AuthoredCinematicClipRequest.CanAttempt(registry.ForAction(action),compatibility.ForAction(action,registry)))throw new InvalidOperationException("Selected animation is no longer available; refresh animations.");
         long current=generation;using var own=CancellationTokenSource.CreateLinkedTokenSource(token);authoredActionCancellation=own;
         authoredActionActive=true;UpdateButtons();RoleStatus.Text="Validating the exact authored clip and model source before preview.";

@@ -29,6 +29,15 @@ internal static class Program
         await task;
         return (IDisposable)Get(task, "Result");
     }
+    static (bool Qualified,bool Saturated) ForwardedOpacity(string text)
+    {
+        var type=typeof(NativeMaterialReader);
+        var tokens=type.GetMethod("Lex",Flags)!.Invoke(null,[text,CancellationToken.None])!;
+        var main=type.GetMethod("Function",Flags)!.Invoke(null,[tokens,"main"]);
+        if(main is null)return (false,false);
+        object?[] args=[tokens,main,"MaterialAttributes",CancellationToken.None,false];
+        return ((bool)type.GetMethod("ForwardsPixelOpacity",Flags)!.Invoke(null,args)!,(bool)args[4]!);
+    }
     [STAThread] static int Main(string[] args)
     {
         var dispatch = Dispatcher.CurrentDispatcher;
@@ -129,6 +138,35 @@ internal static class Program
             Check(!Suppressed(lease) && !Unavailable(lease), "newly available coverage texture retries correctly");
         service.ReleaseShaderBytecodeCache();
         Check(budget.UsedBytes==0,"fixture CPU leases released");
+        const string saturatedForward = """
+            layout(location=0) out vec4 out_color0;
+            layout(location=1) out vec4 out_color1;
+            float saturate(float value) {return isnan(value)?0.0:clamp(value,0.0,1.0);}
+            void ExportPixel(vec3 fColor,float fOpacity,vec2 fScreenCoord) {
+                out_color0.rgb=fColor;out_color0.a=saturate(fOpacity);out_color1.r=0.0;
+            }
+            void main() {
+                S_MATERIAL_ATTRIBUTES MaterialAttributes=ComputeHypershade();
+                float fOpacity=saturate(MaterialAttributes.transparency);
+                vec3 vfColor=LightingResult.fSpecularLighting+(LightingResult.fDiffuseLighting*fOpacity.xxx)+(MaterialAttributes.emissiveColor*fEmissiveIntensity);
+                vfColor=(vfColor*vhFogColor.a)+(vhFogColor.rgb*fOpacity);
+                ExportPixel(vfColor,fOpacity,gl_FragCoord.xy);
+            }
+            """;
+        Check(ForwardedOpacity(saturatedForward)==(true,true),"exact native saturated forward alpha and auxiliary red flag qualified");
+        const string localShadow = "S_MATERIAL_ATTRIBUTES ComputeHypershade(){vec4 out_color0;MaterialAttributes.mayaNodeColor=out_color0;return MaterialAttributes;}";
+        Check(ForwardedOpacity(saturatedForward+localShadow)==(true,true),"exact local hypershade shadow cannot alter framebuffer alpha");
+        Check(!ForwardedOpacity(saturatedForward+localShadow.Replace("mayaNodeColor","transparency")).Qualified,"local shadow read into coverage not qualified");
+        Check(!ForwardedOpacity(saturatedForward+localShadow.Replace("vec4 out_color0;","vec4 out_color0;out_color0.a=0.3;")).Qualified,"extra output mutation refuses qualification");
+        foreach(var invalid in new[]{
+            saturatedForward.Replace("clamp(value,0.0,1.0)","clamp(value,0.0,0.5)"),
+            saturatedForward.Replace("out_color1.r=0.0","out_color1.a=fOpacity"),
+            saturatedForward.Replace("out_color0.a=saturate(fOpacity)","out_color0.a=1.0"),
+            saturatedForward.Replace("ExportPixel(vfColor,fOpacity","fOpacity=0.0;ExportPixel(vfColor,fOpacity"),
+            saturatedForward.Replace("float fOpacity=saturate","MaterialAttributes.transparency=1.0;float fOpacity=saturate"),
+            saturatedForward.Replace("vec3 vfColor=","UnknownBorrow(fOpacity);vec3 vfColor="),
+            saturatedForward+"void ExportPixel(vec3 color,float alpha,vec2 coord){out_color0.a=alpha;}"
+        }) Check(!ForwardedOpacity(invalid).Qualified,"modified native coverage path remains unsupported");
         Console.WriteLine($"SYNTHETIC checks={count}");
         if(args.Length==2) await Actual(args[0], args[1], service);
     }
@@ -148,6 +186,23 @@ internal static class Program
             if(result.Value is { } value)
                 Console.WriteLine($"PROCTEX {value.Identity.Key} output={value.OutputModeWord:X8} sampler={value.SamplerWord:X8} typed={value.TypedReference.NativeTypeWord}:{value.TypedReference.NativeIdWord} refs={string.Join(',',value.TextureReferences.Select(r=>$"{r.NativeTypeWord}:{r.NativeIdWord}"))} powerlen={value.PowerController.PayloadLengthWord} powerword={value.PowerController.RawValueWord:X8} speedlen={value.SpeedController.PayloadLengthWord} speedword={value.SpeedController.RawValueWord:X8}");
             else Console.WriteLine($"PROCTEX refusal {string.Join(',',result.Diagnostics)}");
+        }
+        if(Environment.GetEnvironmentVariable("DEVIANT_COVERAGE_METADATA_ONLY")=="1")
+        {
+            foreach(var problem in new (long ordinal,uint id)[]{(112446,75294),(124576,89905),(24321,75865),(106539,60503),(24913,43513),(15014,71714),(15014,76405),(15014,63918),(13161,48746),(13161,48760),(13481,90380),(13481,48678),(13481,90381),(13481,90382),(112829,69058),(15497,75746),(15497,75748),(15497,86983),(15497,86984),(15741,76883)})
+            {
+                using var source=await NativeContainerLease.OpenMetadataAsync(archive,new(archive.IndexContentId,problem.ordinal),budget,token,allowLargeData:true);
+                var frame=source.Directory.Objects.Single(f=>f.NativeType==2133&&f.NativeId==problem.id);
+                using var package=await NativeGpuReader.ReadAsync(source,frame.Identity,token);
+                var scan=StoredGlslReader.Scan(package.Decoded,token);
+                foreach(var glsl in scan.Sources)
+                {
+                    var text=glsl.Text!;
+                    var proof=ForwardedOpacity(text);
+                    Console.WriteLine($"COVERAGE {problem.ordinal}/{problem.id} region={glsl.RegionOrdinal} proof={proof} bytes={glsl.Utf8Bytes.Length} sha={glsl.Sha256}");
+                }
+            }
+            return;
         }
         if(Environment.GetEnvironmentVariable("DEVIANT_SCENE_METADATA_ONLY")=="1")
         foreach(var sample in new (long ordinal,uint id)[]{(15341,54843),(112446,75287),(124576,72480),(64909,85289),(124576,89905)})

@@ -25,19 +25,100 @@ if(args.Length>1&&args[1]=="--gates")
     try{using var clip=await NativeInlineAnimationClipSession.OpenAsync(source,id with{IndexContentId="foreign"},row.Id,budget,token:token);throw new InvalidOperationException("foreign revision accepted");}catch(InvalidDataException){Console.WriteLine("PASS foreign archive identity rejected");}
     if(budget.UsedBytes!=0)throw new InvalidOperationException("Negative gate memory leaked.");return;
 }
+if(args.Contains("--items"))
+{
+    using(var cinematic=await MovieCinematicBulkIndex.ReadAsync(source,budget,token:token))
+    {
+        var candidates=cinematic.Rows.Where(a=>!string.IsNullOrWhiteSpace(a.StoredActionName)&&a.ClipFrame.Qualified)
+            .SelectMany(a=>a.StoredItems.Where(NativeRigidItemAnimationSession.CanAttempt).Select(i=>(Action:a,Item:i))).ToArray();
+        var groups=candidates.GroupBy(x=>x.Item.Model.Catalog).OrderBy(g=>g.Key.Ordinal).ToArray();
+        Console.WriteLine($"Exact rigid named candidate usages {candidates.Length}, distinct model catalogs {groups.Length}");
+        int movingQualified=0,staticQualified=0,failedCatalogs=0;
+        foreach(var group in groups)
+        {
+            token.ThrowIfCancellationRequested();
+            var labels=string.Join(", ",group.Select(x=>x.Item.Target.StoredObjectLabel).Distinct(StringComparer.OrdinalIgnoreCase));
+            var matching=group.DistinctBy(x=>x.Action.Clip).OrderBy(x=>source.Records[(int)x.Action.Clip!.Ordinal].StoredSize).Take(3).ToArray();
+            bool movedAndExported=false,staticAndExported=false;
+            Console.WriteLine($"Rigid catalog {group.Key.Ordinal}: {labels}; {matching.Length} bounded exact candidates");
+            foreach(var chosen in matching)
+            {
+                try
+                {
+                    using var item=await NativeRigidItemAnimationSession.OpenAsync(source,cinematic,chosen.Action,chosen.Item,budget,token);
+                    var first=item.WorldPose(0,token);int changed=0,vertices=item.Geometry.Primitives.Sum(p=>p.Positions.Count),moving=0;
+                    for(int sampleIndex=1;sampleIndex<=8;sampleIndex++)
+                    {
+                        var later=item.WorldPose(item.Duration*sampleIndex/8,token);
+                        if(first.Length!=later.Length||first.Zip(later).Any(p=>!Finite(p.First)||!Finite(p.Second)))throw new InvalidDataException("Nonfinite rigid world pose.");
+                        moving=Math.Max(moving,first.Zip(later).Count(p=>p.First!=p.Second));
+                        int frameChanged=0;
+                        foreach(var primitive in item.Geometry.Primitives)
+                        {
+                            var a=item.PrimitiveWorld(primitive.Key,first);var b=item.PrimitiveWorld(primitive.Key,later);
+                            foreach(var p in primitive.Positions){var x=Vector3.Transform(p,a);var y=Vector3.Transform(p,b);if(!float.IsFinite(x.X)||!float.IsFinite(x.Y)||!float.IsFinite(x.Z)||!float.IsFinite(y.X)||!float.IsFinite(y.Y)||!float.IsFinite(y.Z))throw new InvalidDataException("Nonfinite rigid vertex.");if(Vector3.DistanceSquared(x,y)>1e-10)frameChanged++;}
+                        }
+                        changed=Math.Max(changed,frameChanged);
+                    }
+                    Console.WriteLine($"RIGID PREVIEW {item.StoredLabel} clip {item.Clip.Ordinal}: {moving}/{first.Length} moving nodes, {changed}/{vertices} changed vertices over nine samples.");
+                    using var export=await item.CreateFbxInputsAsync(token:token);
+                    if(export.Animation.Identity!=chosen.Action.Clip||export.Animation.GeometryIdentity!=chosen.Item.Model.Catalog||
+                       export.Animation.Tracks.Any(t=>t.Keys.Count<2||t.Keys.Any(k=>k.LocalTransform.Elements.Any(v=>!float.IsFinite(v)))))
+                        throw new InvalidDataException("Exact rigid export input mismatch.");
+                    ValidateRigidChannels(item,export.Animation,token);
+                    Console.WriteLine(JsonSerializer.Serialize(new{Rigid=true,Label=item.StoredLabel,item.ClipName,Catalog=item.Catalog.Ordinal,Clip=item.Clip.Ordinal,item.Duration,Nodes=first.Length,MovingNodes=moving,Vertices=vertices,ChangedVertices=changed,ExportTracks=export.Animation.Tracks.Count,ExportKeys=export.Animation.Tracks.Sum(t=>t.Keys.Count)}));
+                    if(moving>0&&changed>0){movedAndExported=true;break;}
+                    staticAndExported=true;
+                }
+                catch(InvalidDataException e){Console.WriteLine($"RIGID NOT QUALIFIED {chosen.Item.Target.StoredObjectLabel}, clip {chosen.Action.Clip?.Ordinal}: {e.Message}");}
+            }
+            if(movedAndExported)movingQualified++;else if(staticAndExported)staticQualified++;else failedCatalogs++;
+        }
+        if(groups.Length<10||movingQualified<7||movingQualified+staticQualified<9)throw new InvalidOperationException("Actual rigid catalog scope or moving baseline differed.");
+        Console.WriteLine($"RIGID actual catalog coverage {groups.Length}: nonconstant + strict inputs {movingQualified}; no movement observed at nine samples but strict inputs {staticQualified}; unqualified {failedCatalogs}");
+    }
+    if(budget.UsedBytes!=0)throw new InvalidOperationException("Rigid probe budget leaked.");
+    Console.WriteLine($"RIGID budget 0; peak {budget.PeakBytes}");return;
+}
+bool diverse=args.Contains("--diverse");
 var requests=new List<AuthoredCinematicClipRequest>();
+var sampledRoles=new Dictionary<ResourceIdentity,string>();
 using(var cinematic=await MovieCinematicBulkIndex.ReadAsync(source,budget,token:token))
 using(var registry=await CinematicRegistryRoleIndex.ReadAsync(source,cinematic,budget,token))
 using(var compatibility=await CinematicRigCompatibilityIndex.ReadAsync(source,cinematic,registry,budget,token))
 {
-    // Exact authored variants previously qualified from the registry catalog pair. Select by numeric identity,
-    // never by model/clip label proximity; only a bounded handful of shortest actual clips per variant.
-    foreach(uint catalog in new uint[]{819,1250,1613})
+    if(diverse)
     {
-        var rows=cinematic.Rows.Where(a=>a.Script.Ordinal==232195&&registry.ForAction(a)?.StoredCharacterCatalog?.CatalogId==catalog&&AuthoredCinematicClipRequest.CanAttempt(registry.ForAction(a),compatibility.ForAction(a,registry)))
-            .DistinctBy(a=>a.Clip).OrderBy(a=>source.Records[(int)a.Clip!.Ordinal].StoredSize).Take(5).ToArray();
-        Console.WriteLine($"CATALOG {catalog}: {rows.Length} exact attempt candidates");
-        requests.AddRange(rows.Select(a=>AuthoredCinematicClipRequest.Create(source,cinematic,registry,compatibility,a)));
+        // Names are only a stratified fixture selection criterion. Every chosen
+        // action still must pass the exact stored catalog/rig/clip identity gate.
+        var eligible=cinematic.Rows.Where(a=>!string.IsNullOrWhiteSpace(a.StoredActionName)&&AuthoredCinematicClipRequest.CanAttempt(registry.ForAction(a),compatibility.ForAction(a,registry)))
+            .Select(a=>(Action:a,Role:registry.ForAction(a)!)).ToArray();
+        Console.WriteLine($"Available exact named actions {eligible.Length:N0}; labels {eligible.Select(x=>x.Role.DeclarationLabel).Distinct(StringComparer.OrdinalIgnoreCase).Count():N0}");
+        foreach(var label in new[]{"Connor","Markus","Hank","Luther","Todd","Gun","Car"})
+        {
+            token.ThrowIfCancellationRequested();
+            var candidates=eligible.Where(x=>string.Equals(x.Role.DeclarationLabel,label,StringComparison.OrdinalIgnoreCase))
+                .GroupBy(x=>x.Role.Model!.Catalog!).OrderByDescending(g=>g.Select(x=>x.Action.Clip).Distinct().Count()).ThenBy(g=>g.Key.Ordinal).ToArray();
+            if(candidates.Length==0){Console.WriteLine($"Exact stored label '{label}' has no qualified named candidate");continue;}
+            var chosen=candidates.FirstOrDefault(g=>!sampledRoles.ContainsKey(g.Key));if(chosen is null)continue;
+            sampledRoles.Add(chosen.Key,label);
+            var sample=chosen.Select(x=>x.Action).DistinctBy(a=>a.Clip).OrderBy(a=>source.Records[(int)a.Clip!.Ordinal].StoredSize)
+                .Where(a=>source.Records[(int)a.Clip!.Ordinal].StoredSize>=4096).Take(3).ToArray();
+            Console.WriteLine($"LABEL {label}: exact catalog {chosen.Key.Ordinal}, {sample.Length} bounded clip candidates");
+            requests.AddRange(sample.Select(a=>AuthoredCinematicClipRequest.Create(source,cinematic,registry,compatibility,a)));
+        }
+    }
+    else
+    {
+        // Exact authored variants previously qualified from the registry catalog pair. Select by numeric identity,
+        // never by model/clip label proximity; only a bounded handful of shortest actual clips per variant.
+        foreach(uint catalog in new uint[]{819,1250,1613})
+        {
+            var rows=cinematic.Rows.Where(a=>a.Script.Ordinal==232195&&registry.ForAction(a)?.StoredCharacterCatalog?.CatalogId==catalog&&AuthoredCinematicClipRequest.CanAttempt(registry.ForAction(a),compatibility.ForAction(a,registry)))
+                .DistinctBy(a=>a.Clip).OrderBy(a=>source.Records[(int)a.Clip!.Ordinal].StoredSize).Take(5).ToArray();
+            Console.WriteLine($"CATALOG {catalog}: {rows.Length} exact attempt candidates");
+            requests.AddRange(rows.Select(a=>AuthoredCinematicClipRequest.Create(source,cinematic,registry,compatibility,a)));
+        }
     }
 }
 Console.WriteLine($"After compact indexes disposed: {budget.UsedBytes}");
@@ -65,15 +146,24 @@ foreach(var group in requests.GroupBy(r=>r.Catalog))
             var mesh=snapshot.Meshes.Values.Single();
             using var session=await CompatibleArchiveClipSession.OpenAsync(source,binding,mesh,request.Selector,budget,token);
             var mid=session.Binding.Timing.Duration/2;
+            bool inPlace=true;
             var first=session.Binding.GlobalPose(0,true,token);var second=session.Binding.GlobalPose(mid,true,token);
             if(first.Length!=second.Length||first.Zip(second).Any(p=>!Finite(p.First)||!Finite(p.Second)))throw new InvalidDataException("Nonfinite authored preview joint matrix.");
             int moving=first.Zip(second).Count(p=>p.First!=p.Second);
-            using var f0=session.CreateFrame(0,true,token);using var fm=session.CreateFrame(mid,true,token);
+            if(moving==0&&diverse)
+            {
+                // The ordinary character view defaults to in-place; a prop's
+                // authored motion may reside entirely in the owner track.
+                var rootA=session.Binding.RootLocalAt(0);var rootB=session.Binding.RootLocalAt(mid);
+                if(rootA!=rootB){inPlace=false;first=session.Binding.GlobalPose(0,false,token);second=session.Binding.GlobalPose(mid,false,token);moving=first.Zip(second).Count(p=>p.First!=p.Second);}
+            }
+            if(first.Zip(second).Any(p=>!Finite(p.First)||!Finite(p.Second)))throw new InvalidDataException("Nonfinite authored owner-motion pose.");
+            using var f0=session.CreateFrame(0,inPlace,token);using var fm=session.CreateFrame(mid,inPlace,token);
             int changed=0;long vertices=0;
             foreach(var (k,p) in f0.Primitives){var q=fm.Primitives[k];if(p.Positions.Count!=q.Positions.Count)throw new InvalidDataException("Preview vertex count changed.");vertices+=p.Positions.Count;for(int i=0;i<p.Positions.Count;i++){var a=p.Positions[i];var b=q.Positions[i];if(!float.IsFinite(a.X)||!float.IsFinite(a.Y)||!float.IsFinite(a.Z)||!float.IsFinite(b.X)||!float.IsFinite(b.Y)||!float.IsFinite(b.Z))throw new InvalidDataException("Nonfinite authored preview vertex.");if(a!=b)changed++;}}
-            if(moving==0||changed==0)throw new InvalidDataException("No observed nonconstant authored preview.");
+            if(moving==0||changed==0)throw new InvalidDataException("No observed nonconstant authored preview, including owner motion.");
             uint catalogId=request.Role.StoredCharacterCatalog!.CatalogId;previews.Add(catalogId);
-            Console.WriteLine(JsonSerializer.Serialize(new{Preview=true,Catalog=catalogId,Clip=request.Clip.Ordinal,Model=request.Evidence.Pair.Container.Ordinal,Duration=session.Binding.Timing.Duration,MovingJoints=moving,Joints=first.Length,Vertices=vertices,ChangedVertices=changed}));
+            Console.WriteLine(JsonSerializer.Serialize(new{Preview=true,Catalog=catalogId,Clip=request.Clip.Ordinal,Model=request.Evidence.Pair.Container.Ordinal,Duration=session.Binding.Timing.Duration,InPlace=inPlace,MovingJoints=moving,Joints=first.Length,Vertices=vertices,ChangedVertices=changed}));
             if(session.Descriptor.Identity!=request.Clip||session.Binding.SkeletonIdentity!=request.SourceRig||session.Selector.InlineSha256 is null)throw new InvalidDataException("Preview exact source identity mismatch.");
             try
             {
@@ -84,16 +174,18 @@ foreach(var group in requests.GroupBy(r=>r.Catalog))
             try
             {
             using var exported=await session.CreateFbxInputsAsync(request.ExportClipName,token);
-            Console.WriteLine(JsonSerializer.Serialize(new{Catalog=request.Role.StoredCharacterCatalog!.CatalogId,request.Clip.Ordinal,Model=request.Evidence.Pair.Container.Ordinal,Skeleton=request.SourceRig.MemberPath,Duration=session.Binding.Timing.Duration,MovingJoints=moving,Joints=first.Length,Vertices=vertices,ChangedVertices=changed,ExportClipName=request.ExportClipName,ExportJoints=exported.Skeleton.Joints.Count,SelectorSHA=session.Selector.InlineSha256}));
-            if(catalogId==1613) ValidateIndependentChannels(session.Binding, exported.Animation, token);
+            Console.WriteLine(JsonSerializer.Serialize(new{Catalog=request.Role.StoredCharacterCatalog!.CatalogId,request.Clip.Ordinal,Model=request.Evidence.Pair.Container.Ordinal,Skeleton=request.SourceRig.MemberPath,Duration=session.Binding.Timing.Duration,InPlace=inPlace,MovingJoints=moving,Joints=first.Length,Vertices=vertices,ChangedVertices=changed,ExportClipName=request.ExportClipName,ExportJoints=exported.Skeleton.Joints.Count,SelectorSHA=session.Selector.InlineSha256}));
+            if(catalogId==1613||diverse&&session.Binding.Joints.Count<=32) ValidateIndependentChannels(session.Binding, exported.Animation, token);
             exports.Add(catalogId);success++;break;
             }catch(InvalidDataException e){exportFailures.Add((catalogId,request.Clip.Ordinal,e.Message));Console.WriteLine($"EXPORT NOT QUALIFIED catalog {catalogId}, clip {request.Clip.Ordinal}: {e.Message}");}
         }
         catch(Exception e)when(e is InvalidDataException or IOException or InvalidOperationException or Deviant.Core.ArchiveException){Console.WriteLine($"FAILED catalog {request.Role.StoredCharacterCatalog!.CatalogId} clip {request.Clip.Ordinal}: {e.Message}");}
     }
 }
-Console.WriteLine($"PREVIEW VARIANTS {previews.Count}/3; EXPORT INPUT VARIANTS {exports.Count}/3; budget {budget.UsedBytes}, peak {budget.PeakBytes}");
-if(!previews.SetEquals(new uint[]{819,1250,1613})||!exports.SetEquals(new uint[]{819,1250,1613})||!exportFailures.Any(e=>e.Catalog==819&&e.Clip==232209&&e.Error.StartsWith("AnimationFbxInterpolationTolerance: ",StringComparison.Ordinal)))throw new InvalidOperationException("Authored actual preview/export scope differed.");
+int expectedVariants=requests.Select(r=>r.Catalog).Distinct().Count();
+Console.WriteLine($"PREVIEW VARIANTS {previews.Count}/{expectedVariants}; EXPORT INPUT VARIANTS {exports.Count}/{expectedVariants}; budget {budget.UsedBytes}, peak {budget.PeakBytes}");
+if(!diverse&&(!previews.SetEquals(new uint[]{819,1250,1613})||!exports.SetEquals(new uint[]{819,1250,1613})||!exportFailures.Any(e=>e.Catalog==819&&e.Clip==232209&&e.Error.StartsWith("AnimationFbxInterpolationTolerance: ",StringComparison.Ordinal))))throw new InvalidOperationException("Authored actual preview/export scope differed.");
+if(diverse&&(expectedVariants<6||previews.Count<6||exports.Count<6))throw new InvalidOperationException("Diverse actual variant baseline regressed.");
 if(budget.UsedBytes!=0)throw new InvalidOperationException("Budget leaked.");
 static bool Finite(Matrix4x4 m)=>new[]{m.M11,m.M12,m.M13,m.M14,m.M21,m.M22,m.M23,m.M24,m.M31,m.M32,m.M33,m.M34,m.M41,m.M42,m.M43,m.M44}.All(float.IsFinite);
 
@@ -159,4 +251,59 @@ static void ValidateIndependentChannels(NativeAnimationRigBinding binding,FbxAni
     var limits=new NativeAnimationFbxSamplingOptions();
     if(maxRot>limits.MaximumRotationErrorRadians||maxTrans>limits.MaximumTranslationError||maxScale>limits.MaximumScaleError)
         throw new InvalidDataException("Independent channel readback exceeds unchanged tolerances.");
+}
+static void ValidateRigidChannels(NativeRigidItemAnimationSession item,FbxRigidAnimationExportInput input,CancellationToken token)
+{
+    var tracks=input.Tracks;var nodeMap=item.Geometry.Nodes.Select((n,i)=>(n.Key,i)).ToDictionary(x=>x.Key,x=>x.i,StringComparer.Ordinal);
+    var indices=tracks.Select(t=>nodeMap[t.NodeKey]).ToArray();int count=tracks[0].Keys.Count;
+    if(tracks.Any(t=>t.Keys.Count!=count))throw new InvalidDataException("Rigid readback track times differ.");
+    var prior=new (Vector3 T,Vector3 S,Vector3 E)[tracks.Count];
+    double maxRot=0,maxTrans=0,maxScale=0;long checks=0;
+    for(int k=0;k<count;k++)
+    {
+        token.ThrowIfCancellationRequested();
+        var current=new (Vector3 T,Vector3 S,Vector3 E)[tracks.Count];double time=tracks[0].Keys[k].TimeSeconds;
+        for(int j=0;j<tracks.Count;j++)
+        {
+            var key=tracks[j].Keys[k];if(key.TimeSeconds!=time)throw new InvalidDataException("Rigid readback time mismatch.");
+            var e=key.LocalTransform.Elements;
+            var m=new Matrix4x4(e[0],e[1],e[2],e[3],e[4],e[5],e[6],e[7],e[8],e[9],e[10],e[11],e[12],e[13],e[14],e[15]);
+            if(!Matrix4x4.Decompose(m,out var s,out var q,out var t))throw new InvalidDataException("Rigid readback decomposition.");
+            var xyz=FbxEulerContinuity.ToCanonicalXyz(Quaternion.Normalize(q));
+            if(k>0)xyz=FbxEulerContinuity.NearestEquivalent(xyz,prior[j].E);
+            current[j]=(t,s,xyz);
+        }
+        if(k>0)
+        {
+            double before=tracks[0].Keys[k-1].TimeSeconds;
+            foreach(double frac in Enumerable.Range(0,18).Select(i=>i==0?0d:i==17?1d:(2*i-1)/32d))
+            {
+                var locals=item.LocalPose(before+(time-before)*frac,token);
+                for(int j=0;j<tracks.Count;j++)
+                {
+                    if(!Matrix4x4.Decompose(locals[indices[j]],out var s,out var q,out var t))throw new InvalidDataException("Rigid native readback decomposition.");
+                    var a=prior[j];var b=current[j];
+                    double x=(a.E.X+(b.E.X-(double)a.E.X)*frac)*Math.PI/180;
+                    double y=(a.E.Y+(b.E.Y-(double)a.E.Y)*frac)*Math.PI/180;
+                    double z=(a.E.Z+(b.E.Z-(double)a.E.Z)*frac)*Math.PI/180;
+                    double sx=Math.Sin(x),cx=Math.Cos(x),sy=Math.Sin(y),cy=Math.Cos(y),sz=Math.Sin(z),cz=Math.Cos(z);
+                    double qx=q.X,qy=q.Y,qz=q.Z,qw=q.W,n=qx*qx+qy*qy+qz*qz+qw*qw;
+                    double[] stored=[cy*cz,cy*sz,-sy,sx*sy*cz-cx*sz,sx*sy*sz+cx*cz,sx*cy,cx*sy*cz+sx*sz,cx*sy*sz-sx*cz,cx*cy];
+                    double[] actual=[1-2*(qy*qy+qz*qz)/n,2*(qx*qy+qz*qw)/n,2*(qx*qz-qy*qw)/n,
+                        2*(qx*qy-qz*qw)/n,1-2*(qx*qx+qz*qz)/n,2*(qy*qz+qx*qw)/n,
+                        2*(qx*qz+qy*qw)/n,2*(qy*qz-qx*qw)/n,1-2*(qx*qx+qy*qy)/n];
+                    double sum=0;for(int lane=0;lane<9;lane++){double d=stored[lane]-actual[lane];sum+=d*d;}
+                    double r=2*Math.Asin(Math.Clamp(Math.Sqrt(sum/8),0,1));
+                    double te=Vector3.Distance(Vector3.Lerp(a.T,b.T,(float)frac),t),se=Vector3.Distance(Vector3.Lerp(a.S,b.S,(float)frac),s);
+                    if(!double.IsFinite(r)||!double.IsFinite(te)||!double.IsFinite(se))throw new InvalidDataException("Nonfinite independent rigid channel readback.");
+                    maxRot=Math.Max(maxRot,r);maxTrans=Math.Max(maxTrans,te);maxScale=Math.Max(maxScale,se);checks++;
+                }
+            }
+        }
+        prior=current;
+    }
+    var limits=new NativeAnimationFbxSamplingOptions();
+    Console.WriteLine($"RIGID INDEPENDENT CHANNELS {checks} comparisons; max rotation {maxRot:R}; translation {maxTrans:R}; scale {maxScale:R}");
+    if(maxRot>limits.MaximumRotationErrorRadians||maxTrans>limits.MaximumTranslationError||maxScale>limits.MaximumScaleError)
+        throw new InvalidDataException("Independent rigid readback exceeds unchanged tolerance.");
 }

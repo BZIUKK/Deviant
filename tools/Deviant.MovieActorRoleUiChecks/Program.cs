@@ -62,6 +62,32 @@ class Program
     if(!library.ActivityStatus.Contains("QA unsupported motion profile"))throw new Exception("Simple preview failure hidden.");
     view.ScriptRoles.AuthoredClipProvider=null;
     animSearch.Text="no-such-animation-qa";if(animationBox.Items.Count!=0||preview.IsEnabled||export.IsEnabled)throw new Exception("No-match selection remained actionable.");
+    var objects=library.ModelChoices.Where(m=>m.IsRigid).ToArray();
+    if(objects.Length<3||objects.Any(m=>m.Clips.Any(c=>c.Item is null||!NativeRigidItemAnimationSession.CanAttempt(c.Item))))
+      throw new Exception("Ordinary library omitted exact animated objects or exposed unsupported links.");
+    var broomModel=objects.Single(m=>m.Container.Ordinal==33237&&m.Clips.Any(c=>c.Action.Clip?.Ordinal==33627));
+    var broomClip=broomModel.Clips.First(c=>c.Action.Clip?.Ordinal==33627);
+    modelSearch.Text="Broom";if(!modelBox.Items.Contains(broomModel)||!broomModel.DisplayLabel.Contains("object"))throw new Exception("Animated object name search/display failed.");
+    modelBox.SelectedItem=broomModel;animSearch.Text=broomClip.Name;animationBox.SelectedItem=broomClip;
+    var rigidCalls=0;
+    view.ScriptRoles.LibraryRigidItemPresenter=async(session,isExport,token)=>{
+       if(session.Catalog!=broomModel.Catalog||session.Clip!=broomClip.Action.Clip||session.ClipName!=broomClip.Name)throw new Exception("Ordinary object action changed exact native identity.");
+       var before=session.WorldPose(0,token);var after=session.WorldPose(session.Duration/2,token);
+       if(before.Length!=5||before.Zip(after).All(p=>p.First==p.Second))throw new Exception("Actual Broom did not move.");
+       if(isExport){using var inputs=await session.CreateFbxInputsAsync(token:token);if(inputs.Animation.Identity!=session.Clip||inputs.Animation.GeometryIdentity!=session.Catalog||inputs.Animation.Tracks.Count!=2)throw new Exception("Exact rigid export inputs changed.");}
+       rigidCalls++;
+    };
+    if(!preview.IsEnabled||!export.IsEnabled)throw new Exception("Ordinary object actions were disabled despite exact link.");
+    preview.RaiseEvent(new RoutedEventArgs(Button.ClickEvent));while(library.IsProcessing)await Task.Delay(20);
+    export.RaiseEvent(new RoutedEventArgs(Button.ClickEvent));while(library.IsProcessing)await Task.Delay(20);
+    if(rigidCalls!=2)throw new Exception("Ordinary object preview/export route failed: "+library.ActivityStatus);
+    using(var canceled=new CancellationTokenSource())
+    {
+      canceled.Cancel();
+      try{await view.ScriptRoles.RunLibraryRigidItemAsync(broomClip.Action,broomClip.Item!,false,canceled.Token);throw new Exception("Canceled object selection accepted.");}
+      catch(OperationCanceledException){}
+    }
+    Console.WriteLine($"PASS ordinary animated objects: {objects.Length} exact distinct models / {objects.Sum(m=>m.Clips.Count)} named clip choices, actual Broom preview/export inputs through direct controls.");
     tabs.SelectedItem=view.FindName("NamedGameplayTab");var graph=view.GameplayGraph;
     if(((Expander)graph.FindName("AssignmentExpander")).IsExpanded||((DataGridTextColumn)graph.FindName("GraphColumn")).Visibility!=Visibility.Collapsed)
         throw new Exception("Gameplay research exposed by default.");
