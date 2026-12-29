@@ -92,6 +92,61 @@ internal static class Program
         catch (TargetInvocationException e) when (e.InnerException is InvalidOperationException inner &&
             inner.Message.Contains("skipped invalid geometry", StringComparison.Ordinal))
         { Check(true, "explicit full scene export refusal"); }
+        var top = (Button)view.FindName("TopContinueLoad")!;
+        var bottom = (Button)view.FindName("BottomContinueLoad")!;
+        var topCancel = (Button)view.FindName("TopDeclineLoad")!;
+        var bottomCancel = (Button)view.FindName("BottomDeclineLoad")!;
+        var overlay = (FrameworkElement)view.FindName("ViewportLoadingOverlay")!;
+        var topPanel = (FrameworkElement)view.FindName("LargeLoadDecisionPanel")!;
+        var bottomPanel = (FrameworkElement)view.FindName("BottomLoadDecisionPanel")!;
+        var confirmMethod = type.GetMethod("ConfirmLargeDataAsync", flags)!;
+        void Pump(Task task)
+        {
+            var frame = new System.Windows.Threading.DispatcherFrame();
+            _ = task.ContinueWith(_ => frame.Continue = false, TaskScheduler.Default);
+            System.Windows.Threading.Dispatcher.PushFrame(frame);
+        }
+        System.Threading.SynchronizationContext.SetSynchronizationContext(
+            new System.Windows.Threading.DispatcherSynchronizationContext(System.Windows.Threading.Dispatcher.CurrentDispatcher));
+        type.GetField("renderLoadingActive", flags)!.SetValue(view, true);
+        var accept = (Task<bool>)confirmMethod.Invoke(view, ["Continue current progress?", CancellationToken.None, false])!;
+        Check(topPanel.Visibility == Visibility.Visible && bottomPanel.Visibility == Visibility.Visible &&
+            overlay.IsHitTestVisible && Equals(top.Content, bottom.Content) && top.IsEnabled && bottom.IsEnabled,
+            "top and inline continue share visible enabled decision");
+        bottom.RaiseEvent(new RoutedEventArgs(Button.ClickEvent, bottom));
+        Check(!top.IsEnabled && !bottom.IsEnabled && !topCancel.IsEnabled && !bottomCancel.IsEnabled,
+            "one click disables both decision surfaces");
+        Pump(accept); Check(accept.GetAwaiter().GetResult() &&
+            topPanel.Visibility == Visibility.Collapsed && bottomPanel.Visibility == Visibility.Collapsed && !overlay.IsHitTestVisible,
+            "inline continue resolves and dismisses both panels");
+        var decline = (Task<bool>)confirmMethod.Invoke(view, ["Restart loading?", CancellationToken.None, true])!;
+        Check(Equals(top.Content, "Restart loading") && Equals(bottom.Content, "Restart loading"), "nonresumable action honestly labeled restart");
+        topCancel.RaiseEvent(new RoutedEventArgs(Button.ClickEvent, topCancel));
+        Pump(decline); Check(!decline.GetAwaiter().GetResult(), "top cancel resolves same decision");
+        using var cancelled = new CancellationTokenSource();
+        var aborted = (Task<bool>)confirmMethod.Invoke(view, ["Continue?", cancelled.Token, false])!;
+        cancelled.Cancel(); Pump(aborted);
+        Check(aborted.IsCanceled && topPanel.Visibility == Visibility.Collapsed && bottomPanel.Visibility == Visibility.Collapsed,
+            "cancellation dismisses both decisions");
+        type.GetField("renderLoadingActive", flags)!.SetValue(view, false);
+        var hardError = new Deviant.Core.ArchiveException("AssetMemoryLimit", "fixture hard cap");
+        hardError.Data["MemoryAdmission"] = new AssetMemoryAdmission("fixture", 1, 2L*1024*1024*1024,
+            2L*1024*1024*1024, new Dictionary<string,long>());
+        var mayRestart = type.GetMethod("CanRestartWithLargerLimit", BindingFlags.NonPublic | BindingFlags.Static)!;
+        Check(!(bool)mayRestart.Invoke(null, [hardError])!, "hard 2GiB cap does not prompt for impossible restart");
+        using var provisional = new RenderAssetSnapshot(snapshot.Revision, snapshot.Meshes, snapshot.Occurrences, snapshot.Materials,
+            snapshot.Region, [], snapshot.Hierarchy, snapshot.Coverage, snapshot.SourceExtents, budget)
+        { IncompletePreviewReason = "Asset memory limit reached (2048 MiB). Preview incomplete" };
+        type.GetField("renderSnapshot", flags)!.SetValue(view, provisional);
+        type.GetMethod("UpdateRenderedCount", flags)!.Invoke(view, null);
+        Check(status.Text.Contains("Preview incomplete", StringComparison.Ordinal) &&
+            (string?)type.GetMethod("SettledActivityStage", flags)!.Invoke(view, null) == "Asset memory limit reached",
+            "memory-limited provisional preview distinct from invalid mesh skips");
+        arguments[0] = provisional; arguments[3] = false;
+        try { selector.Invoke(null, arguments); throw new InvalidOperationException("unverified preview export accepted"); }
+        catch (TargetInvocationException e) when (e.InnerException is InvalidOperationException inner &&
+            inner.Message.Contains("provisional scene preview", StringComparison.Ordinal))
+        { Check(true, "hard-limit preview is not exportable"); }
         type.GetField("renderSnapshot", flags)!.SetValue(view, null);
         app.Shutdown();
         Console.WriteLine($"{checks} checks passed");

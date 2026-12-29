@@ -97,8 +97,8 @@
     <StackPanel x:Name="LargeLoadDecisionPanel" Visibility="Collapsed" Margin="8" Grid.Row="0">
      <TextBlock x:Name="LargeLoadMessage" TextWrapping="Wrap"/>
      <StackPanel Orientation="Horizontal" Margin="0,8,0,0">
-      <Button Content="Continue loading" Click="ContinueLargeLoad_Click"/>
-      <Button Content="Cancel" Click="DeclineLargeLoad_Click"/>
+      <Button x:Name="TopContinueLoad" Content="Continue loading" Click="ContinueLargeLoad_Click"/>
+      <Button x:Name="TopDeclineLoad" Content="Cancel" Click="DeclineLargeLoad_Click"/>
      </StackPanel>
     </StackPanel>
     <local:AssetViewport x:Name="SceneViewport" Grid.Row="1"/>
@@ -121,6 +121,10 @@
        <ProgressBar x:Name="ViewportLoadingProgress" Height="8" Minimum="0" Maximum="1" IsIndeterminate="True" Margin="0,0,0,8"/>
        <TextBlock x:Name="ViewportLoadingStage" Foreground="#DFE6EF" TextAlignment="Center" TextWrapping="Wrap"/>
        <TextBlock x:Name="ViewportLoadingCount" Foreground="#DFE6EF" TextAlignment="Center" Margin="0,6,0,0" Visibility="Collapsed"/>
+       <StackPanel x:Name="BottomLoadDecisionPanel" Visibility="Collapsed" Orientation="Horizontal" HorizontalAlignment="Center" Margin="0,8,0,0">
+        <Button x:Name="BottomContinueLoad" Content="Continue loading" Click="ContinueLargeLoad_Click"/>
+        <Button x:Name="BottomDeclineLoad" Content="Cancel" Click="DeclineLargeLoad_Click"/>
+       </StackPanel>
       </StackPanel>
      </Grid>
     </Grid>

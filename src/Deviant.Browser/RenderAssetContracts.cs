@@ -103,6 +103,8 @@ public sealed record SceneRenderRequest(SceneLoadedSection Section, ResourceIden
 {
     public int MaximumPreviewDimension { get; init; } = 1024;
     public bool AllowLargeData { get; init; }
+    /// <summary>Optional foreground approval for a resumable in-place large scene load.</summary>
+    public Func<string, CancellationToken, Task<bool>>? ContinueLargeLoadAsync { get; init; }
 }
 
 /// <summary>A shared geometry/material result retained while scene or individual-model views use it.</summary>
@@ -144,6 +146,8 @@ public sealed class RenderAssetSnapshot : IDisposable
     public IReadOnlyDictionary<ResourceIdentity, RenderMaterial> Materials { get; }
     public bool HasIncompleteMaterials { get; }
     public bool HasSkippedGeometry => Issues.Any(issue => issue.SkippedGeometryKey is not null);
+    /// <summary>A viewport-only result not fully source-verified or exportable.</summary>
+    public string? IncompletePreviewReason { get; init; }
     internal bool CanReuseMaterials { get; }
     public GeometryBounds Region { get; }
     public IReadOnlyList<RenderIssue> Issues { get; }

@@ -80,7 +80,7 @@ public sealed class SceneRenderSession : IAsyncDisposable
         {
             var scene = await Task.Run(() => LoadCoreAsync(request, progress, linked.Token, geometryReady), linked.Token).ConfigureAwait(false);
             scene.MipSource = models;
-            scene.AllowLargeMipSources = request.AllowLargeData;
+            scene.AllowLargeMipSources |= request.AllowLargeData;
             return scene;
         }
         finally { loadGate.Release(); }
@@ -235,8 +235,8 @@ public sealed class SceneRenderSession : IAsyncDisposable
         System.Runtime.ExceptionServices.ExceptionDispatchInfo? failure = null;
         var scheduled = new Dictionary<(string Container, string Catalog), HashSet<MeshSelection>>();
         long lastPublication = 0;
-        int selectionLimit = request.AllowLargeData ? NativeModelSession.MaximumLargeSelections : NativeModelSession.MaximumSelections;
-        if (request.AllowLargeData) resources.Add(budget.AllowLargeSceneLoad());
+        var continuation = new SceneLoadContinuation(request, budget, resources, workToken);
+        using var admission = budget.UseAdmission(continuation.CanAsk ? continuation.TryApproveMemory : null);
         var geometryWorkers = Enumerable.Range(0, 2).Select(_ => Task.Run(() => GuardAsync(PrepareGeometryAsync))).ToArray();
         var materialWorkers = Enumerable.Range(0, 6).Select(_ => Task.Run(() => GuardAsync(PrepareMaterialsAsync))).ToArray();
         try
@@ -262,7 +262,7 @@ public sealed class SceneRenderSession : IAsyncDisposable
                 };
                 try { await geometryQueue.Writer.WriteAsync(queued, jobToken).ConfigureAwait(false); }
                 catch { queued.Dispose(); throw; }
-            }).ConfigureAwait(false);
+            }, continuation: continuation).ConfigureAwait(false);
             geometryQueue.Writer.TryComplete();
             await Task.WhenAll(geometryWorkers).ConfigureAwait(false);
             await PublishAsync(layout.SourceExtents, force: true).ConfigureAwait(false);
@@ -280,10 +280,14 @@ public sealed class SceneRenderSession : IAsyncDisposable
                 $"{row.MeshIdentity.Key}/group/{row.GroupIndex}", row.World, row.Bounds, row.InstancePath)
                 { NativeFlags = row.NativeFlags, SourceVisible = (row.NativeFlags & 1) != 0 }).ToArray();
             var distinctExtents = sourceExtents.DistinctBy(row => (row.RelativeSource, row.Offset, row.Length, row.PayloadSha256)).ToArray();
-            long verificationLimit = request.AllowLargeData ? MaximumLargeSourceVerificationBytes :
-                request.Scope == SceneRenderScope.Scene ? 2L * 1024 * 1024 * 1024 : SourceExtentVerifier.DefaultMaximumBytes;
-            int extentLimit = request.AllowLargeData ? SourceExtentVerifier.MaximumLargeExtentCount : SourceExtentVerifier.MaximumExtentCount;
-            if (distinctExtents.Length > extentLimit || distinctExtents.Sum(row => row.Length) > verificationLimit)
+            long extentBytes = distinctExtents.Sum(row => row.Length);
+            long ordinaryVerificationLimit = request.Scope == SceneRenderScope.Scene
+                ? 2L * 1024 * 1024 * 1024 : SourceExtentVerifier.DefaultMaximumBytes;
+            if (!continuation.IsApproved && (distinctExtents.Length > SourceExtentVerifier.MaximumExtentCount || extentBytes > ordinaryVerificationLimit))
+                await continuation.AskAsync("The remaining source verification exceeds the ordinary scene limit.").ConfigureAwait(false);
+            long verificationLimit = continuation.IsApproved ? MaximumLargeSourceVerificationBytes : ordinaryVerificationLimit;
+            int extentLimit = continuation.IsApproved ? SourceExtentVerifier.MaximumLargeExtentCount : SourceExtentVerifier.MaximumExtentCount;
+            if (distinctExtents.Length > extentLimit || extentBytes > verificationLimit)
                 throw new ArchiveException("SceneVerificationLimit", "Scene source verification exceeds its limit.");
             resources.Add(await new SourceExtentVerifier().AcquireAsync(snapshot, distinctExtents, workToken,
                 maximumBytes: verificationLimit, maximumExtentCount: extentLimit).ConfigureAwait(false));
@@ -295,7 +299,8 @@ public sealed class SceneRenderSession : IAsyncDisposable
             var hierarchy = layout.Hierarchy.Select(node => node.OccurrenceKey is { } key && skippedOccurrences.Contains(key)
                 ? node with { OccurrenceKey = null, Label = node.Label + " (invalid geometry skipped)" } : node).ToArray();
             return new(Revision, meshes, occurrences, materials, region, issues, hierarchy,
-                layout.Coverage with { RenderedParts = renderedParts }, distinctExtents, budget, [resources]);
+                layout.Coverage with { RenderedParts = renderedParts }, distinctExtents, budget, [resources])
+            { AllowLargeMipSources = continuation.IsApproved };
         }
         catch
         {
@@ -327,8 +332,10 @@ public sealed class SceneRenderSession : IAsyncDisposable
                 NativeContainerLease? container = null; NativeModelBatch? geometry = null;
                 try
                 {
-                    container = await NativeContainerLease.OpenMetadataAsync(snapshot, packet.Metadata.ContainerLeaseIdentity, budget,
-                        workToken, allowLargeData: request.AllowLargeData).ConfigureAwait(false);
+                    container = await OpenSceneMetadataAsync(packet.Metadata.ContainerLeaseIdentity, continuation, workToken).ConfigureAwait(false);
+                    if (!continuation.IsApproved && packet.Metadata.Selections.Count > NativeModelSession.MaximumSelections)
+                        await continuation.AskAsync("The remaining mesh selections exceed the ordinary scene limit.").ConfigureAwait(false);
+                    int selectionLimit = continuation.IsApproved ? NativeModelSession.MaximumLargeSelections : NativeModelSession.MaximumSelections;
                     geometry = await models.LoadGeometryAsync(container, packet.Metadata.CatalogIdentity,
                         packet.Metadata.Selections.Select(row => new NativeModelSelection(row.MeshIdentity, row.GroupIndex)).ToArray(),
                         progress, workToken, dimension, selectionLimit).ConfigureAwait(false);
@@ -380,12 +387,27 @@ public sealed class SceneRenderSession : IAsyncDisposable
                     new Dictionary<ResourceIdentity, RenderMaterial>(), region, [], hierarchy,
                     new(occurrences.Length, occurrences.Length, 0, 0, 0, 0), extents, budget, [resources.AcquireLease()]);
                 sourceSession.Session.EnsureCurrent();
-                await geometryReady(slice, workToken).ConfigureAwait(false);
+                // Viewport callbacks can execute on the UI dispatcher. Never carry
+                // the synchronous background admission handler across that boundary.
+                using (budget.UseAdmission(null))
+                    await geometryReady(slice, workToken).ConfigureAwait(false);
                 lastPublication = System.Diagnostics.Stopwatch.GetTimestamp();
             }
             finally { publicationGate.Release(); }
         }
     }
+    private async Task<NativeContainerLease> OpenSceneMetadataAsync(ResourceIdentity identity,
+        SceneLoadContinuation continuation, CancellationToken token)
+    {
+        bool large = continuation.IsApproved;
+        try { return await NativeContainerLease.OpenMetadataAsync(snapshot, identity, budget, token, large).ConfigureAwait(false); }
+        catch (ArchiveException error) when (!large && error.Code is "NativeContainerLimit" or "NativePayloadLimit")
+        {
+            if (!await continuation.AskAsync(error.Message).ConfigureAwait(false)) throw;
+            return await NativeContainerLease.OpenMetadataAsync(snapshot, identity, budget, token, true).ConfigureAwait(false);
+        }
+    }
+
     private static int MaterialPreviewDimension(SceneRenderRequest request)
     {
         if (request.MaximumPreviewDimension is < 1 or > 4096)
@@ -406,7 +428,7 @@ public sealed class SceneRenderSession : IAsyncDisposable
     private async Task<SceneLayoutData> ReadLayoutAsync(SceneRenderRequest request,
         IProgress<RenderLoadProgress>? progress, CancellationToken token, bool boundsOnly = false,
         Func<LayoutPublication, CancellationToken, Task>? publishLayout = null,
-        SceneMetadataLeaseCache? metadataCache = null)
+        SceneMetadataLeaseCache? metadataCache = null, SceneLoadContinuation? continuation = null)
     {
         using var timing = AssetLoadDiagnostics.Measure("SceneLayout", request.Section.Descriptor.Identity.Key);
         ValidateRequest(request);
@@ -414,7 +436,7 @@ public sealed class SceneRenderSession : IAsyncDisposable
         var graphLimit = boundsOnly ? request.AllowLargeData ? 512L * 1024 * 1024 : 32L * 1024 * 1024
             : request.AllowLargeData ? 512L * 1024 * 1024
             : request.Scope == SceneRenderScope.Scene ? 2 * MaximumGraphBytes : MaximumGraphBytes;
-        using var graphMemory = new SceneGraphMemory(budget, graphLimit);
+        using var graphMemory = new SceneGraphMemory(budget, graphLimit, continuation);
         TrackGraph(1024 * 1024);
         TrackGraph(section.Objects.Sum(frame => (long)frame.RawPayload.Length + frame.RawHeader.Length + 1024));
         var issues = new List<RenderIssue>();
@@ -423,7 +445,15 @@ public sealed class SceneRenderSession : IAsyncDisposable
         var hierarchy = new Dictionary<string, RenderHierarchyNode>(StringComparer.Ordinal);
         var work = new List<ContainerMetadata>();
         var traversedContainers = 0; var catalogInstanceCount = 0;
-        var catalogInstanceLimit = request.AllowLargeData ? MaximumLargeCatalogOccurrences : MaximumCatalogOccurrences;
+        async Task CheckCatalogLimitAsync()
+        {
+            if (catalogInstanceCount > MaximumLargeCatalogOccurrences)
+                throw new ArchiveException("SceneInstanceLimit", "The scene exceeds the catalog instance limit.");
+            if (catalogInstanceCount <= MaximumCatalogOccurrences || request.AllowLargeData) return;
+            if (continuation is not null && await continuation.AskAsync("The remaining catalog instances exceed the ordinary scene limit.").ConfigureAwait(false)
+                && catalogInstanceCount <= MaximumLargeCatalogOccurrences) return;
+            throw new ArchiveException("SceneInstanceLimit", "The scene exceeds the catalog instance limit.");
+        }
         var pending = new Queue<CatalogWork>();
         var testedOccurrences = 0; var outsideOccurrences = 0;
         TrackGraph(checked(section.CatalogInstances.Count * 32L + request.Section.Result.Extents.Count * 256L));
@@ -445,8 +475,7 @@ public sealed class SceneRenderSession : IAsyncDisposable
                 if (companion is null)
                 { AddIssue(issues, new(firstContainer, "CatalogCompanionMissing", "The selected catalog has no unique type-29 companion.")); continue; }
                 catalogInstanceCount++;
-                if (catalogInstanceCount > catalogInstanceLimit)
-                    throw new ArchiveException("SceneInstanceLimit", "The scene exceeds the catalog instance limit.");
+                await CheckCatalogLimitAsync().ConfigureAwait(false);
                 TrackGraph(4096L + root.InstanceName.Length * 2L);
                 pending.Enqueue(new(companion, firstContainer, branchNode.Identity, branchWorld,
                     [root.Identity], [companion], 0, root.InstanceName));
@@ -470,8 +499,9 @@ public sealed class SceneRenderSession : IAsyncDisposable
             {
                 lease = metadataCache is not null
                     ? await metadataCache.AcquireAsync(item.Container, token).ConfigureAwait(false)
-                    : OwnMetadata(await NativeContainerLease.OpenMetadataAsync(snapshot, item.Container, budget, token,
-                        allowLargeData: request.AllowLargeData).ConfigureAwait(false));
+                    : OwnMetadata(await (continuation is not null
+                        ? OpenSceneMetadataAsync(item.Container, continuation, token)
+                        : NativeContainerLease.OpenMetadataAsync(snapshot, item.Container, budget, token, request.AllowLargeData)).ConfigureAwait(false));
             }
             catch (ArchiveException error) when (IsWorkloadLimit(error) || metadataCache is not null && error.Code == "SourceChanged") { throw; }
             catch (Exception error) when (error is ArchiveException or IOException or InvalidDataException)
@@ -487,9 +517,10 @@ public sealed class SceneRenderSession : IAsyncDisposable
                 // A single root can fan out into thousands of catalogs. Ask before
                 // streaming its children instead of losing the first uploads and
                 // the user's camera when the ordinary budget fills mid-scene.
-                if (request.Scope == SceneRenderScope.Scene && !request.AllowLargeData && !boundsOnly &&
+                if (request.Scope == SceneRenderScope.Scene && !request.AllowLargeData && continuation?.IsApproved != true && !boundsOnly &&
                     publishLayout is not null && budget.MaximumBytes <= AssetMemoryBudget.DefaultMaximumBytes &&
-                    metadata.NestedCatalogs.Count >= MaximumCatalogOccurrences / 4)
+                    metadata.NestedCatalogs.Count >= MaximumCatalogOccurrences / 4 &&
+                    (continuation is null || !await continuation.AskAsync("This branch references at least 1,024 nested catalogs.").ConfigureAwait(false)))
                     throw new ArchiveException("SceneLargeBranch", "This branch references at least 1,024 nested catalogs.");
                 if (metadata.Selections.Count > 0) work.Add(metadata with { NestedCatalogs = [] });
                 if (publishLayout is not null && metadata.Selections.Count > 0)
@@ -500,8 +531,7 @@ public sealed class SceneRenderSession : IAsyncDisposable
                 TrackGraph(checked(metadata.SourceExtents.Count * 256L));
                 sourceExtents.AddRange(metadata.SourceExtents);
                 catalogInstanceCount += metadata.NestedCatalogs.Count;
-                if (catalogInstanceCount > catalogInstanceLimit)
-                    throw new ArchiveException("SceneInstanceLimit", "The scene exceeds the catalog instance limit.");
+                await CheckCatalogLimitAsync().ConfigureAwait(false);
                 using var referenceScratch = ReserveGraphScratch(checked(64L * 1024 + lease.Directory.Objects.Count * 1024L));
                 var nativeResolver = new NativeReferenceResolver(lease.Directory);
                 foreach (var nested in metadata.NestedCatalogs)
@@ -730,7 +760,7 @@ public sealed class SceneRenderSession : IAsyncDisposable
             parentKey = key;
         }
     }
-    private sealed class SceneGraphMemory(AssetMemoryBudget budget, long limit) : IDisposable
+    private sealed class SceneGraphMemory(AssetMemoryBudget budget, long limit, SceneLoadContinuation? continuation) : IDisposable
     {
         private RenderResourceGroup? retained = new();
         private readonly List<Scratch> scratchReservations = [];
@@ -768,8 +798,11 @@ public sealed class SceneRenderSession : IAsyncDisposable
 
         private void Check(long bytes)
         {
-            if (bytes < 0 || bytes > limit - Bytes - scratchBytes)
-                throw new ArchiveException("SceneGraphLimit", "The scene graph exceeds its memory limit.");
+            long effectiveLimit = continuation?.IsApproved == true ? 512L * 1024 * 1024 : limit;
+            if (bytes >= 0 && bytes <= effectiveLimit - Bytes - scratchBytes) return;
+            if (bytes >= 0 && bytes <= 512L * 1024 * 1024 - Bytes - scratchBytes &&
+                continuation?.TryApprove("The remaining scene graph exceeds the ordinary memory limit.") == true) return;
+            throw new ArchiveException("SceneGraphLimit", "The scene graph exceeds its memory limit.");
         }
 
         public void Dispose()

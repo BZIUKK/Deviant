@@ -13,6 +13,24 @@ public sealed class AssetMemoryBudget
     private long maximumBytes;
     private int extendedLimitLeases;
     private long normalMaximumBytes;
+    // Scoped to the background scene operation's execution context, never global.
+    private readonly AsyncLocal<Func<AssetMemoryAdmission, bool>?> admission = new();
+
+    internal IDisposable UseAdmission(Func<AssetMemoryAdmission, bool>? handler)
+    {
+        var previous = admission.Value;
+        admission.Value = handler;
+        return new AdmissionScope(this, previous);
+    }
+
+    private sealed class AdmissionScope(AssetMemoryBudget owner, Func<AssetMemoryAdmission, bool>? previous) : IDisposable
+    {
+        private AssetMemoryBudget? current = owner;
+        public void Dispose()
+        {
+            if (Interlocked.Exchange(ref current, null) is { } budget) budget.admission.Value = previous;
+        }
+    }
 
     public AssetMemoryBudget(long maximumBytes = DefaultMaximumBytes)
     {
@@ -34,19 +52,27 @@ public sealed class AssetMemoryBudget
     {
         ArgumentException.ThrowIfNullOrWhiteSpace(category);
         if (bytes < 0) throw new ArgumentOutOfRangeException(nameof(bytes));
-        lock (sync)
+        for (int attempt = 0; ; attempt++)
         {
-            if (bytes > maximumBytes - used)
+            AssetMemoryAdmission denied;
+            lock (sync)
             {
-                var error = new ArchiveException("AssetMemoryLimit", $"The {category} exceeds the asset memory limit.");
-                error.Data["MemoryAdmission"] = new AssetMemoryAdmission(category, bytes, used, maximumBytes,
+                if (bytes <= maximumBytes - used)
+                {
+                    used += bytes;
+                    if (bytes > 0) categoryUsage[category] = checked(categoryUsage.GetValueOrDefault(category) + bytes);
+                    peak = Math.Max(peak, used);
+                    return new Reservation(this, bytes, category);
+                }
+                denied = new(category, bytes, used, maximumBytes,
                     new Dictionary<string, long>(categoryUsage, StringComparer.Ordinal));
-                throw error;
             }
-            used += bytes;
-            if (bytes > 0) categoryUsage[category] = checked(categoryUsage.GetValueOrDefault(category) + bytes);
-            peak = Math.Max(peak, used);
-            return new Reservation(this, bytes, category);
+            // Never wait while holding the budget lock. A single accepted admission
+            // retries the same reservation, not the enclosing decode or scene.
+            if (attempt == 0 && admission.Value is { } ask && ask(denied)) continue;
+            var error = new ArchiveException("AssetMemoryLimit", $"The {category} exceeds the asset memory limit.");
+            error.Data["MemoryAdmission"] = denied;
+            throw error;
         }
     }
 

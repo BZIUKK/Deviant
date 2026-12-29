@@ -93,6 +93,8 @@ public partial class SceneView
         if (!exportTask.IsCompleted) throw new InvalidOperationException("An export is already running.");
         var provider = GeometryExportProvider ?? throw new InvalidOperationException("FBX export is unavailable.");
         var current = renderSnapshot ?? throw new InvalidOperationException("Load a scene first.");
+        if (current.IncompletePreviewReason is not null && !allRegions)
+            throw new InvalidOperationException("The provisional scene preview is incomplete. Load a smaller verified region before exporting.");
         using var retained = current.AcquireLease();
         using var own = CancellationTokenSource.CreateLinkedTokenSource(token, lifetime.Token);
         exportCancellation = own; exportActive = true; exportProgress = null;
@@ -171,6 +173,8 @@ public partial class SceneView
     private static RenderMeshSelection[] ResolveGeometryExportChoices(RenderAssetSnapshot source,
         IEnumerable<RenderMeshSelection> selection, bool entire, bool allRegions, bool includeHidden, Func<string, bool> isVisible)
     {
+        if (source.IncompletePreviewReason is not null)
+            throw new InvalidOperationException("The provisional scene preview is incomplete. Load a smaller verified region before exporting.");
         if (allRegions && source.HasSkippedGeometry)
             throw new InvalidOperationException("The full scene has skipped invalid geometry. Export the loaded valid geometry instead.");
         var selected = selection.ToArray();

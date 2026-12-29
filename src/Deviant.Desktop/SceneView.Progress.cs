@@ -1,6 +1,7 @@
 using System.Windows;
 using System.Windows.Threading;
 using Deviant.Browser;
+using Deviant.Core;
 
 namespace Deviant.Desktop;
 
@@ -36,6 +37,7 @@ public partial class SceneView
         if (activityTerminalStage is { } terminal && !IsMaterialActivityStage(terminal)) return terminal;
         if (SceneViewport?.MaterialStreamingPaused == true) return "Materials paused";
         if (SceneViewport?.BudgetDeferredMaterialPartCount > 0) return "Visible materials limited by GPU memory";
+        if (renderSnapshot?.IncompletePreviewReason is not null) return "Asset memory limit reached";
         if (renderSnapshot?.HasSkippedGeometry == true) return "Geometry incomplete";
         if (HasIncompleteRenderedMaterials) return "Materials incomplete";
         if (SceneViewport?.ReducedMaterialPartCount > 0) return "Reduced texture detail (GPU limit)";
@@ -174,13 +176,13 @@ public partial class SceneView
         else if (exportActive && exportCancellation?.IsCancellationRequested == true)
         { stage = "Cancelling export…"; completed = 0; known = false; }
         else if (cancellingActivity) { stage = "Cancelling…"; known = false; }
-        else if (largeLoadDecision is not null) { stage = exportActive ? "Confirm export" : "Continue loading this scene?"; known = false; }
+        else if (largeLoadDecision is not null) { stage = exportActive ? "Confirm export" : TopContinueLoad.Content + " this scene?"; }
         var update = new SceneActivityProgress(IsLoading, stage, completed, known ? total : 0);
         var needsMaterials = IsStreamingSceneMaterials && SceneViewport.ResidentVisibleMaterialPartCount < SceneViewport.VisibleMaterialPartCount;
         var viewportLoading = sectionLoadingActive || renderLoadingActive || scenePipelineActive || regionsLoadingActive || needsMaterials;
         var hasGeometry = SceneViewport.HasVisibleGeometry;
-        ViewportLoadingOverlay.Visibility = viewportLoading ? Visibility.Visible : Visibility.Collapsed;
-        ViewportLoadingOverlay.IsHitTestVisible = false;
+        ViewportLoadingOverlay.Visibility = viewportLoading || largeLoadDecision is not null ? Visibility.Visible : Visibility.Collapsed;
+        ViewportLoadingOverlay.IsHitTestVisible = largeLoadDecision is not null;
         SceneViewport.IsEnabled = !viewportLoading || hasGeometry;
         var showAnimation = viewportLoading && largeLoadDecision is null;
         ViewportProcessing.IsActive = showAnimation;
@@ -201,6 +203,12 @@ public partial class SceneView
         activityTerminalStage = stage;
         if (!IsLoading) UpdateLoadingProgress();
     }
+
+    private static bool CanRestartWithLargerLimit(ArchiveException error) =>
+        error.Code != "AssetMemoryLimit" ||
+        error.Data["MemoryAdmission"] is AssetMemoryAdmission admission &&
+        admission.MaximumBytes < 2L * 1024 * 1024 * 1024 &&
+        admission.RequestedBytes <= 2L * 1024 * 1024 * 1024 - admission.UsedBytes;
 
     private static bool IsLargeWorkloadLimit(string code) => code is
         "AssetMemoryLimit" or "SceneLargeBranch" or "SceneGraphLimit" or "SceneInstanceLimit" or

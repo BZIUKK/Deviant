@@ -122,12 +122,12 @@ public partial class SceneView
                     result = await providerWithLargeData(loaded, false, progress, token);
                 else result = await provider!(loaded, progress, token);
             }
-            catch (ArchiveException error) when (IsLargeWorkloadLimit(error.Code) && !allowLargeData)
+            catch (ArchiveException error) when (IsLargeWorkloadLimit(error.Code) && !allowLargeData && CanRestartWithLargerLimit(error))
             {
-                var message = "This scene contains a lot of data and may take extra time to load. Continue?";
+                var message = "Region discovery stopped at the ordinary workload limit. Restart discovery with larger limits?";
                 renderLoadingStage = "Confirming large load";
                 UpdateLoadingProgress();
-                if (!await ConfirmLargeDataAsync(message, token))
+                if (!await ConfirmLargeDataAsync(message, token, restart: true))
                 {
                     RenderStatus.Text = "Load cancelled";
                     throw new OperationCanceledException(token);

@@ -219,6 +219,9 @@ public partial class SceneView
         var generation = ++renderGeneration;
         try { await previous; } catch (OperationCanceledException) { } catch { }
         if (generation != renderGeneration) return;
+        // A hard-limit preview retains its source lease. Explicitly choosing a new region releases it before admitting new work.
+        if (renderSnapshot?.IncompletePreviewReason is not null) await ReleaseRenderSnapshotAsync();
+        if (generation != renderGeneration) return;
         var own = CancellationTokenSource.CreateLinkedTokenSource(token, lifetime.Token);
         renderCancellation = own;
         var task = LoadRegionCoreAsync(new(loaded, branch.Instance.Identity, region, scope)
@@ -291,8 +294,10 @@ public partial class SceneView
                     UpdateRenderLoadingProgress(value);
                 }
             });
+            if (!request.AllowLargeData && StreamingRenderProvider is not null)
+                request = request with { ContinueLargeLoadAsync = ConfirmInPlaceAsync };
             try { await LoadCandidateAsync(); }
-            catch (ArchiveException error) when (IsLargeWorkloadLimit(error.Code) && !request.AllowLargeData)
+            catch (ArchiveException error) when (IsLargeWorkloadLimit(error.Code) && !request.AllowLargeData && CanRestartWithLargerLimit(error))
             {
                 candidate?.Dispose();
                 candidate = null;
@@ -307,7 +312,7 @@ public partial class SceneView
                 cancellation.Token.ThrowIfCancellationRequested();
                 renderLoadingStage = "Confirming large load";
                 UpdateLoadingProgress();
-                if (!await ConfirmLargeDataAsync(subject, cancellation.Token))
+                if (!await ConfirmLargeDataAsync(subject + " The previous attempt could not be resumed; restart with the larger limit?", cancellation.Token, restart: true))
                 {
                     RenderStatus.Text = "Load cancelled";
                     throw new OperationCanceledException(cancellation.Token);
@@ -329,7 +334,7 @@ public partial class SceneView
                 provisionalLease?.Dispose();
                 provisionalLease = null;
                 UpdateRenderLoadingProgress(new("Reading scene", 0, 0, 0));
-                request = request with { AllowLargeData = true };
+                request = request with { AllowLargeData = true, ContinueLargeLoadAsync = null };
                 await LoadCandidateAsync();
             }
             if (!streamed && request.Scope == SceneRenderScope.Scene && previousCamera is not null && SceneViewport.Viewport.Camera is HelixToolkit.Wpf.SharpDX.PerspectiveCamera camera)
@@ -347,7 +352,7 @@ public partial class SceneView
             UpdateRenderedCount();
             if (SceneViewport.SelectedMeshes.Count > 0) SelectMeshes(SceneViewport.SelectedMeshes);
             else Advanced.Text = FormatCoverage(renderSnapshot) + "\n" + FormatIssues(renderSnapshot.Issues.Concat(SceneViewport.RendererIssues));
-            lastSuccessfulSceneRenderRequest = request;
+            lastSuccessfulSceneRenderRequest = request with { ContinueLargeLoadAsync = null };
             lastSuccessfulRenderBudget = renderSnapshot.MemoryBudget;
             if (renderSnapshot.HasSkippedGeometry)
             {
@@ -361,6 +366,25 @@ public partial class SceneView
             }
             else if (SceneViewport.IsStreamingMaterials || SceneViewport.BudgetDeferredMaterialPartCount > 0)
                 diagnostic?.Partial();
+
+            async Task<bool> ConfirmInPlaceAsync(string reason, CancellationToken approvalToken)
+            {
+                // The renderer calls from a background worker; the decision and
+                // scene approval are UI-owned. Existing uploads stay resident.
+                return await Dispatcher.InvokeAsync(async () =>
+                {
+                    approvalToken.ThrowIfCancellationRequested();
+                    if (generation != renderGeneration || !ReferenceEquals(section, request.Section) ||
+                        request.Section.Result.Revision != session?.Revision)
+                        throw new OperationCanceledException(approvalToken);
+                    if (!await ConfirmLargeDataAsync(reason + " Continue from the current progress?", approvalToken))
+                        return false;
+                    approvalToken.ThrowIfCancellationRequested();
+                    ApproveLargeData(request.Section);
+                    request = request with { AllowLargeData = true, ContinueLargeLoadAsync = null };
+                    return true;
+                }, DispatcherPriority.Normal, approvalToken).Task.Unwrap();
+            }
 
             async Task LoadCandidateAsync()
             {
@@ -403,6 +427,30 @@ public partial class SceneView
         catch (Exception error)
         {
             diagnostic?.Fail(error, error is ArchiveException archive ? archive.Code : null, partial: viewportTouched);
+            if (error is ArchiveException { Code: "AssetMemoryLimit" } &&
+                streamed && provisionalLease is not null && renderSnapshot is { } preview &&
+                !ReferenceEquals(preview, previousSnapshot) && SceneViewport.HasVisibleGeometry &&
+                generation == renderGeneration && ReferenceEquals(section, request.Section))
+            {
+                // The renderer stopped at a hard limit. Keep the last successfully
+                // uploaded slice visible, but do not claim verified full scene data.
+                var reason = $"Asset memory limit reached ({preview.MemoryBudget.MaximumBytes / 1048576:N0} MiB). Preview incomplete; load a smaller region.";
+                var partial = new RenderAssetSnapshot(preview.Revision, preview.Meshes, preview.Occurrences,
+                    preview.Materials, preview.Region, preview.Issues, preview.Hierarchy, preview.Coverage,
+                    preview.SourceExtents, preview.MemoryBudget, [provisionalLease])
+                { IncompletePreviewReason = reason };
+                provisionalLease = null;
+                renderSnapshot = partial;
+                previousSnapshot?.Dispose();
+                lastSuccessfulSceneRenderRequest = null;
+                lastSuccessfulRenderBudget = null;
+                BuildRenderHierarchy(partial);
+                RenderedTab.IsSelected = true;
+                UpdateRenderedCount();
+                Advanced.Text = reason + "`n" + FormatCoverage(partial);
+                SetActivityTerminal("Asset memory limit reached");
+                return;
+            }
             if (viewportTouched) await RestorePreviousSnapshotAsync(error);
             SetActivityTerminal("Failed");
             throw;
@@ -491,25 +539,39 @@ public partial class SceneView
     private TaskCompletionSource<bool>? largeLoadDecision;
     private bool cancellingActivity;
 
-    private async Task<bool> ConfirmLargeDataAsync(string message, CancellationToken token)
+    private async Task<bool> ConfirmLargeDataAsync(string message, CancellationToken token, bool restart = false)
     {
         token.ThrowIfCancellationRequested();
         if (LargeDataConfirmationProvider is { } confirm) return await confirm(message, token).WaitAsync(token);
         var decision = new TaskCompletionSource<bool>(TaskCreationOptions.RunContinuationsAsynchronously);
         largeLoadDecision = decision;
         LargeLoadMessage.Text = message;
+        TopContinueLoad.Content = BottomContinueLoad.Content = restart ? "Restart loading" : "Continue loading";
+        TopContinueLoad.IsEnabled = BottomContinueLoad.IsEnabled = true;
+        TopDeclineLoad.IsEnabled = BottomDeclineLoad.IsEnabled = true;
         LargeLoadDecisionPanel.Visibility = Visibility.Visible;
+        BottomLoadDecisionPanel.Visibility = Visibility.Visible;
         UpdateLoadingProgress();
         try { return await decision.Task.WaitAsync(token); }
         finally
         {
             if (ReferenceEquals(largeLoadDecision, decision))
-            { largeLoadDecision = null; LargeLoadDecisionPanel.Visibility = Visibility.Collapsed; UpdateLoadingProgress(); }
+            {
+                largeLoadDecision = null;
+                LargeLoadDecisionPanel.Visibility = BottomLoadDecisionPanel.Visibility = Visibility.Collapsed;
+                UpdateLoadingProgress();
+            }
         }
     }
 
-    private void ContinueLargeLoad_Click(object sender, RoutedEventArgs e) => largeLoadDecision?.TrySetResult(true);
-    private void DeclineLargeLoad_Click(object sender, RoutedEventArgs e) => largeLoadDecision?.TrySetResult(false);
+    private void ContinueLargeLoad_Click(object sender, RoutedEventArgs e) => ResolveLargeLoadDecision(true);
+    private void DeclineLargeLoad_Click(object sender, RoutedEventArgs e) => ResolveLargeLoadDecision(false);
+    private void ResolveLargeLoadDecision(bool accepted)
+    {
+        if (largeLoadDecision?.TrySetResult(accepted) != true) return;
+        TopContinueLoad.IsEnabled = BottomContinueLoad.IsEnabled = false;
+        TopDeclineLoad.IsEnabled = BottomDeclineLoad.IsEnabled = false;
+    }
 
     public async Task ClearRenderingAsync()
     {
@@ -592,8 +654,8 @@ public partial class SceneView
         selectedOccurrence = key is null ? null : renderSnapshot?.Occurrences.FirstOrDefault(item => item.Key == key);
         if (selection is null) SceneViewport.SetSelection(selectedOccurrence?.Key);
         else SceneViewport.SetSelections(selection);
-        OpenModelButton.IsEnabled = selectedOccurrence is not null && ModelPreviewProvider is not null;
-        ExportSelectionButton.IsEnabled = selectedOccurrence is not null;
+        OpenModelButton.IsEnabled = selectedOccurrence is not null && ModelPreviewProvider is not null && renderSnapshot?.IncompletePreviewReason is null;
+        ExportSelectionButton.IsEnabled = selectedOccurrence is not null && renderSnapshot?.IncompletePreviewReason is null;
         SelectionSummary.Text = selectedOccurrence is null ? "" : "1 selected · Ctrl+click to add";
         if (selectedOccurrence is not { } occurrence || renderSnapshot is not { } source)
         {
@@ -665,7 +727,7 @@ public partial class SceneView
     {
         InspectOccurrence(selected.LastOrDefault()?.OccurrenceKey, true, selected);
         SelectionSummary.Text = selected.Count == 0 ? "" : $"{selected.Count:N0} selected · Ctrl+click to add";
-        ExportSelectionButton.IsEnabled = selected.Count > 0;
+        ExportSelectionButton.IsEnabled = selected.Count > 0 && renderSnapshot?.IncompletePreviewReason is null;
         if (selected.LastOrDefault()?.PrimitiveKey is { } primitiveKey && selectedOccurrence is { } occurrence && renderSnapshot is { } source)
         {
             var mesh = source.Meshes[occurrence.GeometryKey];
@@ -826,6 +888,7 @@ public partial class SceneView
             awaiting > 0 ? $" · {awaiting:N0} visible parts awaiting materials" : "";
         if (!SceneViewport.IsStreamingMaterials && SceneViewport.ReducedMaterialPartCount > 0)
             materialStatus += $" · {SceneViewport.ReducedMaterialPartCount:N0} parts at lower texture detail (GPU limit)";
+        if (renderSnapshot.IncompletePreviewReason is { } incomplete) materialStatus += " · " + incomplete;
         if (renderSnapshot.HasSkippedGeometry) materialStatus += $" · {renderSnapshot.Issues.Select(issue => issue.SkippedGeometryKey).OfType<string>().Distinct().Count():N0} invalid mesh groups skipped";
         if (HasIncompleteRenderedMaterials) materialStatus += " · Materials incomplete";
         if (SceneViewport.RefractionLimitation is { } reason) materialStatus += $" · Refraction unavailable. {reason}";
