@@ -79,7 +79,7 @@ internal static class Program
                     timelineStatus.Text.Contains("placement")&&timelineStatus.Text.Contains("not proven"),"CYCLO named stored lists, no placement or playback claim");
                 var firstCyclo=view.LinkedTimelineRows.First();Console.WriteLine($"CYCLO actual {view.LinkedTimelineRows.Count} lists; first {firstCyclo.Name}: {firstCyclo.Actions.Count}/{firstCyclo.DeclaredCount}");
                 timelines.SelectedIndex=0;
-                Check(actions.Text.Contains("units unqualified")&&!actions.Text.Contains("0x"),"readable stored interval/action view, no guessed seconds or raw class ID");
+                Check(actions.Text.Contains("seconds; native 30 Hz grid")&&actions.Text.Contains("no synchronized playback")&&!actions.Text.Contains("0x"),"readable physical elapsed intervals, no runtime claim or raw class ID");
                 var timelineWork=view.FindSceneLinkedTimelinesAsync(token);
                 search.Text="this_is_not_a_stored_alias";await timelineWork;
                 Check(timelines.Items.Count==0&&actions.Text==""&&budget.UsedBytes==beforeTimeline,"changing selected alias cancels and retires timeline result");
@@ -148,7 +148,7 @@ internal static class Program
                 var shotSummaryMethod=typeof(MovieTimelineInspectionView).GetMethod("ShotSummary",BindingFlags.Static|BindingFlags.NonPublic)!;
                 string shotAdvanced=(string)shotSummaryMethod.Invoke(null,[eventDocument.Actions[17].Action.Shot!])!;
                 Check(shotAdvanced.Contains("MARCHE2")&&shotAdvanced.Contains("Pos Z: 2 keys")&&shotAdvanced.Contains("TanIn")&&
-                    shotAdvanced.Contains("3 secondary groups")&&shotAdvanced.Contains("units, basis, scene camera target and playback remain unqualified"),
+                    shotAdvanced.Contains("3 secondary groups")&&shotAdvanced.Contains("Secondary time/other units, basis, scene camera target and playback remain unqualified"),
                     "Advanced stored shot curve samples/secondary counts without camera playback/basis claim");
                 var quakeSummary=typeof(MovieTimelineInspectionView).GetMethod("CameraQuakeSummary",BindingFlags.Static|BindingFlags.NonPublic)!;
                 string quakeAdvanced=(string)quakeSummary.Invoke(null,[eventDocument.Actions[18].Action.CameraQuake!])!;
@@ -162,11 +162,23 @@ internal static class Program
                 var shotRows=(DataGrid)shotView.FindName("ActionRows");var viewCurves=(Button)shotView.FindName("ViewShotCurvesButton");
                 var curvePanel=(StackPanel)shotView.FindName("ShotCurvePanel");var channels=(ComboBox)shotView.FindName("ShotChannels");
                 var sample=(TextBlock)shotView.FindName("ShotSample");var curveStatus=(TextBlock)shotView.FindName("ShotCurveStatus");
+                var physicalRows=shotRows.Items.Cast<MovieTimelineInspectionView.ActionRow>().ToArray();
+                Check(physicalRows.Length==86&&physicalRows[31].Start=="0 s"&&physicalRows[31].End=="3.567 s"&&physicalRows[31].LocalOffset=="7.233 s"&&physicalRows[31].Parameters.Contains("trim frames 0–412")&&physicalRows[85].End=="Unspecified"&&physicalRows[85].Duration=="Unspecified","actual elapsed/offset/trim and unspecified end rendered without source-frame claim");
                 Check(curvePanel.Visibility==Visibility.Collapsed&&!viewCurves.IsEnabled,"shot graph initially collapsed, selected shot required");
                 shotRows.SelectedIndex=17;Check(viewCurves.IsEnabled,"exact selected shot enables graph");
                 viewCurves.RaiseEvent(new RoutedEventArgs(Button.ClickEvent));
-                Check(curvePanel.Visibility==Visibility.Visible&&channels.Items.Count==10&&curveStatus.Text.Contains("not seconds")&&curveStatus.Text.Contains("scene basis unqualified"),"actual named shot primary graph and raw time warning");
+                Check(curvePanel.Visibility==Visibility.Visible&&channels.Items.Count==10&&curveStatus.Text.Contains("Primary curve time in seconds")&&curveStatus.Text.Contains("not runtime shot selection")&&curveStatus.Text.Contains("scene basis unqualified"),"actual named shot primary seconds and explicit runtime/basis warning");
                 channels.SelectedIndex=6;Check(sample.Text.Contains("37.999")&&sample.Text.Contains("°"),"actual raw FOV midpoint in degrees");
+                var scrub=(Slider)shotView.FindName("ShotScrub");
+                Check(sample.Text.Contains("Nominal forward timeline: 2.067 s")&&sample.Text.Contains("within stored action"),"actual MARCHE2 midpoint mapped nominally within stored interval");
+                scrub.Value=1;Check(sample.Text.Contains("post-roll")&&sample.Text.Contains("4.133 s"),"actual MARCHE2 end curve post-roll not timeline playback");
+                foreach(int index in new[]{37,57,70})
+                {
+                    shotRows.SelectedIndex=index;viewCurves.RaiseEvent(new RoutedEventArgs(Button.ClickEvent));
+                    scrub.Value=0;Check(sample.Text.Contains("pre-roll"),$"actual shot {index} negative curve pre-roll");
+                    scrub.Value=1;Check(sample.Text.Contains("post-roll"),$"actual shot {index} curve post-roll");
+                }
+                shotRows.SelectedIndex=17;viewCurves.RaiseEvent(new RoutedEventArgs(Button.ClickEvent));
                 channels.SelectedIndex=9;Check(sample.Text.Contains("unavailable"),"empty channel unavailable");
                 shotRows.SelectedIndex=0;Check(curvePanel.Visibility==Visibility.Collapsed&&!viewCurves.IsEnabled,"nonshot selection clears graph");
                 shotRows.SelectedIndex=17;viewCurves.RaiseEvent(new RoutedEventArgs(Button.ClickEvent));shotView.Cancel();

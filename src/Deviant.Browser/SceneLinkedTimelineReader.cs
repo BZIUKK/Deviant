@@ -6,7 +6,12 @@ using Deviant.Formats.Narrative;
 
 namespace Deviant.Browser;
 
-public sealed record SceneLinkedTimelineAction(string Kind,string? Name,float StoredStart,float StoredEnd);
+public sealed record SceneLinkedTimelineAction(string Kind,string? Name,float StoredStart,float StoredEnd)
+{
+    public float StoredLocalOffset { get; init; }
+    public MoviePhysicalTiming PhysicalTiming=>MoviePhysicalTiming.FromRaw(StoredStart,StoredLocalOffset,StoredEnd);
+    public MovieAnimationTiming? AnimationTiming { get; init; }
+}
 public sealed record SceneLinkedTimelineEntry(int Offset,int End,string? Name,string Sha256,int DeclaredCount,
     IReadOnlyList<SceneLinkedTimelineAction> Actions,bool Complete)
 {
@@ -75,7 +80,7 @@ public static class SceneLinkedTimelineReader
         int rejected=VisitFramedLists(bytes,body,end,document=>{
             int p=document.MovieOffset;
             var summaries=document.Actions.Select(a=>new SceneLinkedTimelineAction(FriendlyKind(a.ClassId),
-                ShotDisplay(a.Shot)??ClothDisplay(a.ClothState)??SafeText(a.InvokeFxEvent?.FXEventName,512)??SafeText(a.InvokeFxEvent?.FXFullPath,512)??SafeText(a.CameraSystemEvent?.TagExpressionText??a.ScriptTop?.StringId??a.StoredScriptName,512),a.StoredStart,a.StoredEnd)).ToArray();
+                ShotDisplay(a.Shot)??ClothDisplay(a.ClothState)??SafeText(a.InvokeFxEvent?.FXEventName,512)??SafeText(a.InvokeFxEvent?.FXFullPath,512)??SafeText(a.CameraSystemEvent?.TagExpressionText??a.ScriptTop?.StringId??a.StoredScriptName,512),a.StoredStart,a.StoredEnd){StoredLocalOffset=a.StoredMiddleUnknown,AnimationTiming=a.AnimationTiming}).ToArray();
             lists.Add(new(p,document.ListEnd,SafeText(document.StoredMovieName,65536),document.ListSha256,
                 document.DeclaredActionCount,summaries,document.Complete));
         },token);

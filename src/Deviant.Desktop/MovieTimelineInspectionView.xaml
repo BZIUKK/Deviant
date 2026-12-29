@@ -3,7 +3,7 @@
  <DockPanel>
   <StackPanel DockPanel.Dock="Top">
    <TextBlock FontWeight="SemiBold" Text="Movie timeline (qualified actions only)"/>
-   <TextBlock TextWrapping="Wrap" Margin="0,4,0,8" Text="Enter an explicit known MOV_MISC start and MOV_ELEM list end, or opt into a bounded prefix that stops at the first unknown action. Only qualified action classes are decoded. Time values are raw native units, not seconds. AliasTarget ObjectId and Context are stored references; the runtime scene mesh and rig are not resolved."/>
+   <TextBlock TextWrapping="Wrap" Margin="0,4,0,8" Text="Enter an explicit known MOV_MISC start and MOV_ELEM list end, or opt into a bounded prefix that stops at the first unknown action. Only qualified action classes are decoded. Common timeline intervals are seconds on the native 30 Hz grid; local clock offset is separate. Raw values and other unqualified native parameters are retained. AliasTarget ObjectId and Context are stored references; the runtime scene mesh and rig are not resolved."/>
    <WrapPanel Margin="0,0,0,8">
     <TextBlock Text="Resource ordinal" VerticalAlignment="Center"/>
     <TextBox x:Name="OrdinalBox" Width="90" Margin="6,0,12,0" AutomationProperties.Name="Movie script resource ordinal"/>
@@ -48,7 +48,7 @@
     <Canvas x:Name="ShotPlot" Width="320" Height="80" HorizontalAlignment="Left" Background="{DynamicResource ControlBackground}" ClipToBounds="True">
      <Polyline x:Name="ShotCurveLine" Stroke="#3685C2" StrokeThickness="2"/>
     </Canvas>
-    <Slider x:Name="ShotScrub" Minimum="0" Maximum="1" ValueChanged="ShotScrub_Changed" IsEnabled="False" Width="320" HorizontalAlignment="Left" AutomationProperties.Name="Raw curve time"/>
+    <Slider x:Name="ShotScrub" Minimum="0" Maximum="1" ValueChanged="ShotScrub_Changed" IsEnabled="False" Width="320" HorizontalAlignment="Left" AutomationProperties.Name="Primary curve time in seconds"/>
     <TextBlock x:Name="ShotSample" TextWrapping="Wrap"/>
    </StackPanel>
   </StackPanel>
@@ -58,9 +58,10 @@
     <DataGridTextColumn Header="Source byte extent" Binding="{Binding SourceExtent}" Width="165"/>
     <DataGridTextColumn Header="Qualified native parameters (raw units)" Binding="{Binding Parameters}" Width="400"/>
     <DataGridTextColumn Header="Native action class" Binding="{Binding ActionClass}" Width="2*"/>
-    <DataGridTextColumn Header="Raw start" Binding="{Binding Start}" Width="*"/>
-    <DataGridTextColumn Header="Raw end" Binding="{Binding End}" Width="*"/>
-    <DataGridTextColumn Header="Raw duration" Binding="{Binding Duration}" Width="*"/>
+    <DataGridTextColumn Header="Start (s)" Binding="{Binding Start}" Width="*"/>
+    <DataGridTextColumn Header="End (s)" Binding="{Binding End}" Width="*"/>
+    <DataGridTextColumn Header="Duration (s)" Binding="{Binding Duration}" Width="*"/>
+    <DataGridTextColumn Header="Local offset (s)" Binding="{Binding LocalOffset}" Width="*"/>
     <DataGridTextColumn Header="Typed reference / archive identity" Binding="{Binding Reference}" Width="180"/>
     <DataGridTextColumn Header="Stored script name" Binding="{Binding ScriptName}" Width="235"/>
     <DataGridTextColumn Header="Primary script alias" Binding="{Binding PrimaryAlias}" Width="235"/>

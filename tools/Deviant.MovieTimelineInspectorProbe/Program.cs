@@ -102,6 +102,21 @@ Assert(independent.EndOffset==228&&independent.ScriptCondition is {RawConditionK
 Console.WriteLine(JsonSerializer.Serialize(new{Ordinal=232613,condition=condition.Document.StoredMovieName,conditionEnd=condition.RangeStart+condition.Document.ListEnd,markerList=overThere.Document.StoredMovieName,declared=overThere.Document.DeclaredActionCount,qualified=overThere.Actions.Count,absoluteStop=overThere.RangeStart+overThere.Document.ListEnd,overThere.Document.BlockedAction}));
 var funFairEvent=await inspector.ReadAsync(snapshot,funFair,16919,Math.Min(funFairRow.StoredSize,16919+1024*1024L),allowPrefix:true);
 var camera=funFairEvent.Actions.First().Action;
+var qualifiedTimes=funFairEvent.Actions.Select(row=>row.Action).ToArray();
+Assert(qualifiedTimes.Count(a=>a.PhysicalTiming.DurationSeconds.HasValue)==85&&qualifiedTimes[85].StoredEnd==-1&&qualifiedTimes[85].PhysicalTiming.EndSeconds is null,"actual86 native v6 elapsed intervals85 and negative unspecified end preserved");
+var animations=qualifiedTimes.Where(a=>a.AnimationTiming is not null).ToArray();
+Assert(animations.Length==22&&animations.All(a=>a.AnimationTiming is {Qualified:true,Loops:1,Speed:1,StartFrame:0})&&animations.Select(a=>a.AnimationTiming!.EndFrame).Distinct().Order().SequenceEqual(new[]{237f,382f,412f,563f}),"actual22 authored speed/loops/trim frames");
+Assert(qualifiedTimes[31].PhysicalTiming is {StartSeconds:0,LocalOffsetSeconds:>7.233 and <7.234,EndSeconds:>3.566 and <3.567}&&qualifiedTimes[81].AnimationTiming is {EndFrame:382}&&qualifiedTimes[81].PhysicalTiming.LocalOffsetSeconds==4.8,"actual initial clock offset distinct from elapsed interval and stored fourth trim");
+foreach(var (index,name,minimum,maximum) in new[]{(17,"MARCHE2",0f,4.133335113525391f),(37,"2 SHOT",-.03333282470703125f,3.9666671752929688f),(57,"TOPSHOT NEW",-.0666656494140625f,4.966667175292969f),(70,"Crane NEW",-.09999847412109375f,10.700004577636719f)})
+{
+ var action=qualifiedTimes[index];var entry=action.Shot!.Shots.Single();
+ var curves=entry.Primary.Curves.Where(c=>c.Keys.Count>0).ToArray();
+ var m=curves.Min(c=>c.Keys[0].PositionTime);var x=curves.Max(c=>c.Keys[^1].PositionTime);
+ Assert(entry.Primary.Name==name&&entry.RawKey==0&&curves.Length==9&&m==minimum&&x==maximum&&action.PhysicalTiming.LocalOffsetSeconds==0&&
+    action.PhysicalTiming.NominalForwardReference(m)?.Relation==(index==17?MovieCurveIntervalRelation.Within:MovieCurveIntervalRelation.Before)&&
+    action.PhysicalTiming.NominalForwardReference(x)?.Relation==MovieCurveIntervalRelation.After,
+    $"actual shot {name} primary seconds and distinct stored action pre/post-roll");
+}
 Assert(funFairEvent.Document.StoredMovieName=="LookForFunFair"&&funFairEvent.Document.DeclaredActionCount==86&&
  funFairEvent.Actions.Count==86&&funFairEvent.Document.Complete&&funFairEvent.Document.BlockedAction is null&&funFairEvent.Document.ListEnd+16919==60241,
  "actual LookForFunFair all86/86 exact contiguous ends at60241");

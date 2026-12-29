@@ -48,10 +48,55 @@ public sealed record MovieCameraSmoothing(uint RawScriptWord1,uint RawScriptWord
     float RawSmoothValue,ReadOnlyMemory<byte> RawSmoothFlags,IReadOnlyList<float> RawModifierFloats,IReadOnlyList<float> RawOuterFloats,
     ReadOnlyMemory<byte> IdentifierBytes,string? Identifier,int PayloadOffset);
 public sealed record MovieTimelineBlock(int Index,int Offset,uint? ClassId,uint? Sections,string Diagnostic);
+// Native MOVIEABC v6 reader rounds the three finite f32 millisecond fields
+// with DIVSS, ROUNDSS nearest-even, MULSS (0x140820B15..B99).
+// Keep negative stored endpoints unspecified even if rounding yields negative zero.
+public enum MovieCurveIntervalRelation { Before, Within, After }
+public readonly record struct MovieCurveTimelineReference(double TimelineSeconds,MovieCurveIntervalRelation Relation);
+public readonly record struct MoviePhysicalTiming(double? StartSeconds,double? EndSeconds,double? DurationSeconds,double? LocalOffsetSeconds)
+{
+    public const float GridMilliseconds=33.33333206176758f;
+    // The proven forward clock relation is local seconds = timeline seconds
+    // minus start plus offset. This is a reference, not runtime shot choice,
+    // looping/reverse, placement or an instruction to move the viewport.
+    public MovieCurveTimelineReference? NominalForwardReference(double curveSeconds)
+    {
+        if(DurationSeconds is not {} duration||StartSeconds is not {} start||
+           EndSeconds is not {} end||LocalOffsetSeconds is not {} offset||
+           !double.IsFinite(duration)||duration<0||!double.IsFinite(start)||
+           !double.IsFinite(end)||start<0||end<start||!double.IsFinite(offset)||
+           !double.IsFinite(curveSeconds))return null;
+        double timeline=start-offset+curveSeconds;
+        if(!double.IsFinite(timeline))return null;
+        return new(timeline,timeline<start?MovieCurveIntervalRelation.Before:
+            timeline>end?MovieCurveIntervalRelation.After:MovieCurveIntervalRelation.Within);
+    }
+    public static MoviePhysicalTiming FromRaw(float start,float offset,float end)
+    {
+        static float? Round(float value)
+        {
+            if(!float.IsFinite(value))return null;
+            float rounded=MathF.Round(value/GridMilliseconds,MidpointRounding.ToEven)*GridMilliseconds;
+            return float.IsFinite(rounded)?rounded:null;
+        }
+        float? a=start>=0?Round(start):null,b=end>=0?Round(end):null,o=Round(offset);
+        return new(a/1000d,b/1000d,start>=0&&end>=start&&a is {} x&&b is {} y&&y>=x?((double)y-x)/1000d:null,o/1000d);
+    }
+}
+// ANIM_CHK v15 serialized fixed prefix; these are authored parameters, not
+// a source-frame mapping or proof that a clip can be played against a model.
+public sealed record MovieAnimationTiming(uint Loops,float Speed,float StartFrame,float EndFrame)
+{
+    public bool Qualified=>Loops<=int.MaxValue&&float.IsFinite(Speed)&&Speed!=0&&float.IsFinite(StartFrame)&&
+        StartFrame>=0&&float.IsFinite(EndFrame)&&(EndFrame==-1||EndFrame>=StartFrame);
+}
+
 public sealed record MovieTimelineAction(int Index,int StartOffset,int EndOffset,uint ClassId,string NativeClass,
     uint SectionCount,float StoredStart,float StoredMiddleUnknown,float StoredEnd,
     float? StoredDuration,MovieTypedReference? AnimationReference,ReadOnlyMemory<byte> EncodedAction)
 {
+    public MoviePhysicalTiming PhysicalTiming=>MoviePhysicalTiming.FromRaw(StoredStart,StoredMiddleUnknown,StoredEnd);
+    public MovieAnimationTiming? AnimationTiming { get; init; }
     public string? StoredScriptName { get; init; }
     public MovieTimeControl? TimeControl { get; init; }
     public MovieSoundControl? SoundControl { get; init; }
@@ -84,8 +129,8 @@ public sealed record MovieTimelineDocument(int MovieOffset,int ListOffset,int Li
 /// Exact contiguous MOV_MISC v7/MOV_ELEM v1 subset, no tag scans.
 /// Qualified native classes: MOVIE_PLAY_ANIM_ACTION, MOVIE_GO_TO_MOVIE_CONDITION, TIME_CONTROL_ACTION,
 /// PLAY_SCRIPT_TOP, MOVIE_SCRIPT_CONDITION, PLAY_PARAMETER_CONTROL_ACTION, MOVIE_EVENT_CAMERA_SYSTEM helper3, TYPE_INVOKE_FX_EVENT_ACTION v4, CLOTH_STATE_ACTION v3, MOVIE_PLAY_SHOT_ACTION helper7/11, and the qualified empty nested-curve subset of MOVIE_PLAY_SOUND_ACTION.
-/// Serialized field widths proven by native callbacks; middle field/sentinels and
-/// time units are not asserted. No playback semantics or unknown-class skipping.
+/// Common v6 timeline clock and local offset qualified by native callbacks; raw
+/// negative endpoints remain unspecified. No playback or unknown-class skipping.
 /// </summary>
 public sealed class MovieTimelineReader
 {
@@ -187,7 +232,7 @@ public sealed class MovieTimelineReader
         c.Take(44);
         var optional=c.Count("MOVIEABC optional");
         for(var i=0;i<optional;i++){token.ThrowIfCancellationRequested();c.Take(28);c.String();}
-        (MovieTypedReference Reference,MovieAnimationAliasKeys Keys,MovieTypedReference? Graph,int? GraphOffset)? animation=cls==0xfba?ReadAnimation(c):null;
+        (MovieTypedReference Reference,MovieAnimationAliasKeys Keys,MovieTypedReference? Graph,int? GraphOffset,MovieAnimationTiming Timing)? animation=cls==0xfba?ReadAnimation(c):null;
         var timeControl=cls==0xfd8?ReadTimeControl(c):null;
         var soundControl=cls==0xfbd?ReadSoundControl(c,token):null;
         var scriptTop=cls==0x1195?ReadScriptTop(c):null;
@@ -203,7 +248,7 @@ public sealed class MovieTimelineReader
         float? duration=from>=0&&to>=from&&float.IsFinite(dur)?dur:null;
         return new(index,start,c.Position,cls,label,sections,from,middle,to,duration,animation?.Reference,
                 data.AsMemory(start,c.Position-start))
-                {StoredScriptName=scriptName,StoredAliasKeys=animation?.Keys,MotionGraphSource=animation?.Graph,MotionGraphSourceOffset=animation?.GraphOffset,TimeControl=timeControl,SoundControl=soundControl,ScriptTop=scriptTop,ScriptCondition=scriptCondition,ParameterControl=parameterControl,CameraSystemEvent=cameraEvent,InvokeFxEvent=fxEvent,ClothState=clothState,Shot=shot,CameraQuake=quake,CameraSmoothing=smoothing};
+                {StoredScriptName=scriptName,AnimationTiming=animation?.Timing,StoredAliasKeys=animation?.Keys,MotionGraphSource=animation?.Graph,MotionGraphSourceOffset=animation?.GraphOffset,TimeControl=timeControl,SoundControl=soundControl,ScriptTop=scriptTop,ScriptCondition=scriptCondition,ParameterControl=parameterControl,CameraSystemEvent=cameraEvent,InvokeFxEvent=fxEvent,ClothState=clothState,Shot=shot,CameraQuake=quake,CameraSmoothing=smoothing};
 
     }
     private static MovieCameraSmoothing ReadCameraSmoothing(Cursor c,CancellationToken token)
@@ -421,7 +466,7 @@ public sealed class MovieTimelineReader
         }
         return new(reference,raw,parameters.AsReadOnly(),offset);
     }
-    private static (MovieTypedReference Reference,MovieAnimationAliasKeys Keys,MovieTypedReference? Graph,int? GraphOffset) ReadAnimation(Cursor c)
+    private static (MovieTypedReference Reference,MovieAnimationAliasKeys Keys,MovieTypedReference? Graph,int? GraphOffset,MovieAnimationTiming Timing) ReadAnimation(Cursor c)
     {
         c.Tag("MPAA_CHK"u8,18);var raw=c.Take(30);
         var keys=new MovieAnimationAliasKeys(BinaryPrimitives.ReadUInt64LittleEndian(raw),BinaryPrimitives.ReadUInt64LittleEndian(raw[8..]),BinaryPrimitives.ReadUInt64LittleEndian(raw[16..]));
@@ -430,12 +475,17 @@ public sealed class MovieTimelineReader
             throw new InvalidDataException("Unqualified cinematic nested animation class.");
         c.Tag("ANIM_CHK"u8,15);
         var result=new MovieTypedReference(c.Word(),c.Word());
-        c.Take(43);c.String();c.Take(6);
+        // Native property reader 0x140A358F0 names Loops/Speed/AnimStartFrame/AnimEndFrame.
+        // Optional unusual values retain exact bits and never block the baseline framed action.
+        c.Take(2);
+        var timing=new MovieAnimationTiming(c.Word(),BitConverter.UInt32BitsToSingle(c.Word()),
+            BitConverter.UInt32BitsToSingle(c.Word()),BitConverter.UInt32BitsToSingle(c.Word()));
+        c.Take(25);c.String();c.Take(6);
         var graphOffset=c.Position;var graph=new MovieTypedReference(c.Word(),c.Word());
         c.String();c.Take(1);
         c.Zero(4,"ANIM_CHK embedded object");c.Take(16);
         c.Zero(4,"MPAA_CHK optional array");
-        return graph.Type==0&&graph.Id==0?(result,keys,null,null):(result,keys,graph,graphOffset);
+        return graph.Type==0&&graph.Id==0?(result,keys,null,null,timing):(result,keys,graph,graphOffset,timing);
     }
     public static MovieReferenceResolution ResolveAnimation(MovieTypedReference reference,string indexContentId,
         IEnumerable<MovieArchiveTarget> candidates)

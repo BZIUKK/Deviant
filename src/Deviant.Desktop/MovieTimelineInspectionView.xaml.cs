@@ -11,7 +11,7 @@ namespace Deviant.Desktop;
 
 public partial class MovieTimelineInspectionView : UserControl
 {
-    public sealed record ActionRow(int Index,string ActionClass,string Start,string End,string Duration,string Reference,string ScriptName,string PrimaryAlias,string SecondaryAlias,string PrimaryNestedKey,string SecondaryNestedKey,string SourceExtent,string Parameters);
+    public sealed record ActionRow(int Index,string ActionClass,string Start,string End,string Duration,string LocalOffset,string Reference,string ScriptName,string PrimaryAlias,string SecondaryAlias,string PrimaryNestedKey,string SecondaryNestedKey,string SourceExtent,string Parameters);
     public sealed record TimelineRow(string Label,double Left,double Width,string Range);
     private ArchiveSnapshot? snapshot;
     private CancellationTokenSource? cancellation;
@@ -67,13 +67,14 @@ public partial class MovieTimelineInspectionView : UserControl
         ViewShotCurvesButton.IsEnabled=false;ShotCurvePanel.Visibility=Visibility.Collapsed;
         ShotEntries.ItemsSource=null;ShotChannels.ItemsSource=null;ClearSample();ShotCurveStatus.Text="";
     }
-    private MovieShotAction? CurrentShot()
+    private MovieTimelineAction? CurrentAction()
     {
         if(snapshot is null||currentInspection is not {} result||result.Source.IndexContentId!=snapshot.IndexContentId||
            result.Revision!=new SourceRevision(snapshot.IndexContentId,snapshot.PhysicalSourceStamp)||
            ActionRows.SelectedItem is not ActionRow row||!ActionRows.Items.Cast<object>().Any(item=>ReferenceEquals(item,row)))return null;
-        return result.Actions.SingleOrDefault(item=>item.Action.Index==row.Index)?.Action.Shot;
+        return result.Actions.SingleOrDefault(item=>item.Action.Index==row.Index)?.Action;
     }
+    private MovieShotAction? CurrentShot()=>CurrentAction()?.Shot;
     private void ActionRows_Changed(object sender,SelectionChangedEventArgs e)
     {
         ClearShot();if(ViewShotCurvesButton is not null)ViewShotCurvesButton.IsEnabled=CurrentShot() is {Shots.Count:>0};
@@ -91,7 +92,7 @@ public partial class MovieTimelineInspectionView : UserControl
         ClearSample();if(ShotChannels is null)return;ShotChannels.ItemsSource=null;
         if(selectedShot is not {} shot||!ReferenceEquals(shot,CurrentShot())||ShotEntries.SelectedIndex<0||ShotEntries.SelectedIndex>=shot.Shots.Count)return;
         var entry=shot.Shots[ShotEntries.SelectedIndex];
-        ShotCurveStatus.Text="Raw curve time (not seconds). Mathematical monotone interpolation; no viewport movement or proven scene placement. "+
+        ShotCurveStatus.Text="Primary curve time in seconds. Mathematical monotone interpolation; nominal forward timeline reference only, not runtime shot selection, reverse/loop, viewport movement or proven scene placement. "+
             (entry.RawKey!=0?"Stored target-relative transform; target unresolved.":"No stored relative target; scene basis unqualified.");
         ShotChannels.ItemsSource=entry.Primary.Curves.Select((curve,i)=>$"{i+1}: {DisplayCurveName(curve.Name,"Unnamed channel")}").ToArray();
         ShotChannels.SelectedIndex=entry.Primary.Curves.Count>0?0:-1;
@@ -117,7 +118,19 @@ public partial class MovieTimelineInspectionView : UserControl
     {
         if(sampler is not {} s||ShotSample is null||!ReferenceEquals(selectedShot,CurrentShot()))return;
         double time=s.Start+(s.End-s.Start)*ShotScrub.Value;
-        ShotSample.Text=$"Raw time {time:G9} / [{s.Start:G9}, {s.End:G9}] · {s.Sample(time):G9}{sampleUnit}";
+        ShotSample.Text=$"Curve time {Seconds(time)} / [{Seconds(s.Start)}, {Seconds(s.End)}] · {s.Sample(time):G9}{sampleUnit}";
+        var reference=CurrentAction()?.PhysicalTiming.NominalForwardReference(time);
+        if(reference is {} r)
+        {
+            string range=r.Relation switch
+            {
+                MovieCurveIntervalRelation.Before=>"pre-roll, before stored action",
+                MovieCurveIntervalRelation.After=>"post-roll, after stored action",
+                _=>"within stored action"
+            };
+            ShotSample.Text+=$"\nNominal forward timeline: {Seconds(r.TimelineSeconds)} ({range}).";
+        }
+        else ShotSample.Text+="\nNominal timeline unavailable: unspecified or invalid stored interval.";
     }
     private static bool Try(string text,out long value)=>long.TryParse(text,NumberStyles.None,CultureInfo.InvariantCulture,out value);
     private static string F(float value)=>value.ToString("G9",CultureInfo.InvariantCulture);
@@ -154,7 +167,13 @@ public partial class MovieTimelineInspectionView : UserControl
         };
         return $"0x{nested.Key:X16} / Context: {contextLabel}";
     }
-    private static string Parameters(MovieTimelineLinkedAction linked)=>ParametersCore(linked.Action,linked);
+    private static string Seconds(double? value)=>value is {} s?s.ToString("0.###",CultureInfo.InvariantCulture)+" s":"Unspecified";
+    private static string Parameters(MovieTimelineLinkedAction linked)
+    {
+        var a=linked.Action;
+        var trim=a.AnimationTiming is {} p?$"; ANIM_CHK v15: loops {p.Loops}, speed {F(p.Speed)}, trim frames {F(p.StartFrame)}–{F(p.EndFrame)} ({(p.Qualified?"stored parameters only":"unqualified values")})":"";
+        return $"Raw MOVIEABC ms start {F(a.StoredStart)}, local offset {F(a.StoredMiddleUnknown)}, end {F(a.StoredEnd)}"+trim+"; "+ParametersCore(a,linked);
+    }
     private static string ParametersCore(MovieTimelineAction a,MovieTimelineLinkedAction linked)=>a.TimeControl is {} t?
         $"Duration {F(t.StoredDuration)}; FadeInTime {F(t.FadeInTime)}; FadeOutTime {F(t.FadeOutTime)}; RatioTarget {F(t.RatioTarget)}; UseSystemTime raw {t.UseSystemTimeRaw}; RatioVariable keys 0x{t.RatioVariableKey1:X16} / 0x{t.RatioVariableKey2:X16} (not archive identities)":
         a.SoundControl is {} sound?$"Raw fixed fields {sound.RawFixedFields.Length} bytes; parameters {sound.Parameters.Count}: "+string.Join("; ",sound.Parameters.Select(p=>$"{p.StoredParameterName??"unknown"}/{p.StoredLabel??"unknown"}, flag {p.StoredFlag}, raw 0x{p.RawValue:X8}, nested {p.NestedCurveCount?.ToString()??"absent"}")):
@@ -207,7 +226,7 @@ public partial class MovieTimelineInspectionView : UserControl
             $"; four raw words ({string.Join(", ",entry.RawFourWords.Select(w=>$"0x{w:X8}"))}), raw key 0x{entry.RawKey:X16}, word {entry.RawWord}, raw key list {entry.RawKeys.Count}");
         return $"Stored shot entries {shot.Shots.Count}, optional flag {shot.OptionalShotRaw}. "+string.Join(" | ",summaries)+
             (shot.Shots.Count>2?$" | {shot.Shots.Count-2} further entries":"")+
-            ". Raw curve key samples and tangents; units, basis, scene camera target and playback remain unqualified.";
+            ". Primary key time and tangent time in seconds; raw values retained. Secondary time/other units, basis, scene camera target and playback remain unqualified.";
     }
     private static string ClothStateSummary(MovieClothState cloth)
     {
@@ -261,27 +280,27 @@ public partial class MovieTimelineInspectionView : UserControl
         MovieStatus.Text=$"Resource {result.Source.Ordinal}, {d.StoredMovieName??"unnamed movie"}: {result.Actions.Count:N0}/{d.DeclaredActionCount:N0} qualified contiguous actions, bytes [{result.RangeStart}, {result.RangeStart+d.ListEnd}).";
         if(d.BlockedAction is {} stop)MovieStatus.Text+=$" Stopped before action {stop.Index} at byte {result.RangeStart+stop.Offset}: {stop.Diagnostic}. Remaining declared actions are unknown; no resynchronization or full timeline claim.";
         ActionRows.ItemsSource=result.Actions.Select(item=> new ActionRow(item.Action.Index,item.Action.NativeClass,
-            F(item.Action.StoredStart),F(item.Action.StoredEnd),
-            item.Action.StoredDuration is {} duration?F(duration):"— (sentinel/invalid interval)",Link(item),item.Action.StoredScriptName??"",
+            Seconds(item.Action.PhysicalTiming.StartSeconds),Seconds(item.Action.PhysicalTiming.EndSeconds),
+            Seconds(item.Action.PhysicalTiming.DurationSeconds),Seconds(item.Action.PhysicalTiming.LocalOffsetSeconds),Link(item),item.Action.StoredScriptName??"",
             Alias(item.PrimaryAlias,item.Action.StoredAliasKeys?.Primary),Alias(item.SecondaryAlias,item.Action.StoredAliasKeys?.Secondary),
             AliasTarget(item.PrimaryAlias),AliasTarget(item.SecondaryAlias),
             $"[{result.RangeStart+item.Action.StartOffset}, {result.RangeStart+item.Action.EndOffset})",Parameters(item))).ToArray();
         if(result.AliasEvidence is {} aliases)MovieStatus.Text+=" "+aliases.Diagnostic;
-        var finite=result.Actions.Where(a=>a.Action.StoredDuration.HasValue).ToArray();
+        var finite=result.Actions.Where(a=>a.Action.PhysicalTiming.DurationSeconds.HasValue).ToArray();
         if(finite.Length==0){TimelineStatus.Text="No qualified finite intervals to plot.";return;}
-        var min=finite.Min(a=>a.Action.StoredStart);
-        var max=finite.Max(a=>a.Action.StoredEnd);
+        var min=finite.Min(a=>a.Action.PhysicalTiming.StartSeconds!.Value);
+        var max=finite.Max(a=>a.Action.PhysicalTiming.EndSeconds!.Value);
         var span=(double)max-min;
-        TimelineStatus.Text=$"Raw-unit timeline {F(min)} – {F(max)}; {result.Actions.Count-finite.Length:N0} non-interval actions omitted.";
+        TimelineStatus.Text=$"Stored timeline {Seconds(min)} – {Seconds(max)} (native 30 Hz grid); {result.Actions.Count-finite.Length:N0} unspecified/invalid intervals omitted.";
         TimelineRows.ItemsSource=finite.Select(item=>
         {
             var a=item.Action;
-            var left=span>0?320*((double)a.StoredStart-min)/span:0;
-            var width=span>0?320*(double)a.StoredDuration!.Value/span:0;
+            var left=span>0?320*(a.PhysicalTiming.StartSeconds!.Value-min)/span:0;
+            var width=span>0?320*a.PhysicalTiming.DurationSeconds!.Value/span:0;
             width=Math.Clamp(width,1,320);
             left=Math.Clamp(left,0,320-width);
             var label=item.PrimaryAlias is { Status:MovieAliasResolutionStatus.Unique,Candidates.Count:1 } ? item.PrimaryAlias.Candidates[0].StoredName : a.NativeClass;
-            return new TimelineRow($"{a.Index}: {label}",left,width,$"{F(a.StoredStart)} – {F(a.StoredEnd)}");
+            return new TimelineRow($"{a.Index}: {label}",left,width,$"{Seconds(a.PhysicalTiming.StartSeconds)} – {Seconds(a.PhysicalTiming.EndSeconds)}");
         }).ToArray();
     }
 }

@@ -104,6 +104,30 @@ byte[] Fixture(uint cls=0x10bf,float end=3,bool optional=false,uint graphType=0,
 var sample=Fixture();var doc=reader.Decode(4288,sample,0);
 Check(doc.ListEnd==sample.Length&&doc.Actions.Count==1&&doc.Actions[0].StoredDuration==2,"contiguous movie list and finite duration");
 Check(reader.Decode(4288,Fixture(end:-1),0).Actions[0].StoredDuration is null,"negative sentinel not a duration");
+var timing=MoviePhysicalTiming.FromRaw(3566.6665f,7199.9995f,6899.9995f);
+Check(timing.StartSeconds==3566.66650390625/1000&&timing.EndSeconds==6899.99951171875/1000&&timing.LocalOffsetSeconds==7199.99951171875/1000&&Math.Abs(timing.DurationSeconds!.Value-3.3333330078125)<1e-12,"native exact f32 grid seconds and local offset");
+Check(MoviePhysicalTiming.FromRaw(0,0,-1).EndSeconds is null&&MoviePhysicalTiming.FromRaw(0,0,-1).DurationSeconds is null,"raw negative endpoint unspecified, never rounded to false zero");
+var shotClock=MoviePhysicalTiming.FromRaw(1000,500,2000);
+Check(shotClock.NominalForwardReference(.5) is {TimelineSeconds:>0.999 and <1.001,Relation:MovieCurveIntervalRelation.Within}&&
+    shotClock.NominalForwardReference(-.1) is {Relation:MovieCurveIntervalRelation.Before}&&
+    shotClock.NominalForwardReference(2) is {Relation:MovieCurveIntervalRelation.After},"nominal seconds account for local offset and distinguish pre/postroll");
+Check(MoviePhysicalTiming.FromRaw(0,0,-1).NominalForwardReference(1) is null&&
+    MoviePhysicalTiming.FromRaw(100,0,99).NominalForwardReference(0) is null&&
+    shotClock.NominalForwardReference(double.NaN) is null&&
+    new MoviePhysicalTiming(1,2,1,double.PositiveInfinity).NominalForwardReference(1) is null,"nominal mapping unavailable for sentinel/reversed/nonfinite intervals or clock");
+Check(MoviePhysicalTiming.FromRaw(0,0,0).NominalForwardReference(0) is {Relation:MovieCurveIntervalRelation.Within}&&
+    MoviePhysicalTiming.FromRaw(0,0,0).NominalForwardReference(-1) is {Relation:MovieCurveIntervalRelation.Before},"exact inclusive endpoint and negative pre-roll");
+Check(MoviePhysicalTiming.FromRaw(100,-33.333332f,99).DurationSeconds is null&&MoviePhysicalTiming.FromRaw(100,-33.333332f,99).LocalOffsetSeconds<0,"reversed raw interval rejected even when rounded equal; signed offset retained");
+Check(MoviePhysicalTiming.FromRaw(float.NaN,float.PositiveInfinity,float.MaxValue).StartSeconds is null&&MoviePhysicalTiming.FromRaw(0,float.PositiveInfinity,0).LocalOffsetSeconds is null,"nonfinite derived timing never published");
+var special=Fixture(cls:0xfba);int animTag=System.Text.Encoding.ASCII.GetString(special).IndexOf("ANIM_CHK",StringComparison.Ordinal);
+BinaryPrimitives.WriteUInt32LittleEndian(special.AsSpan(animTag+22),2);
+BinaryPrimitives.WriteSingleLittleEndian(special.AsSpan(animTag+26),.75f);
+BinaryPrimitives.WriteSingleLittleEndian(special.AsSpan(animTag+30),12f);
+BinaryPrimitives.WriteSingleLittleEndian(special.AsSpan(animTag+34),-1f);
+Check(reader.Decode(4288,special,0).Actions[0].AnimationTiming is {Qualified:true,Loops:2,Speed:.75f,StartFrame:12,EndFrame:-1},"exact optional ANIM_CHK speed/trim/loop profile");
+BinaryPrimitives.WriteSingleLittleEndian(special.AsSpan(animTag+26),float.NaN);
+Check(reader.Decode(4288,special,0).Actions[0] is {AnimationReference:{Type:2033,Id:42},AnimationTiming:{Qualified:false}},"optional nonfinite speed does not invalidate baseline clip framing");
+Check(!new MovieAnimationTiming(uint.MaxValue,1,0,2).Qualified&&!new MovieAnimationTiming(1,0,0,2).Qualified&&!new MovieAnimationTiming(1,1,3,2).Qualified,"unknown loops, zero speed and reversed trim are unqualified");
 sample=Fixture(optional:true);Check(reader.Decode(4288,sample,0).EncodedMovieList.Span.SequenceEqual(sample),"optional unknown bytes preserved");
 sample=Fixture(cls:0xfba);var action=reader.Decode(4288,sample,0).Actions[0];
 Check(action.AnimationReference==new MovieTypedReference(2033,42)&&action.NativeClass=="MOVIE_PLAY_ANIM_ACTION","embedded typed animation reference");

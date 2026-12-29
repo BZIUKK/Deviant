@@ -229,9 +229,17 @@ public partial class SceneView
         if(LinkedTimelineList.SelectedItem is not LinkedTimelineRow row)
         {LinkedTimelineActions.Text="";LinkedTimelineRange.Text="";LinkedTimelinePrevious.IsEnabled=LinkedTimelineNext.IsEnabled=false;return;}
         var timeline=row.Timeline;int start=timelinePage*TimelineActionPageSize,end=Math.Min(start+TimelineActionPageSize,timeline.Actions.Count);
+        static string Seconds(double? value)=>value is {} v?$"{v:0.###} s":"unspecified";
         var lines=timeline.Actions.Skip(start).Take(TimelineActionPageSize).Select(a=>
-            $"{a.StoredStart:G7} – {a.StoredEnd:G7}  {a.Kind}{(string.IsNullOrWhiteSpace(a.Name)?"":": "+a.Name)}");
-        LinkedTimelineActions.Text="Stored interval values (units unqualified)\n"+string.Join("\n",lines)+
+        {
+            var t=a.PhysicalTiming;
+            var range=$"{Seconds(t.StartSeconds)} – {Seconds(t.EndSeconds)}";
+            if(t.DurationSeconds is {} duration)range+=$" ({Seconds(duration)})";
+            if(t.LocalOffsetSeconds is {} offset&&offset!=0)range+=$"; local clock offset {Seconds(offset)}";
+            var trim=a.AnimationTiming is {Qualified:true} p?$"; speed {p.Speed:G7}×, trim frames {p.StartFrame:G7}–{(p.EndFrame==-1?"clip end":p.EndFrame.ToString("G7"))}, loops {p.Loops}":"";
+            return $"{range}  {a.Kind}{(string.IsNullOrWhiteSpace(a.Name)?"":": "+a.Name)}{trim}";
+        });
+        LinkedTimelineActions.Text="Stored timeline intervals (seconds; native 30 Hz grid). Local clock offset is separate from timeline start; no synchronized playback.\n"+string.Join("\n",lines)+
             (timeline.Complete?"":"\nRemaining actions unavailable: stopped at first unqualified record.");
         LinkedTimelineRange.Text=$"{(end==0?0:start+1)}–{end} / {timeline.Actions.Count}";
         LinkedTimelinePrevious.IsEnabled=timelinePage>0;LinkedTimelineNext.IsEnabled=end<timeline.Actions.Count;
