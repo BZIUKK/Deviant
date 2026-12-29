@@ -26,7 +26,7 @@ public partial class SceneView
     private bool IsStreamingSceneMaterials => SceneViewport?.IsStreamingMaterials == true;
     private bool MaterialUploadIsForeground => IsStreamingSceneMaterials && !exportActive &&
         !renderLoadingActive && !regionsLoadingActive && !sectionLoadingActive && !scenePipelineActive;
-    public bool IsLoading => linkedScriptsActive || exportActive || queryActive || automaticDiscoveryActive || batchDiscoveryActive || sectionLoadingActive || renderLoadingActive || scenePipelineActive || regionsLoadingActive || IsStreamingSceneMaterials;
+    public bool IsLoading => sceneEventsActive || linkedScriptsActive || exportActive || queryActive || automaticDiscoveryActive || batchDiscoveryActive || sectionLoadingActive || renderLoadingActive || scenePipelineActive || regionsLoadingActive || IsStreamingSceneMaterials;
 
     private static bool IsMaterialActivityStage(string? stage) => stage is
         "Materials streaming" or "Materials paused" or "Materials incomplete" or "Visible materials limited by GPU memory" or
@@ -134,6 +134,7 @@ public partial class SceneView
             total = exportProgress?.Total ?? 0;
             known = total > 0;
         }
+        else if(sceneEventsActive){stage="Reading scene events";completed=total=0;known=false;}
         else if(linkedScriptsActive){stage=linkedProgress?.Stage??"Indexing linked scripts";completed=linkedProgress?.Completed??0;total=linkedProgress?.Total??0;known=total>0;}
         else if (renderLoadingActive)
         {
