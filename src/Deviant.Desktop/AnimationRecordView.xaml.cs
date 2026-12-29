@@ -42,6 +42,12 @@ public partial class AnimationRecordView : UserControl, IAsyncDisposable
     public AnimationRecordView() { InitializeComponent(); ScriptRoleView.OpenClipProvider=async identity=>{InspectorTabs.SelectedItem=RawRecordsTab;await SelectResourceAsync(identity);}; }
     public GameplayAnimationGraphView GameplayGraph => GameplayGraphView;
     public MovieActorRoleView ScriptRoles => ScriptRoleView;
+    public async Task OpenScriptRolesAsync(ResourceIdentity script,SourceRevision revision,CancellationToken token)
+    {
+        token.ThrowIfCancellationRequested();
+        if(snapshot is not {} source||LoadedRevision!=revision||script.IndexContentId!=source.IndexContentId||script.MemberPath is not null||script.Ordinal<0||script.Ordinal>=source.Records.Count||source.Records[(int)script.Ordinal].Type!=4288)throw new InvalidOperationException("Script source identity is unavailable.");
+        InspectorTabs.SelectedItem=ScriptRoleTab;await ScriptRoleView.LoadScriptsAsync([script.Ordinal],token);
+    }
     public event EventHandler? SelectedResourceChanged;
     public ResourceIdentity? SelectedIdentity => (Rows.SelectedItem as AnimationResourceChoice)?.Identity;
     public string? SelectedLabel => (Rows.SelectedItem as AnimationResourceChoice)?.Label;

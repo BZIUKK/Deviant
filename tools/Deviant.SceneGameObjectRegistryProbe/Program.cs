@@ -1,0 +1,133 @@
+using System.Buffers.Binary;
+using System.Text;
+using Deviant.Archives;
+using Deviant.Assets;
+using Deviant.Browser;
+using Deviant.Formats.Containers;
+using Deviant.Formats.Narrative;
+using Deviant.Formats.Scenes;
+
+int passed=0;
+void Check(bool test,string name){if(!test)throw new InvalidOperationException(name);Console.WriteLine("PASS "+name);passed++;}
+void Reject(Action a,string name){try{a();}catch(InvalidDataException){Check(true,name);return;}throw new InvalidOperationException(name);}
+byte[] Number(uint hash,ulong value,int width=8)
+{
+    using var m=new MemoryStream(); using var w=new BinaryWriter(m);
+    w.Write(width switch{1=>(byte)0x81,2=>(byte)0x91,4=>(byte)0xA1,8=>(byte)0xB1,_=>throw new ArgumentOutOfRangeException(nameof(width))});
+    w.Write(hash);if(width==8)w.Write(value);else if(width==4)w.Write((uint)value);else if(width==2)w.Write((ushort)value);else w.Write((byte)value);return m.ToArray();
+}
+byte[] String(uint hash,string text){using var m=new MemoryStream();using var w=new BinaryWriter(m);var bytes=Encoding.UTF8.GetBytes(text);w.Write((byte)0x83);w.Write(hash);w.Write((uint)bytes.Length);w.Write(bytes);return m.ToArray();}
+byte[] Object(params byte[][] nodes)=>Aggregate(0x88,0,nodes);
+byte[] Array(uint hash,params byte[][] nodes)=>Aggregate(0x89,hash,nodes);
+byte[] Aggregate(byte tag,uint key,byte[][] nodes)
+{
+    using var m=new MemoryStream();using var w=new BinaryWriter(m);w.Write(tag);w.Write(key);w.Write((ushort)nodes.Length);
+    int offset=7+3*nodes.Length;
+    foreach(var child in nodes){w.Write((byte)(offset>>16));w.Write((byte)(offset>>8));w.Write((byte)offset);offset+=child.Length;}
+    foreach(var child in nodes)w.Write(child);return m.ToArray();
+}
+byte[] Entity(ulong guid,byte[] component,bool extra=false)
+{
+    var fields=new List<byte[]>{Number(0x0C5D8374,0),Number(0x0004EBF4,guid),String(0x005278BC,"Object"),Array(0x076023F3,component)};
+    if(extra)fields.Add(String(0xCAFEBABE,"harmless optional"));
+    return Object(fields.ToArray());
+}
+byte[] Catalog(uint id=42,bool duplicate=false)
+{
+    var fields=new List<byte[]>{Number(0x0069ED58,0x106C5),Number(0x04F8E898,0x098A8317),Number(0x0005C065,3,1),Number(0x000004F4,id,4)};
+    if(duplicate)fields.Add(Number(0x000004F4,id+1,4));
+    return Object(Number(0x04F8E898,0x0B941A38),Array(0x08FD4173,Object(fields.ToArray())));
+}
+byte[] Child(ulong root,string context="")
+{
+    var name=Object(Number(0x0069ED58,0x048DDB57),Number(0x04F8E898,0x54835),String(0x005C83B5,"Some_Stored_Path"));
+    var mesh=Object(Number(0x0069ED58,0x050DC364),Number(0x04F8E898,0x53C98),Number(0x090BADA4,root),String(0x0A65ACB4,context));
+    var path=Object(Number(0x0069ED58,0x0B859988),Number(0x04F8E898,0x080E6D0D),Array(0x08FD4173,name,mesh));
+    return Object(Number(0x04F8E898,0x0FCB7055),Array(0x06CCD6A3,path));
+}
+byte[] Group(params byte[][] entities)
+{
+    var qd=Object(String(0x54835,"Group"),String(0x4EBF4,"00000000-0000-0000-0000-000000000001"),Array(0x09AB83D4),Array(0x0590BAE3,entities));
+    using var m=new MemoryStream();using var w=new BinaryWriter(m);w.Write("QZIP\0NOCHK___"u8);w.Write(1u);w.Write((uint)qd.Length+6);w.Write((ushort)0);w.Write((uint)qd.Length);w.Write(qd);return m.ToArray();
+}
+byte[] Collection(params (uint Type,uint Id)[] pairs)
+{
+    using var m=new MemoryStream();using var w=new BinaryWriter(m);w.Write("QZIP\0GOGCCHK_"u8);w.Write(0u);w.Write(4u+(uint)pairs.Length*8);w.Write((uint)pairs.Length);
+    foreach(var pair in pairs){w.Write(pair.Type);w.Write(pair.Id);}return m.ToArray();
+}
+var rid=new ResourceIdentity("fixture",1);var rev=new SourceRevision("fixture","stamp");var rootGuid=0x674236051278EB15UL;var childGuid=0x3083530B5E2BA5C6UL;
+GameObjectRegistryGroup Parse(byte[] bytes)=>GameObjectRegistryReader.ReadGroup(bytes,rid,rev,123,new("game.dat",0,bytes.Length));
+var fixture=Parse(Group(Entity(rootGuid,Catalog(),true),Entity(childGuid,Child(rootGuid))));
+Check(fixture.Objects.Count==2 && fixture.Objects[0].Guid==rootGuid && fixture.Objects[0].Catalog?.CatalogId==42,"exact full-width object and typed GC_MESH Catalog");
+Check(fixture.Objects[1].ChildPath is {MeshGuid:var g,Context.Identifier:0,StoredPath:"Some_Stored_Path"}&&g==rootGuid,"exact child path and explicit Mesh object context");
+Check(fixture.Objects[1].Catalog is null,"child path never becomes own catalog or NODE binding");
+Check(Parse(Group(Entity(rootGuid,Catalog(42,true)))).Objects.Single().Catalog is null,"duplicate required Catalog field not selected");
+Check(Parse(Group(Entity(childGuid,Child(rootGuid,"foreign")))).Objects.Single().ChildPath?.Context.Identifier!=0,"nonlocal path context retained without substituting local");
+Reject(()=>Parse(Group(Entity(rootGuid,Catalog()))[..^1]),"truncated group rejected");
+var collectionBytes=Collection((19000,123),(99999,7));
+var coll=GameObjectRegistryReader.ReadCollection(collectionBytes,new("fixture",2),rev,9,new("game.dat",0,collectionBytes.Length));
+Check(coll.Members.Count==2&&coll.Members[0].Type==19000&&coll.Members[1].Type==99999,"unknown optional collection reference preserved");
+Reject(()=>GameObjectRegistryReader.ReadCollection(collectionBytes[..^1],new("fixture",2),rev,9,new("game.dat",0,collectionBytes.Length-1)),"truncated collection rejected");
+var localContext=new MovieAliasTargetContextEvidence(MovieAliasTargetContextStatus.Text,0,"",1);
+var unavailable=new MovieAliasTargetContextEvidence(MovieAliasTargetContextStatus.Unavailable);
+var graph=new GameObjectRegistryGraph(rev,[fixture],[coll]);
+Check(graph.Resolve(rootGuid,localContext,rev).Status==GameObjectRegistryStatus.Unique,"unique exact declaration and collection");
+Check(graph.Resolve(rootGuid,unavailable,rev).Status==GameObjectRegistryStatus.ContextUnavailable,"absent context is not inferred");
+Check(graph.Resolve(rootGuid,new(MovieAliasTargetContextStatus.Numeric,9,ValueOffset:1),rev).Status==GameObjectRegistryStatus.ContextUnavailable,"nonzero context not substituted");
+Check(graph.Resolve(rootGuid,localContext,new("other","stamp")).Status==GameObjectRegistryStatus.Foreign,"foreign revision rejected");
+var duplicateRaw=Group(Entity(rootGuid,Catalog())); var duplicateGroup=GameObjectRegistryReader.ReadGroup(duplicateRaw,new("fixture",3),rev,124,new("game.dat",10,duplicateRaw.Length));
+Check(new GameObjectRegistryGraph(rev,[fixture,duplicateGroup],[coll]).Resolve(rootGuid,localContext,rev).Status==GameObjectRegistryStatus.Ambiguous,"duplicate GUID declarations are ambiguous");
+Check(new GameObjectRegistryGraph(rev,[fixture],[coll,coll with {Identity=new("fixture",4)}]).Resolve(rootGuid,localContext,rev).Status==GameObjectRegistryStatus.Ambiguous,"duplicate collection membership ambiguous");
+var partial=new GameObjectRegistryGraph(rev,[fixture],[coll],false,new HashSet<ulong>{childGuid});
+Check(partial.Resolve(rootGuid,localContext,rev) is {Status:GameObjectRegistryStatus.Unique,UsedNegativeMarkerCoverage:true},"unreadable unrelated marker coverage does not erase unique parsed declaration");
+Check(partial.Resolve(childGuid,localContext,rev).Status==GameObjectRegistryStatus.IncompleteScope,"unqualified matching full Guid marker blocks target");
+Check(new GameObjectRegistryGraph(rev,[fixture],[coll],false).Resolve(rootGuid,localContext,rev).Status==GameObjectRegistryStatus.IncompleteScope,"unreadable unqualified frame remains globally unknown");
+Check(new GameObjectRegistryGraph(rev,[fixture],[coll],false,new HashSet<ulong>(),false).Resolve(rootGuid,localContext,rev).Status==GameObjectRegistryStatus.IncompleteScope,"unqualified collection cannot prove membership");
+Check(new GameObjectRegistryGraph(rev,[fixture],[],collectionScopeComplete:false).Resolve(rootGuid,localContext,rev).Status==GameObjectRegistryStatus.IncompleteScope,"unqualified missing membership remains unknown");
+var markerRaw=Group(Entity(rootGuid,Catalog()),Entity(childGuid,Child(rootGuid)));
+var markers=GameObjectRegistryReader.FindPotentialFullGuidMarkers(markerRaw,rid,rev,new("game.dat",0,markerRaw.Length));
+Check(markers.Select(m=>m.Guid).ToHashSet().SetEquals([rootGuid,childGuid]),"exact full-width tag/hash marker negative-coverage census");
+Reject(()=>GameObjectRegistryReader.FindPotentialFullGuidMarkers(markerRaw[..^1],rid,rev,new("game.dat",0,markerRaw.Length-1)),"malformed frame cannot support negative coverage");
+if(args.Length>0)
+{
+    var snapshot=await new ArchiveReader().OpenAsync(args[0]);
+    Check(snapshot.IndexContentId=="e1a97a33ae8c9e651266dc2370aa5e18b64db697bc83b77f16c84031b62c36a4","actual pinned index");
+    var budget=new AssetMemoryBudget(512L*1024*1024);
+    using(var index=await SceneGameObjectRegistryIndex.ReadAsync(snapshot,budget))
+    {
+        Console.WriteLine($"Registry: groups={index.QualifiedGroups}/{index.GroupCount}, collections={index.CollectionCount}, objects={index.ObjectCount}, roots={index.SceneRootCount}, bytes={index.SourceBytesRead}, retained={index.RetainedBytes}, notices={index.Diagnostics.Count}");
+        foreach(var notice in index.Diagnostics)Console.WriteLine("NOTICE "+notice);
+        foreach(var group in index.UnqualifiedGroups)Console.WriteLine($"Unqualified {group.Identity.Ordinal} exact sha {group.Source.PayloadSha256}, potential full Guid markers {group.PotentialGuidMarkers}");
+        var script1=await index.ReadScriptAsync(232170);
+        var script2=await index.ReadScriptAsync(232195);
+        var script3=await index.ReadScriptAsync(232613);
+        var c1=script1.Single(x=>x.Alias.StoredName=="FUN_FAIR_CYCLO - Alias");
+        var c2=script2.Single(x=>x.Alias.StoredName=="FUN_FAIR_CYCLO - Alias");
+        var outside=script3.Single(x=>x.Alias.StoredName=="FUN_FAIR - Alias");
+        Console.WriteLine($"CYCLO {c1.RegistryStatus} {c1.Declaration?.Guid:X} collection {c1.Collection?.Identity.Ordinal}, OUTSIDE {outside.RegistryStatus}");
+        Check(c1.RegistryStatus==GameObjectRegistryStatus.Unique&&c1.Root?.Scene.Ordinal==64905&&c2.Root?.Scene.Ordinal==64905&&c1.Declaration?.Guid==rootGuid,"actual both CYCLO script aliases join exact scene root");
+        Check(c1.UsedNegativeMarkerCoverage&&c2.UsedNegativeMarkerCoverage&&index.UnqualifiedGroups.Count==3,"actual full-width negative coverage of exactly three memory-limited groups");
+        Check(outside.RegistryStatus==GameObjectRegistryStatus.Unique&&outside.Root?.Scene.Ordinal==61016&&outside.Declaration?.Guid==0x16CB54B2BF45C599UL,"actual independent FUN_FAIR root join");
+        var child=script1.Single(x=>x.Alias.StoredName=="FunFairCycloA - Alias");
+        Check(child.Root?.Scene.Ordinal==64905&&child.Declaration?.ChildPath?.MeshGuid==rootGuid&&child.NodeIdentity is null,"actual child belongs to registry root, NODE mapping explicitly unknown");
+        var actualSections=new List<SceneSectionDocument>();
+        foreach(var (link,ordinal) in new[]{(c1,64905),(outside,61016)})
+        {
+            var r=snapshot.Records[ordinal];var decoded=await new SegsContainerReader().ReadAsync(snapshot,r,new(16*1024*1024,64*1024*1024));
+            var section=new SceneSectionReader().Read(new NativeObjectDirectoryLoader().Read(decoded)).Value!;
+            actualSections.Add(section);
+            Check(index.MatchesDecodedScene(link,section),"actual independently decoded section accepts exact root join "+ordinal);
+            Check(!index.MatchesDecodedScene(link,section with{Revision=new("foreign","stamp")}),"foreign decoded section rejected "+ordinal);
+        }
+        if(args.Contains("--all"))
+        {
+            var census=await index.ReadAllLinkedScriptsAsync();
+            Console.WriteLine($"Linked script census: scanned {census.VisitedScripts}/{census.ScriptCount}, qualified {census.QualifiedScripts}, linked {census.Links.Count}, distinct scene candidates {census.Links.Select(l=>l.Root!.Scene).Distinct().Count()}");
+            Check(census.Links.Any(l=>l.Script.Ordinal==232170&&l.Root?.Scene.Ordinal==64905)&&census.Links.Any(l=>l.Script.Ordinal==232613&&l.Root?.Scene.Ordinal==61016),"all-script dictionary join retains proven scenes");
+            foreach(var s in actualSections){var exact=index.LinksForDecodedScene(s);Check(exact.Count>0&&exact.All(l=>l.Root?.Scene==s.SourceContainer),"scene dictionary retains only exact decoded section "+s.SourceContainer.Ordinal);Check(index.LinksForDecodedScene(s with{Revision=new("foreign","stamp")}).Count==0,"foreign dictionary query returns no links");}
+            Console.WriteLine($"Retained bytes complete index {index.RetainedBytes}");
+        }
+    }
+    Check(budget.UsedBytes==0,"registry releases retained memory budget");
+}
+Console.WriteLine($"GameObject registry checks: {passed}");

@@ -108,6 +108,7 @@ public partial class SceneView : UserControl, IAsyncDisposable
         var generation = ++loadGeneration;
         ClearLargeDataApproval();
         await SuspendAsync();
+        await CancelLinkedScriptsAsync(releaseIndex:true);
         await ClearRenderingAsync();
         if (session is not null) session.Updated -= Session_Updated;
         ShowExportNotices(null);
@@ -199,6 +200,7 @@ public partial class SceneView : UserControl, IAsyncDisposable
 
     public async Task SuspendAsync()
     {
+        await CancelLinkedScriptsAsync();
         ClearComponentDebugArrows();
         queriesSuspended = true;
         catalogRefreshPending = false;
@@ -229,6 +231,7 @@ public partial class SceneView : UserControl, IAsyncDisposable
         ++queryGeneration;
         ++discoveryGeneration;
         await SuspendAsync();
+        await CancelLinkedScriptsAsync(releaseIndex:true);
         await ClearRenderingAsync();
         if (session is not null) session.Updated -= Session_Updated;
         ShowExportNotices(null);
@@ -334,6 +337,7 @@ public partial class SceneView : UserControl, IAsyncDisposable
 
     private async Task<SceneLoadedSection> LoadSectionAsync(ResourceIdentity identity, CancellationToken token)
     {
+        await CancelLinkedScriptsAsync();
         var current = session ?? throw new InvalidOperationException("Open Scenes first.");
         var generation = ++loadGeneration;
         await ClearRenderingAsync();
@@ -363,6 +367,7 @@ public partial class SceneView : UserControl, IAsyncDisposable
             if (generation != loadGeneration || !ReferenceEquals(current, session)) throw new OperationCanceledException(own.Token);
             if (!ReferenceEquals(section, loaded)) ClearLargeDataApproval();
             section = loaded;
+            RefreshLinkedScriptsScene();
             BuildHierarchy(loaded);
             BuildBranchChoices(loaded);
             UpdateRegionButtons();
@@ -566,6 +571,7 @@ public partial class SceneView : UserControl, IAsyncDisposable
 
     private void ClearInspector()
     {
+        ClearLinkedScriptsScene();
         ClearComponentInspector(releaseSource: true);
         InvalidateTextureQuery();
         ClearLightingInspector();
@@ -654,6 +660,7 @@ public partial class SceneView : UserControl, IAsyncDisposable
     }
     private void Cancel_Click(object sender, RoutedEventArgs e)
     {
+        if(linkedScriptsActive){linkedCancel?.Cancel();return;}
         ClearComponentDebugArrows();
         if (exportActive && exportCancellation is { } export)
         {

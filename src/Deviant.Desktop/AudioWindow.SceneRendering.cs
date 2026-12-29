@@ -48,6 +48,8 @@ public partial class AudioWindow
     private void InitializeSceneRendering()
     {
         sceneView.AssetBudgetFailure = OfferAssetBudgetChange;
+        sceneView.LinkedScriptBudgetProvider=()=>renderMemoryBudget??=new();
+        sceneView.OpenLinkedScriptProvider=OpenSceneLinkedScriptAsync;
         sceneView.RenderProvider = LoadRenderedSceneAsync;
         sceneView.StreamingRenderProvider = LoadStreamedSceneAsync;
         sceneView.ResidentVerifier = (source, token) => VerifyResidentSceneAsync(source, token, requireIdle: false);
