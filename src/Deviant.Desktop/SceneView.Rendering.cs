@@ -634,6 +634,7 @@ public partial class SceneView
             ? section?.ReferencesByNode.GetValueOrDefault(node)?.Select(item => new SceneObjectReferenceRow(item)).ToArray()
             : null;
         OpenReference.IsEnabled = false;
+        SetComponentInspector(occurrence.PlacementOrigin == RenderPlacementOrigin.ModelLocal ? null : occurrence.SceneNodeIdentity, occurrence.SceneEntityIdentity);
         Advanced.Text = $"Source name {occurrence.Label}\nOccurrence {occurrence.Key}\nInstance path:\n{string.Join("\n", occurrence.InstancePath.Select(item => item.Key))}\n\n" +
             string.Join("\n", materials.Select(material => $"Material {material.Asset.Identity.Key}\n{material.Asset.Profile}\n" +
                 string.Join("\n", material.Asset.Bindings.Select(binding => $"Slot {binding.SlotOrdinal}: {binding.Role}, UV {binding.TextureCoordinateSet}, scale {binding.UvScale}, offset {binding.UvOffset}")) +
@@ -682,6 +683,7 @@ public partial class SceneView
 
     private void ClearRenderInspector()
     {
+        ClearComponentInspector();
         SelectionSummary.Text = "";
         ExportSelectionButton.IsEnabled = false;
         InvalidateTextureQuery();
@@ -853,6 +855,7 @@ public partial class SceneView
             IdentityText.Text = row.Node.Node.Key; PropertiesText.Text = "";
             LocalMatrix.Text = FormatMatrix(row.Node.Local); WorldMatrix.Text = FormatMatrix(row.Node.World);
             Entities.ItemsSource = null; References.ItemsSource = null; OpenReference.IsEnabled = false;
+            SetComponentInspector(row.Node.Node);
             Advanced.Text = $"Path {row.Node.Key}\n" + string.Join("\n", row.Node.References.Select(reference => $"{reference.ResourceType}/{reference.Id}"));
         }
     }

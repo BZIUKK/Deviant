@@ -552,6 +552,7 @@ public partial class SceneView : UserControl, IAsyncDisposable
         References.SelectedIndex = -1;
         OpenReference.IsEnabled = false;
         SetLightingInspector(node.Identity, LightingChoicesForNode(entities), selectedEntity);
+        SetComponentInspector(node.Identity, selectedEntity);
         Advanced.Text = $"Identity {node.Identity.Key}\nRevision {node.Record.Revision.PhysicalSourceStamp}\n" +
             $"Stored names: {string.Join(", ", section.NamesByNode.GetValueOrDefault(node.Identity)?.Select(item => item.Text) ?? [])}\n" +
             $"Flags 0x{node.Record.Flags:X8}\nPivot {Format(node.Record.Pivot)}\n" +
@@ -564,6 +565,7 @@ public partial class SceneView : UserControl, IAsyncDisposable
 
     private void ClearInspector()
     {
+        ClearComponentInspector(releaseSource: true);
         InvalidateTextureQuery();
         ClearLightingInspector();
         SelectedName.Text = "Select a node";

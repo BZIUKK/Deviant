@@ -1,0 +1,62 @@
+# Read-only scene component inspection and stored chase leads
+
+## Exact scene sources
+
+Installed PC index v18 SHA-256 `e1a97a33ae8c9e651266dc2370aa5e18b64db697bc83b77f16c84031b62c36a4`; dependency sidecar SHA-256 `c47f0fde7bd550ac88fca73ce67c97500460b788af5add98d18e756892ffee9e`. All identities below refer only to this source revision.
+
+| Scene | Top-level ordinal | Archive pair | NODE count | Entity count | Native frames | Uniquely associated nodes |
+|---|---:|---|---:|---:|---:|---:|
+| FUN_FAIR_CYCLO | 64905 | 29/5729 | 110 | 110 | 244 | 109 |
+| FUN_FAIR_OUTSIDE | 61016 | 29/2305 | 1454 | 1454 | 3042 | 1452 |
+
+CYCLO includes ENTCATLG v2 entity 2207/34333 on NODE 2002/394759 with catalog 3/2666 (archive ordinal64906, stored name FUN_FAIR_CYCLO), and entity 2207/34334 on NODE 2002/394765 with catalog 3/2376 (ordinal64740, SKY_FUNFAIRNIGHT). OUTSIDE's ENTCATLG v2 stored names include FUN_FAIR_OUTSIDE (catalog 3/1068, ordinal61017) and FUN_FAIR_OLDSHOP (catalog 3/1069, ordinal64031), and the same SKY_FUNFAIRNIGHT.
+
+Read the first serialized subclass only at the established COM_CONT v6 / LOADCONT v2 / ENTITY v7 boundary. The four ENTITY v7 typed pairs are Node and unnamed Reference1–3, each read at its exact source extent; absent 0/0 stays absent. Resolve only local native typed identity in the owning directory; even a same-number archive entry or different native type is not a match. Unknown fields retain original source memory/extent, including unqualified subclass bodies and optional trailing additions. No runtime behavior, script ownership or scene membership is inferred from names or numeric proximity.
+
+| Native type | Serialized first subclass | CYCLO instances |
+|---|---|---:|
+| 2220 | PEMITINS v1 | 88 |
+| 2064 | TRANSFOR v2 | 5 |
+| 2019 | PARTICLE v21 | 4 |
+| 2190 | PART_COL v3 | 4 |
+| 2211 | IBLLIGHT v13 | 3 |
+| 2207 | ENTCATLG v2 | 2 |
+| 2007 | CAMERA__ v20 | 1 |
+| 2050 | LIGHTABC v25 | 1 |
+| 2174 | SCE_ZONE v20 | 1 |
+| 2218 | LITPBV__ v8 | 1 |
+
+The exact 2220/PEMITINS v1 first subclass has one 8-byte typed pair, all 88 CYCLO instances reference unique local PARTICLE 2019/8571. OUTSIDE independently has 1190 PEMITINS v1 entries (476→2019/8300, 476→8301, 238→8303, three unique local targets). TRANSFOR v2 has one raw flag byte after its tag/version, not a meaning assertion. Example native frame 2220/40038 on node 2002/486573 has exact subclass bytes `50 45 4D 49 54 49 4E 53 01 00 00 00 E3 07 00 00 7B 21 00 00`; base reference 2064/15386 resolves a TRANSFOR v2 member on node 2002/486572. No source payload media data retained.
+
+Standalone scene component reader and probe passed 19 tests, including actual two-scene census, existing independent local resolver node association, unique/missing/ambiguous type-scoped edges, exact extents, unknown tag, unknown extra bytes, malformed subclass, raw flag, malformed base and foreign/cancel cases. Source model stores full source/revision, native typed reference, candidate identities, resolution and provenance. Future debug arrows must use only uniquely resolved exact links with independently known target/source placement, not raw or unbound edges.
+
+
+## Selected-object inspector UI
+
+Scenes → Inspector → Components displays the exact selected node identity and native component cards. A stored serialized tag/version and typed source identity are separate from interpreted fields. Resolved and unresolved/absent local references appear separately, with an Open local target button only when the unique same-section candidate can actually navigate to a known node/entity. Model-local mesh placement is not treated as scene provenance. Unknown subclass extent and at most 32 preview bytes are shown, along with complete card identity/revision and bounded candidate identity previews. No script or event ownership inferred, no editing or playback, no debug arrows yet.
+
+Focused Release build (GenerateDesktopArtifacts=false) passed with 0 warnings/errors. Hidden actual FUN_FAIR_CYCLO scene UI probe passed 11 checks, covering initial empty controls, selected PEMITINS card and exact local Particle link, absence list, local navigation, TRANSFOR selection with raw flag (its legitimate typed Reference2 points back to emitter40038), canceled selection, unbound node clearing, and workspace unloading. The optional screenshot shows a detached inspector-only panel, not a full viewport, theme or animated sidebar acceptance test. No foreground application or installed game state changed.
+## Independent stored movie/event leads (not scene-linked)
+
+The exact ordered dependency sidecar lists 244 entries for CYCLO and 3042 for OUTSIDE: no direct type63 script-bundle, type4288 cinematic, type4241 GMK or type2212 animation event references. Reverse scan of relevant scene and catalog pairs found the exact type3 scene/cat roots and type29 catalog bodies, but no direct cinematic owner. This is not absence of a runtime link by another mechanism. Global stored script name evidence is separate from verified scene-reference graphs.
+
+A bounded read of all 5,479 type4288 scripts (360,678,901 source bytes, one resource at a time, no extraction/cache) yielded actual framed names:
+
+| Script ordinal/native id | Exact name | SCRIPT v5 tag offset | MOV_MISC v7 tag offset | MOV_ELEM v1 offset; declared elements |
+|---|---|---:|---:|---|
+| 238101 / 15759 | CHASE_CARS | 488 | 543 | 598; 22 |
+| 238437 / 17030 | CHASE_CAR | 496 | 550 | 604; 22 |
+| 232613 / 16453 | LookForFunFair | 16860 | 16919 | 16978; 86 |
+
+These three names are duplicated in independently length-prefixed SCRIPT v5 and MOV_MISC v7 framing. Stored script232195/native15769 additionally contains SCRIPT v5 `Evt_SNOW_CAM_CYCLO_ON` (tag6337) and `Evt_SNOW_CAM_CYCLO_OFF` (tag6572), with class0x1240/6 common action prefix and MOVIEABC v6 after SC_FRM_W v0. Script232195 and script232170/native15184 both contain QD length-prefixed property strings `FUN_FAIR_CYCLO - Alias` and `FunFairCycloA - Alias`, not an independently verified scene-binding yet.
+
+CHASE_CARS script SHA-256 `e57a180dab6b1efa1cb6a3d2e71492bb959420e1dcd114ecbc4fadee6b710b97`; CHASE_CAR `8684d3118566b49a137cb1f9c8cb0b3eda7732c717c5262c5d15e6cae367822d`. Both lists start with class0xFD8/6 named `TimeControl`, followed at offsets823 and829 by a complete class0xFBA/6 MOVIE_PLAY_ANIM_ACTION; existing MovieTimelineReader independently decoded exact extents [823,1195) and [829,1201) with stored action name `X0701K_CHASE_HUNT_KF_X07KBADBOYCAR01_BEFORECARCRASH02_3`, same typed clip 2033/38257, distinct full primary alias keys 5955760879506070921 and10928209014645323112. No claim this is deleted, unreachable, or currently playable.
+
+## Native executable qualification for next timeline milestone
+
+Pinned installed executable SHA-256 `ecf52321921387e683904e089082d76b973326fc093af14e524056715519c1cf`, image base 0x140000000. Native class registration and serialization callbacks inspected read-only from this executable (no game launch or live attachment).
+
+- Registration 0x140AE6441 supplies id0xFD8, 0x140AE6447 references exact string TIME_CONTROL_ACTION. MTICOA tag registration at0x140AE6310, v1 reader0x140AE65B0 and writer0x140AE66E0. Stored tag is padded MTICOA__ v1. Reader/writer consume 4 floats (+0x2a8/2ac/2b0/2b4), 1 byte (+0x2b8), 2 u64 keys (+0x2c0/2c8); total33 serialized body bytes. Property reader0x140AE73E0 names FadeInTime (+0x2ac), FadeOutTime (+0x2b0), RatioTarget (+0x2b4), UseSystemTime (+0x2b8), RatioVariable (two u64 fields); +0x2a8 computed as end minus start. No time-unit inference. Both chase samples' exact payload values are duration33333.33203125, fade-in0, fade-out0, ratio0.20000000298023224, flag0, distinct first ratio-variable key, common second key. Exact next class confirmed at offsets823/829.
+- Registration 0x14080DCD1 supplies id0xFF7, 0x14080DCD7 references exact string MOVIE_EVENT_CAMERA_SYSTEM. MOVCAMSY v1 reader0x14080DDE0, writer0x14080DE60; distinct from MOVIE_ACTION_CAMERA_SYSTEM 0xFCC with later versions. LookForFunFair first action at16994 is class0xFF7/6, named `CamSys Event`, subclass MOVCAMSY v1 at17159. Native property helper0x14080D6A0 names TagExpression, CamSys Interpolation, and Use zoning. Reader/writer use counted string (actual value `introparc`), two raw flag bytes, then a collection helper (reader0x1409BFAD0/writer0x1409BFC80). Collection body not yet qualified; do not skip arbitrary bytes or claim complete timeline traversal. Current timeline decoder stops on these unsupported classes, so full chase/funfair list and exact scene-script ownership remain unresolved.
+
+No scene overrides, editing, script execution or game launch in this milestone.

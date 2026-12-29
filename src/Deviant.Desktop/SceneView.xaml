@@ -190,6 +190,17 @@
        </Style></TextBlock.Style>
       </TextBlock>
      </StackPanel></ScrollViewer></TabItem>
+     <TabItem Header="Components"><ScrollViewer VerticalScrollBarVisibility="Auto"><StackPanel Margin="0,0,4,0">
+      <TextBlock x:Name="ComponentSelectionStatus" Text="Select an exact scene node." TextWrapping="Wrap" Margin="0,0,0,8"/>
+      <ListBox x:Name="ComponentCards" DisplayMemberPath="Label" SelectionChanged="ComponentCards_SelectionChanged" MaxHeight="180" ScrollViewer.HorizontalScrollBarVisibility="Disabled" Margin="0,0,0,8"/>
+      <TextBox x:Name="ComponentDetails" IsReadOnly="True" TextWrapping="Wrap" BorderThickness="0" Margin="0,0,0,8" AutomationProperties.Name="Native component details"/>
+      <TextBlock Text="Resolved native references" FontWeight="SemiBold" Margin="0,4,0,3"/>
+      <ListBox x:Name="ComponentResolvedReferences" DisplayMemberPath="Label" SelectionChanged="ComponentResolvedReferences_SelectionChanged" MaxHeight="180" ScrollViewer.HorizontalScrollBarVisibility="Disabled" Margin="0,0,0,4"/>
+      <Button x:Name="OpenComponentTarget" Content="Open local target" IsEnabled="False" Click="OpenComponentTarget_Click" HorizontalAlignment="Left" Margin="0,0,0,8"/>
+      <TextBlock Text="Unresolved / absent references" FontWeight="SemiBold" Margin="0,4,0,3"/>
+      <ListBox x:Name="ComponentUnresolvedReferences" DisplayMemberPath="Label" MaxHeight="180" ScrollViewer.HorizontalScrollBarVisibility="Disabled" Margin="0,0,0,8"/>
+      <TextBlock Text="Script and event ownership has not been qualified for these components. Native references are stored data, not runtime behavior." Opacity=".8" TextWrapping="Wrap" Margin="0,8,0,0"/>
+     </StackPanel></ScrollViewer></TabItem>
      <TabItem Header="Details"><ScrollViewer VerticalScrollBarVisibility="Auto"><StackPanel>
       <TextBlock x:Name="IdentityText" TextWrapping="Wrap" Margin="0,0,0,8"/><TextBlock x:Name="PropertiesText" TextWrapping="Wrap" Margin="0,0,0,8"/>
       <TextBlock Text="Local matrix" FontWeight="SemiBold"/><TextBox x:Name="LocalMatrix" IsReadOnly="True" FontFamily="Consolas" TextWrapping="Wrap" Margin="0,3,0,8"/>
