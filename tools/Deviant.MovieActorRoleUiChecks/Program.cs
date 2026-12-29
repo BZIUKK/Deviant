@@ -17,6 +17,20 @@ class Program
   var app=new Application();int exit=1;var dispatcher=Dispatcher.CurrentDispatcher;
   app.Resources.MergedDictionaries.Add(new ResourceDictionary{Source=new Uri("pack://application:,,,/Deviant;component/ControlStyles.xaml",UriKind.Absolute)});
   dispatcher.BeginInvoke(async()=>{try{
+   if(args.Contains("--interval-sweep"))
+   {
+    var intervals=CinematicIntervalSweep.Plan([new CinematicIntervalSweep.Action(1,1,0,10),new CinematicIntervalSweep.Action(2,2,0,10),new CinematicIntervalSweep.Action(3,2,3,5),new CinematicIntervalSweep.Action(4,1,6,null),new CinematicIntervalSweep.Action(5,0,8,9),new CinematicIntervalSweep.Action(6,2,2,2)],0,10);
+    var before=intervals.Single(i=>i.Start==0&&i.End==2);var overlap=intervals.Single(i=>i.Start==3);var clear=intervals.Single(i=>i.Start==5);var unknownEnd=intervals.Single(i=>i.Start==6);var unknownRole=intervals.Single(i=>i.Start==8);var after=intervals.Single(i=>i.Start==9);
+    if(before.UniqueActions.Count!=2||overlap.UniqueActions.Count!=1||!overlap.AmbiguousRoles.Contains(2UL)||clear.UniqueActions.Count!=2||unknownEnd.UniqueActions.Count!=1||!unknownEnd.AmbiguousRoles.Contains(1UL)||!unknownRole.UnknownRoleActive||unknownRole.UniqueActions.Count!=0||after.UnknownRoleActive||after.UniqueActions.Count!=1)throw new Exception("Half-open activity multiplicity or unknown timing guard failed.");
+    var missingStart=CinematicIntervalSweep.Plan([new CinematicIntervalSweep.Action(1,1,null,4),new CinematicIntervalSweep.Action(2,2,0,10)],0,10);
+    if(!missingStart[0].AmbiguousRoles.Contains(1UL)||missingStart[^1].AmbiguousRoles.Contains(1UL)||missingStart[^1].UniqueActions.Count!=1)throw new Exception("Unknown start was guessed.");
+    var reversed=CinematicIntervalSweep.Plan([new CinematicIntervalSweep.Action(1,1,8,2),new CinematicIntervalSweep.Action(2,2,0,10)],0,10);
+    if(reversed.Any(i=>!i.AmbiguousRoles.Contains(1UL)||i.UniqueActions.ContainsKey(1)))throw new Exception("Invalid interval was guessed inactive.");
+    try{CinematicIntervalSweep.Plan(Enumerable.Range(0,513).Select(i=>new CinematicIntervalSweep.Action(i,1,0,10)).ToArray(),0,10);throw new Exception("Action cap not enforced.");}catch(InvalidDataException){}
+    try{CinematicIntervalSweep.Plan(Enumerable.Range(0,400).Select(i=>new CinematicIntervalSweep.Action(i,(ulong)i+1,i/100d,10-i/100d)).ToArray(),0,10);throw new Exception("Retained interval entry cap not enforced.");}catch(InvalidDataException){}
+    try{CinematicIntervalSweep.Plan([new CinematicIntervalSweep.Action(1,1,0,10)],0,10,new CancellationToken(true));throw new Exception("Cancellation not enforced.");}catch(OperationCanceledException){}
+    Console.WriteLine("PASS pure exact role interval sweep: partial overlaps, half-open boundary, zero length, unknown role/end, capacity and cancellation; no archive opened.");exit=0;return;
+   }
    var snapshot=await new ArchiveReader().OpenAsync(args[0]);var budget=new AssetMemoryBudget(args.Length>1&&args[1]=="--library"?2L*1024*1024*1024:AssetMemoryBudget.DefaultMaximumBytes);var view=new AnimationRecordView();await view.LoadAsync(snapshot,default,budget);
    if(args.Length>1&&args[1]=="--segment-preview")
    {
@@ -425,12 +439,49 @@ class Program
       }
       try{using var cancelled=sequence.Sample(0,new CancellationToken(true));throw new Exception("Sequence cancellation ignored.");}catch(OperationCanceledException){}
       if(!sequence.HasStoredClock||sequence.KnownStart!=0||sequence.KnownEnd<=sequence.End||sequence.UnspecifiedEnds!=1)throw new Exception("Actual complete stored timeline finite extent/unspecified end lost.");
-      double actorOffset=sequence.Start-sequence.KnownStart,actorEnd=sequence.End-sequence.KnownStart,gapTime=3.56766650390625-sequence.KnownStart;
-      using(var before=sequence.SampleStoredClock(Math.BitDecrement(actorOffset)))if(before.HasQualifiedActors||before.SourceSeconds.Count!=0||before.Stored is null)throw new Exception("Pose before verified actor start.");
+      double actorOffset=sequence.Start-sequence.KnownStart,actorEnd=sequence.End-sequence.KnownStart;
+      if(sequence.Coverage.Count==0||sequence.Coverage.Zip(sequence.Coverage.Skip(1)).Any(v=>v.First.End>v.Second.Start))throw new Exception("Verified interval list overlaps or is empty.");
+      bool Covered(double t)=>sequence.Coverage.Any(c=>c.Start<=t&&t<c.End);
+      double gapTime=new[]{3.56766650390625,1d,7d,10d}.Where(t=>!Covered(t)&&t<sequence.Start).Select(t=>t-sequence.KnownStart).FirstOrDefault(double.NaN);
+      if(!double.IsFinite(gapTime))throw new Exception("Actual prior unresolved gap not found.");
+      string gapShot;using(var proof=sequence.SampleStoredClock(gapTime))gapShot=proof.Stored?.Shot??throw new Exception("Gap stored shot unavailable.");
+      foreach(var coverage in sequence.Coverage)
+      {
+        using var frame=sequence.SampleStoredClock((coverage.Start+coverage.End)*.5-sequence.KnownStart);
+        if(!frame.HasQualifiedActors||frame.Timeline?.ActorOccurrence!=coverage.FirstAction)throw new Exception("Verified sweep span did not publish exact occurrence.");
+        for(int a=0;a<2;a++)
+        {
+          var actor=sequence.Actors[a];var action=fairDoc.Actions.Single(v=>v.Index==(a==0?coverage.FirstAction:coverage.SecondAction));
+          if(action.StoredAliasKeys?.Primary!=actor.Request.Action.Keys.Primary||action.AnimationReference!=actor.Request.Action.RawClip)throw new Exception("Expanded interval changed exact role/clip identity.");
+          var segment=AuthoredCinematicSegmentSpec.FromAction(action)?.Bind(actor.Clip.Binding.Timing)??throw new Exception("Expanded occurrence physical trim unavailable.");
+          float expected=segment.SourceSeconds(frame.TimelineSeconds-segment.TimelineStart);
+          if(frame.SourceSeconds[a]!=expected)throw new Exception("Expanded occurrence retained prior source time.");
+          using var direct=actor.Clip.CreateFrame(expected,true);foreach(var (key,p) in frame.Poses[a].Primitives)if(p.Positions.Zip(direct.Primitives[key].Positions).Any(v=>v.First!=v.Second||!float.IsFinite(v.First.X)||!float.IsFinite(v.First.Y)||!float.IsFinite(v.First.Z)))throw new Exception("Expanded exact source vertex mismatch.");
+        }
+        using(var start=sequence.SampleStoredClock(coverage.Start-sequence.KnownStart))if(!start.HasQualifiedActors||start.Timeline?.ActorOccurrence!=coverage.FirstAction)throw new Exception("Exact sweep start did not select current occurrence.");
+        var adjacent=sequence.Coverage.SingleOrDefault(c=>c.Start==coverage.End);
+        using(var end=sequence.SampleStoredClock(coverage.End-sequence.KnownStart))if(adjacent is null?end.HasQualifiedActors:!end.HasQualifiedActors||end.Timeline?.ActorOccurrence!=adjacent.FirstAction)throw new Exception("Half-open adjacent action boundary retained old occurrence.");
+        Console.WriteLine($"Qualified exact swept pair {coverage.FirstAction}/{coverage.SecondAction}: {coverage.Start:R}..{coverage.End:R}.");
+      }
+      Console.WriteLine($"PASS actual scalable role sweep {sequence.Coverage.Count} verified interval(s); independent source clocks, finite vertices and adjacent boundaries.");
+      var activity=CinematicIntervalSweep.Plan(fairDoc.Actions.Where(a=>a.AnimationReference is not null).Select(a=>new CinematicIntervalSweep.Action(a.Index,a.StoredAliasKeys?.Primary??0,a.PhysicalTiming.StartSeconds,a.PhysicalTiming.EndSeconds)).ToArray(),sequence.KnownStart,sequence.KnownEnd);
+      var roles=funFair.ExactIndexedAnimations.GroupBy(a=>a.Keys.Primary).OrderBy(g=>g.Key).ToArray();
+      foreach(var role in roles)
+      {
+        int eligible=role.Count(a=>AuthoredCinematicClipRequest.CanAttempt(cutRegistry.ForAction(a),cutCompatibility.ForAction(a,cutRegistry)));
+        int rigid=role.Count(a=>a.StoredItems.Any(NativeRigidItemAnimationSession.CanAttempt));
+        Console.WriteLine($"Retained role {role.First().RoleName}: {role.Count()} exact actions, {eligible} metadata-qualified skinned candidates, {rigid} rigid candidates; no new source opened.");
+      }
+      foreach(var interval in activity.Where(i=>i.Start<sequence.Start))
+      {
+        var state=sequence.Actors.Select(actor=>{ulong key=actor.Request.Action.Keys.Primary;if(interval.AmbiguousRoles.Contains(key))return actor.Label+": multiple/unknown";if(!interval.UniqueActions.TryGetValue(key,out int index))return actor.Label+": absent";var raw=fairDoc.Actions.Single(a=>a.Index==index);var row=funFair.ExactIndexedAnimations.SingleOrDefault(a=>a.ActionStart==raw.StartOffset&&a.ActionEnd==raw.EndOffset);return actor.Label+":"+(row is not null&&row.Clip==actor.Request.Clip?" same exact clip":" other/unavailable clip");});
+        Console.WriteLine($"Stored activity {interval.Start:R}..{interval.End:R}: {string.Join(" | ",state)}.");
+      }
+      using(var before=sequence.SampleStoredClock(Math.BitDecrement(actorOffset)))if(before.HasQualifiedActors!=Covered(before.TimelineSeconds)||before.Stored is null)throw new Exception("Pose before verified actor start.");
       using(var at=sequence.SampleStoredClock(actorOffset))if(!at.HasQualifiedActors||at.TimelineSeconds!=sequence.Start||at.Stored?.Shot!="Crane NEW")throw new Exception("Exact actor/shot start boundary incorrect.");
       using(var last=sequence.SampleStoredClock(Math.BitDecrement(actorEnd)))if(!last.HasQualifiedActors||last.TimelineSeconds>=sequence.End)throw new Exception("Last qualified half-open actor interval unavailable.");
       using(var after=sequence.SampleStoredClock(actorEnd))if(after.HasQualifiedActors||after.TimelineSeconds!=sequence.End||after.Stored?.Shot!="Crane NEW")throw new Exception("Actor coverage end retained stale pose or lost stored shot.");
-      using(var gap=sequence.SampleStoredClock(gapTime))if(gap.HasQualifiedActors||gap.Poses.Count!=0||gap.SourceSeconds.Count!=0||gap.Stored?.Shot!="2 SHOT"||gap.Stored.Camera is null)throw new Exception("Unqualified gap lost exact stored camera/shot or invented actor pose.");
+      using(var gap=sequence.SampleStoredClock(gapTime))if(gap.HasQualifiedActors||gap.Poses.Count!=0||gap.SourceSeconds.Count!=0||gap.Stored?.Shot!=gapShot||gap.Stored.Camera is null)throw new Exception("Unqualified gap lost exact stored camera/shot or invented actor pose.");
       using(var end=sequence.SampleStoredClock(sequence.KnownDuration))if(end.HasQualifiedActors||end.TimelineSeconds!=sequence.KnownEnd)throw new Exception("Known finite endpoint inferred actor continuation.");
       try{using var cancelled=sequence.SampleStoredClock(gapTime,new CancellationToken(true));throw new Exception("Gap cancellation ignored.");}catch(OperationCanceledException){}
       Console.WriteLine($"PASS exact finite stored clock {sequence.KnownStart:R}..{sequence.KnownEnd:R}, {sequence.UnspecifiedEnds} unspecified end, verified half-open actor start/end and gap-only camera.");
@@ -451,13 +502,13 @@ class Program
       if(!window.PublicationPending||window.PublishedTimelineSeconds is not null)throw new Exception("Rejected tile exposed partial publication.");
       fail=false;await window.SeekAsync(actorOffset+sequence.Duration*.3);if(window.PublicationPending||window.PublishedSourceSeconds.Count!=2)throw new Exception("Qualified shared preview did not recover after a rejected tile.");
       var beforeGapUploads=uploaded.Count;await window.SeekAsync(gapTime);
-      if(window.PublicationPending||!window.ActorTilesBlank||window.PublishedTimelineSeconds!=gapTime+sequence.KnownStart||window.PublishedSourceSeconds.Count!=0||window.PublishedShot!="2 SHOT"||uploaded.Count!=beforeGapUploads)throw new Exception("Backward gap exposed stale actor tile or failed to publish stored shot.");
+      if(window.PublicationPending||!window.ActorTilesBlank||window.PublishedTimelineSeconds!=gapTime+sequence.KnownStart||window.PublishedSourceSeconds.Count!=0||window.PublishedShot!=gapShot||uploaded.Count!=beforeGapUploads)throw new Exception("Backward gap exposed stale actor tile or failed to publish stored shot.");
       await window.SeekAsync(actorOffset);if(window.PublicationPending||window.ActorTilesBlank||window.PublishedSourceSeconds.Count!=2)throw new Exception("Return from gap did not restore both exact actors.");
       entered=new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);release=new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
       hold=true;var late=window.SeekAsync(actorOffset+sequence.Duration*.7);
       try{await entered.Task.WaitAsync(TimeSpan.FromSeconds(5));hold=false;var backGap=window.SeekAsync(gapTime);release.TrySetResult();await Task.WhenAll(late,backGap);}
       finally{release.TrySetResult();}
-      if(window.PublicationPending||!window.ActorTilesBlank||window.PublishedSourceSeconds.Count!=0||window.PublishedShot!="2 SHOT"||uploaded.Any(a=>a.Sequence==window.PublishedSequence))throw new Exception("Late actor upload reappeared across backward gap.");
+      if(window.PublicationPending||!window.ActorTilesBlank||window.PublishedSourceSeconds.Count!=0||window.PublishedShot!=gapShot||uploaded.Any(a=>a.Sequence==window.PublishedSequence))throw new Exception("Late actor upload reappeared across backward gap.");
       Console.WriteLine("PASS delayed actor frame invalidated by backward gap; stored shot publishes with both tiles blank and no actor upload receipt.");
       await window.SeekAsync(actorEnd);if(window.PublicationPending||!window.ActorTilesBlank||window.PublishedSourceSeconds.Count!=0||window.PublishedShot!="Crane NEW")throw new Exception("Actor end boundary did not blank both tiles.");
       Console.WriteLine("PASS hidden two-tile shared publication barrier: delayed/rejected actor cannot expose mixed frame; backward seek and recovery exact.");

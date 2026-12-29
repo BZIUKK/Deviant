@@ -45,11 +45,14 @@ public sealed class CutsceneSequencePreviewWindow : Window,IAsyncDisposable
         play=new Button{Content="Play",IsEnabled=false,HorizontalAlignment=HorizontalAlignment.Left};footer.Children.Add(play);
         slider=new Slider{Maximum=sequence.KnownDuration,Minimum=0,IsEnabled=false};footer.Children.Add(slider);
         var coverage=new Grid{Height=7,Margin=new Thickness(0,0,0,4)};coverage.SetResourceReference(Panel.BackgroundProperty,"ControlBackground");
-        coverage.ColumnDefinitions.Add(new(){Width=new GridLength(Math.Max(0,sequence.Start-sequence.KnownStart),GridUnitType.Star)});
-        coverage.ColumnDefinitions.Add(new(){Width=new GridLength(sequence.Duration,GridUnitType.Star)});
-        coverage.ColumnDefinitions.Add(new(){Width=new GridLength(Math.Max(0,sequence.KnownEnd-sequence.End),GridUnitType.Star)});
-        var qualified=new Border();qualified.SetResourceReference(Border.BackgroundProperty,"AccentBrush");Grid.SetColumn(qualified,1);coverage.Children.Add(qualified);footer.Children.Add(coverage);
-        footer.Children.Add(new TextBlock{Text=(sequence.HasStoredClock?$"Known stored clock {sequence.KnownStart:0.###}-{sequence.KnownEnd:0.###} s"+(sequence.UnspecifiedEnds>0?$"; {sequence.UnspecifiedEnds} stored action end(s) unspecified.":"."):"Stored clock extent unavailable; showing verified overlap only.")+$" Shaded: verified actor interval {sequence.Start:0.###}-{sequence.End:0.###} s. Other times have no qualified two-actor pose.",TextWrapping=TextWrapping.Wrap,Margin=new Thickness(0,0,0,4)});
+        double cursor=sequence.KnownStart;
+        foreach(var interval in sequence.Coverage)
+        {
+            AddCoverageColumn(interval.Start-cursor,false);AddCoverageColumn(interval.End-interval.Start,true);cursor=interval.End;
+        }
+        AddCoverageColumn(sequence.KnownEnd-cursor,false);footer.Children.Add(coverage);
+        void AddCoverageColumn(double width,bool verified){if(width<=0)return;int col=coverage.ColumnDefinitions.Count;coverage.ColumnDefinitions.Add(new(){Width=new GridLength(width,GridUnitType.Star)});if(verified){var shade=new Border();shade.SetResourceReference(Border.BackgroundProperty,"AccentBrush");Grid.SetColumn(shade,col);coverage.Children.Add(shade);}}
+        footer.Children.Add(new TextBlock{Text=(sequence.HasStoredClock?$"Known stored clock {sequence.KnownStart:0.###}-{sequence.KnownEnd:0.###} s"+(sequence.UnspecifiedEnds>0?$"; {sequence.UnspecifiedEnds} stored action end(s) unspecified.":"."):"Stored clock extent unavailable; showing verified overlap only.")+$" Shaded: {sequence.Coverage.Count} verified two-actor interval(s). Other times have no qualified two-actor pose.",TextWrapping=TextWrapping.Wrap,Margin=new Thickness(0,0,0,4)});
         status=new TextBlock{Text="Preparing two exact actor poses…",TextWrapping=TextWrapping.Wrap};footer.Children.Add(status);
         camera=new TextBlock{TextWrapping=TextWrapping.Wrap};footer.Children.Add(new Expander{Header="Stored camera values",IsExpanded=false,Content=camera});
         var grid=new Grid();grid.ColumnDefinitions.Add(new(){Width=new GridLength(1,GridUnitType.Star)});grid.ColumnDefinitions.Add(new(){Width=new GridLength(1,GridUnitType.Star)});root.Children.Add(grid);
