@@ -39,14 +39,14 @@ public partial class MovieActorRoleView
             ReferenceEquals((StoredItemChoice.SelectedItem as ItemChoice)?.Link,choice.Link),token);
     }
     private async Task<NativeRigidItemAnimationSession> OpenRigidItemCoreAsync(CinematicActionReference action,CinematicStoredItemLink item,
-        Func<bool>? selectionStillCurrent,CancellationToken token)
+        Func<bool>? selectionStillCurrent,CancellationToken token,bool previewStoredSegment=false)
     {
         if(bulkIndex is not {} index||snapshot is not {} source||budget is not {} memory||
             !NativeRigidItemAnimationSession.CanAttempt(item)||cancellation is not null||authoredActionActive||itemWindowProcessing)
             throw new InvalidOperationException("Selected animated object is unavailable; refresh animations.");
         var own=cancellation=CancellationTokenSource.CreateLinkedTokenSource(token);long current=generation;
         UpdateButtons();RoleStatus.Text="Validating the selected object's exact geometry and motion.";
-        var task=Task.Run(()=>NativeRigidItemAnimationSession.OpenAsync(source,index,action,item,memory,own.Token),own.Token);
+        var task=Task.Run(()=>NativeRigidItemAnimationSession.OpenAsync(source,index,action,item,memory,own.Token,previewStoredSegment),own.Token);
         active.Add(task);NativeRigidItemAnimationSession? candidate=null;
         try
         {
@@ -62,12 +62,12 @@ public partial class MovieActorRoleView
     /// <summary>Optional presenter for a host or headless fixture. The exact native session
     /// is always opened first; the presenter cannot substitute a different model or clip.</summary>
     public Func<NativeRigidItemAnimationSession,bool,CancellationToken,Task>? LibraryRigidItemPresenter{get;set;}
-    public async Task RunLibraryRigidItemAsync(CinematicActionReference action,CinematicStoredItemLink item,bool export,CancellationToken token=default,Window? owner=null)
+    public async Task RunLibraryRigidItemAsync(CinematicActionReference action,CinematicStoredItemLink item,bool export,CancellationToken token=default,Window? owner=null,bool previewStoredSegment=false)
     {
         NativeRigidItemAnimationSession? session=null;long current=generation;bool presentationOwned=false;
         try
         {
-            session=await OpenRigidItemCoreAsync(action,item,null,token);token.ThrowIfCancellationRequested();
+            session=await OpenRigidItemCoreAsync(action,item,null,token,previewStoredSegment&&!export);token.ThrowIfCancellationRequested();
             presentationOwned=itemWindowProcessing=true;UpdateButtons();
             if(LibraryRigidItemPresenter is {} presenter)
                 await presenter(session,export,token);

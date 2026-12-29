@@ -1,6 +1,7 @@
 using System.Globalization;
 using System.Windows;
 using System.Windows.Controls;
+using Deviant.Browser;
 
 namespace Deviant.Desktop;
 
@@ -8,16 +9,17 @@ public partial class AnimationPlaybackView : UserControl, IAsyncDisposable
 {
     private AnimationPlaybackController? controller;
     private bool refreshing,ownerMotionOnly;
+    private AuthoredCinematicSegment? segment;
     private bool? explicitInPlace;
     private long generation;
     public AnimationPlaybackView() { InitializeComponent(); IsVisibleChanged += VisibilityChanged; }
     public event EventHandler<Exception>? PlaybackFailed;
-    public async Task SetClipAsync(double duration, Func<double, bool, CancellationToken, Task> update,bool ownerOnly=false)
+    public async Task SetClipAsync(double duration, Func<double, bool, CancellationToken, Task> update,bool ownerOnly=false,AuthoredCinematicSegment? storedSegment=null)
     {
         long request = ++generation;
         await ClearCoreAsync();
         if (request != generation) return;
-        ownerMotionOnly=ownerOnly;
+        ownerMotionOnly=ownerOnly;segment=storedSegment;
         // No controller is attached while applying an automatic default.
         InPlaceToggle.IsChecked=explicitInPlace??!ownerMotionOnly;
         RefreshOwnerMotionHint();
@@ -46,7 +48,10 @@ public partial class AnimationPlaybackView : UserControl, IAsyncDisposable
         try
         {
             PositionSlider.Value = controller.Position; PlayButton.Content = controller.IsPlaying ? "Pause" : "Play";
-            TimeText.Text = $"{TimeSpan.FromSeconds(controller.Position):m\\:ss} / {TimeSpan.FromSeconds(controller.Duration):m\\:ss}";
+            TimeText.Text = segment is {} s
+                ? $"Cutscene {s.TimelineStart+controller.Position:0.###} / {s.TimelineEnd:0.###} s (source {s.SourceSeconds(controller.Position):0.###} s)"
+                : $"{TimeSpan.FromSeconds(controller.Position):m\\:ss} / {TimeSpan.FromSeconds(controller.Duration):m\\:ss}";
+            TimeText.ToolTip=segment is null?null:"Stored forward segment on one isolated model; scene placement/synchronization unverified. Export is the full source clip.";
         }
         finally { refreshing = false; }
     }
@@ -89,7 +94,7 @@ public partial class AnimationPlaybackView : UserControl, IAsyncDisposable
         var previous = controller; controller = null;
         if (previous is not null) { previous.Changed -= PlaybackChanged; previous.Failed -= Failed; await previous.DisposeAsync(); }
         if (controller is not null) return;
-        ownerMotionOnly=false;RefreshOwnerMotionHint();
+        ownerMotionOnly=false;segment=null;TimeText.ToolTip=null;RefreshOwnerMotionHint();
         refreshing = true;
         try { PositionSlider.IsEnabled = PlayButton.IsEnabled = false; PositionSlider.Value = 0; PlayButton.Content = "Play"; TimeText.Text = "0:00 / 0:00"; }
         finally { refreshing = false; }

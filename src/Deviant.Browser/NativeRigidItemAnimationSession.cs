@@ -26,16 +26,18 @@ public sealed partial class NativeRigidItemAnimationSession : IDisposable
     private sealed record NodeBinding(ResourceIdentity Identity,string Key,int? Parent,Matrix4x4 RestLocal,int? Track);
     private NativeRigidItemAnimationSession(ArchiveSnapshot source,CinematicActionReference action,CinematicStoredItemLink item,
         NativeContainerLease container,AnimationWideSamples samples,IReadOnlyList<NodeBinding> nodes,
-        GeometryAsset geometry,IReadOnlyDictionary<string,int> primitiveNodes,List<IDisposable> owned,AssetMemoryBudget budget)
+        GeometryAsset geometry,IReadOnlyDictionary<string,int> primitiveNodes,List<IDisposable> owned,AssetMemoryBudget budget,bool previewSegmentRequested,AuthoredCinematicSegment? segment)
     {
         this.source=source;this.action=action;this.item=item;this.container=container;this.samples=samples;this.nodes=nodes;
-        Geometry=geometry;this.primitiveNodes=primitiveNodes;this.owned=owned;MemoryBudget=budget;
+        Geometry=geometry;this.primitiveNodes=primitiveNodes;this.owned=owned;MemoryBudget=budget;PreviewSegmentRequested=previewSegmentRequested;PreviewSegment=segment;
     }
     public GeometryAsset Geometry{get;}
     public SourceRevision Revision=>container.Revision;
     public ResourceIdentity Catalog=>item.Model.Catalog;
     public ResourceIdentity Clip=>action.Clip!;
     public double Duration=>samples.Timing.Duration;
+    public bool PreviewSegmentRequested{get;}
+    public AuthoredCinematicSegment? PreviewSegment{get;}
     public AssetMemoryBudget MemoryBudget{get;}
     public string StoredLabel=>item.Target.StoredObjectLabel;
     public string ClipName=>action.StoredActionName??$"Archive clip {action.RawClip.Id}";
@@ -46,7 +48,7 @@ public sealed partial class NativeRigidItemAnimationSession : IDisposable
         link.Tracks.TrackCount is >1&&link.Tracks.Keys.Contains(0u)&&link.MatchingTrackNodes.Count==link.Tracks.Keys.Count(k=>k!=0);
 
     public static async Task<NativeRigidItemAnimationSession> OpenAsync(ArchiveSnapshot source,MovieCinematicBulkIndex index,
-        CinematicActionReference action,CinematicStoredItemLink item,AssetMemoryBudget budget,CancellationToken token=default)
+        CinematicActionReference action,CinematicStoredItemLink item,AssetMemoryBudget budget,CancellationToken token=default,bool previewStoredSegment=false)
     {
         token.ThrowIfCancellationRequested();index.EnsureCurrent(source);
         if(!index.Rows.Any(r=>ReferenceEquals(r,action))||!action.StoredItems.Any(i=>ReferenceEquals(i,item))||
@@ -56,7 +58,9 @@ public sealed partial class NativeRigidItemAnimationSession : IDisposable
         T Own<T>(T x) where T:IDisposable{owned.Add(x);return x;}
         try
         {
-            await ValidateRowAsync(source,resolver,action.Script,action.ScriptSha256,MovieTimelineReader.MaximumBulkInputBytes,budget,token).ConfigureAwait(false);
+            AuthoredCinematicSegmentSpec? spec=null;
+            await ValidateRowAsync(source,resolver,action.Script,action.ScriptSha256,MovieTimelineReader.MaximumBulkInputBytes,budget,token,
+                previewStoredSegment?bytes=>spec=ReadVerifiedSegmentSpec(action,bytes,token):null).ConfigureAwait(false);
             await ValidateRowAsync(source,resolver,item.Model.Catalog,item.Model.CatalogSha256!,9260,budget,token).ConfigureAwait(false);
             var model=Own(await NativeContainerLease.OpenMetadataAsync(source,item.Model.Container,budget,token).ConfigureAwait(false));
             var directory=model.Directory;
@@ -173,7 +177,7 @@ public sealed partial class NativeRigidItemAnimationSession : IDisposable
             var asset=new GeometryAsset(coordinates,geometryNodes,primitives,new Dictionary<string,string>{{"RigidAnimationSpace","Isolated source-space; cinematic relative actor transform unresolved"}});
             if(!GeometryValidator.Validate(asset,token).IsValid)throw new InvalidDataException("Rigid source geometry invalid.");
             model.EnsureUnchanged();index.EnsureCurrent(source);token.ThrowIfCancellationRequested();
-            return new(source,action,item,model,clip,bindings,asset,primitiveNodes,owned,budget);
+            return new(source,action,item,model,clip,bindings,asset,primitiveNodes,owned,budget,previewStoredSegment,spec?.Bind(clip.Timing));
         }
         catch{for(int i=owned.Count-1;i>=0;i--)owned[i].Dispose();throw;}
     }
@@ -218,8 +222,19 @@ public sealed partial class NativeRigidItemAnimationSession : IDisposable
         await ValidateRowAsync(source,resolver,Clip,item.Tracks.ClipSha256!,8*1024*1024,MemoryBudget,token).ConfigureAwait(false);
         container.EnsureUnchanged();
     }
+    // Called only against the selected already-verified script buffer. No separate read,
+    // scanning, substitute action, role composition or permission to bypass index membership.
+    internal static AuthoredCinematicSegmentSpec? ReadVerifiedSegmentSpec(CinematicActionReference action,byte[] bytes,CancellationToken token)
+    {
+        token.ThrowIfCancellationRequested();
+        var decoded=new MovieTimelineReader().DecodeActionFromSnapshot(MovieTimelineReader.ScriptResourceType,bytes,action.ActionStart,token);
+        if(decoded.EndOffset!=action.ActionEnd||Hash(decoded.EncodedAction.Span)!=action.ActionSha256||
+           decoded.AnimationReference!=action.RawClip||decoded.StoredAliasKeys!=action.Keys)
+            throw new InvalidDataException("Exact rigid cinematic action proof changed.");
+        return action.AuxiliaryGraph is null?AuthoredCinematicSegmentSpec.FromAction(decoded):null;
+    }
     private static async Task ValidateRowAsync(ArchiveSnapshot source,ArchiveResourceResolver resolver,ResourceIdentity identity,
-        string hash,int limit,AssetMemoryBudget budget,CancellationToken token)
+        string hash,int limit,AssetMemoryBudget budget,CancellationToken token,Action<byte[]>? inspect=null)
     {
         var row=source.FindRecord(identity.Ordinal);
         if(row is null||row.Validity!=ResourceValidity.Valid||row.StoredSize<=0||row.StoredSize>limit||identity.MemberPath is not null||
@@ -227,6 +242,7 @@ public sealed partial class NativeRigidItemAnimationSession : IDisposable
         using var reserve=budget.Reserve(row.StoredSize+65536,"rigid source provenance");
         var bytes=await resolver.ReadAsync(identity,0,(int)row.StoredSize,token).ConfigureAwait(false);
         if(Hash(bytes)!=hash)throw new InvalidDataException("Rigid source digest changed.");
+        inspect?.Invoke(bytes);
     }
     private static string Hash(ReadOnlySpan<byte> bytes)=>Convert.ToHexString(SHA256.HashData(bytes)).ToLowerInvariant();
     private static bool Finite(Matrix4x4 v)=>SceneTransformMath.ToSource(v).Elements.All(float.IsFinite);

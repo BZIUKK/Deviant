@@ -17,6 +17,27 @@ class Program
   app.Resources.MergedDictionaries.Add(new ResourceDictionary{Source=new Uri("pack://application:,,,/Deviant;component/ControlStyles.xaml",UriKind.Absolute)});
   dispatcher.BeginInvoke(async()=>{try{
    var snapshot=await new ArchiveReader().OpenAsync(args[0]);var budget=new AssetMemoryBudget(args.Length>1&&args[1]=="--library"?2L*1024*1024*1024:AssetMemoryBudget.DefaultMaximumBytes);var view=new AnimationRecordView();await view.LoadAsync(snapshot,default,budget);
+   if(args.Length>1&&args[1]=="--segment-preview")
+   {
+    await using var playback=new AnimationPlaybackView();
+    var spec=new AuthoredCinematicSegmentSpec(Deviant.Formats.Narrative.MoviePhysicalTiming.FromRaw(10000,1000,12000),new(1,1,0,240));
+    var segment=spec.Bind(new Deviant.Formats.Animation.AnimationVersion14Timing(301,.033333335f,10.000001f))??throw new Exception("Exact WPF segment fixture refused.");
+    var slider=(Slider)playback.FindName("PositionSlider");var label=(TextBlock)playback.FindName("TimeText");var samples=new List<float>();
+    Task Update(double elapsed,bool _,CancellationToken ct){ct.ThrowIfCancellationRequested();samples.Add(segment.SourceSeconds(elapsed));return Task.CompletedTask;}
+    await playback.SetClipAsync(segment.Duration,Update,storedSegment:segment);
+    if(slider.Maximum!=segment.Duration||MathF.Abs(samples[^1]-1)>1e-6f||!label.Text.Contains("Cutscene")||!label.Text.Contains("source"))throw new Exception("Segment slider/time label not bound.");
+    slider.Value=segment.Duration;await dispatcher.InvokeAsync(()=>{},DispatcherPriority.Background);
+    if(MathF.Abs(samples[^1]-3)>1e-5f||!label.Text.Contains("12")||label.ToolTip is not string hint||!hint.Contains("full source clip"))throw new Exception("Segment end/source time/export label incorrect.");
+    var restore=typeof(AnimationPlaybackView).GetMethod("RestorePausedPositionAsync",System.Reflection.BindingFlags.Instance|System.Reflection.BindingFlags.NonPublic)!;
+    await (Task)restore.Invoke(playback,[segment.Duration*.25])!;
+    if(MathF.Abs(samples[^1]-1.5f)>1e-6f||!label.Text.Contains("10.5"))throw new Exception("Paused segment playhead restore lost timing.");
+    await playback.SetClipAsync(10,(_,_,_)=>Task.CompletedTask);
+    if(slider.Maximum!=10||label.Text.Contains("Cutscene")||label.ToolTip is not null)throw new Exception("Ordinary clip failed to restore full-source mode.");
+    try{await playback.SetClipAsync(segment.Duration,(_,_,ct)=>Task.FromException(new OperationCanceledException(ct)),storedSegment:segment);throw new Exception("Cancel ignored.");}catch(OperationCanceledException){}
+    if(slider.IsEnabled||label.Text.Contains("Cutscene")||label.ToolTip is not null)throw new Exception("Canceled segment retained stale controls.");
+    await view.DisposeAsync();if(budget.UsedBytes!=0)throw new Exception("Workspace ledger retained.");
+    Console.WriteLine("PASS stored segment time/source scrub, full-source ordinary mode, cancel/clear, no visible window.");exit=0;return;
+   }
    if(args.Length>1&&args[1]=="--owner-motion")
    {
     await using var playback=new AnimationPlaybackView();
@@ -101,7 +122,7 @@ class Program
     modelSearch.Text="Kara";if(!modelBox.Items.Contains(model)||modelBox.Items.Cast<CinematicAnimationLibraryView.ModelChoice>().Take(3).Any(m=>!m.Label.StartsWith("Kara",StringComparison.OrdinalIgnoreCase)))throw new Exception("Character name search missed or buried exact authored variant.");
     modelBox.SelectedItem=model;animSearch.Text=chosenLibraryClip.Name;animationBox.SelectedItem=chosenLibraryClip;
     var calls=0;view.ScriptRoles.AuthoredClipProvider=(request,isExport,token)=>{
-       token.ThrowIfCancellationRequested();if(request.Catalog!=model.Catalog||request.SourceRig.Ordinal!=model.Container.Ordinal||request.Clip!=chosenLibraryClip.Action.Clip||request.ExportClipName!=chosenLibraryClip.Name)throw new Exception("Simple action changed exact identity.");
+       token.ThrowIfCancellationRequested();if(request.Catalog!=model.Catalog||request.SourceRig.Ordinal!=model.Container.Ordinal||request.Clip!=chosenLibraryClip.Action.Clip||request.ExportClipName!=chosenLibraryClip.Name||request.PreviewStoredSegment)throw new Exception("Simple action changed exact identity or ordinary full-source mode.");
        calls++;return Task.CompletedTask;};
     // Re-select to evaluate newly connected provider.
     animationBox.SelectedItem=null;animationBox.SelectedItem=chosenLibraryClip;
@@ -123,7 +144,7 @@ class Program
     modelBox.SelectedItem=broomModel;animSearch.Text=broomClip.Name;animationBox.SelectedItem=broomClip;
     var rigidCalls=0;
     view.ScriptRoles.LibraryRigidItemPresenter=async(session,isExport,token)=>{
-       if(session.Catalog!=broomModel.Catalog||session.Clip!=broomClip.Action.Clip||session.ClipName!=broomClip.Name)throw new Exception("Ordinary object action changed exact native identity.");
+       if(session.Catalog!=broomModel.Catalog||session.Clip!=broomClip.Action.Clip||session.ClipName!=broomClip.Name||session.PreviewSegmentRequested||session.PreviewSegment is not null)throw new Exception("Ordinary object action changed exact native identity or full-source mode.");
        var before=session.WorldPose(0,token);var after=session.WorldPose(session.Duration/2,token);
        if(before.Length!=5||before.Zip(after).All(p=>p.First==p.Second))throw new Exception("Actual Broom did not move.");
        if(isExport){using var inputs=await session.CreateFbxInputsAsync(token:token);if(inputs.Animation.Identity!=session.Clip||inputs.Animation.GeometryIdentity!=session.Catalog||inputs.Animation.Tracks.Count!=2)throw new Exception("Exact rigid export inputs changed.");}
@@ -199,7 +220,7 @@ class Program
     {
         view.ScriptRoles.AuthoredClipProvider=(request,isExport,token)=>{
             token.ThrowIfCancellationRequested();if(request.Catalog!=candidate.Model.Catalog||request.SourceRig.Ordinal!=candidate.Model.Container.Ordinal||
-                request.Clip!=candidate.Clip.Action.Clip||request.ExportClipName!=candidate.Clip.Name)
+                request.Clip!=candidate.Clip.Action.Clip||request.ExportClipName!=candidate.Clip.Name||request.PreviewStoredSegment)
                 throw new Exception("Animation-first selected model/clip identity changed.");reverseCalls++;return Task.CompletedTask;};
         modelBox.SelectedItem=candidate.Model;
         if(!preview.IsEnabled||!export.IsEnabled)throw new Exception("Stored exact model candidate unavailable in reverse browser.");
@@ -257,20 +278,79 @@ class Program
       .Where(x=>!string.IsNullOrWhiteSpace(x.Action.StoredActionName)&&x.Action.ClipFrame.Qualified&&x.Action.Clip is not null&&AuthoredCinematicClipRequest.CanAttempt(cutRegistry.ForAction(x.Action),cutCompatibility.ForAction(x.Action,cutRegistry)))
       .Select(x=>(x.Entry,x.Action,Pair:cutCompatibility.ForAction(x.Action,cutRegistry)!))
       .Select(x=>(x.Entry,x.Action,Model:library.ModelChoices.SingleOrDefault(m=>!m.IsRigid&&m.Catalog==x.Pair.Pair.Catalog&&m.Container==x.Pair.Pair.Container&&m.RigId==x.Pair.Pair.RigId)))
+      .OrderByDescending(x=>x.Action.Script.Ordinal==232195&&x.Action.ActionStart is 263182 or 280535 or 95699)
       .FirstOrDefault(x=>x.Model is not null&&x.Model.Clips.Any(c=>c.Action.Clip==x.Action.Clip&&c.Name==x.Action.StoredActionName&&!ReferenceEquals(c.Action,x.Action)));
     if(selectedCut.Model is null)throw new Exception("No exact cutscene occurrence with a different model-first representative survived optional cap; do not infer a route.");
     var listChoice=await FindCutscene(selectedCut.Entry);cutsceneList.SelectedItem=listChoice;
     if(!listChoice.DisplayLabel.Contains("complete")||!((TextBlock)library.FindName("AnimationCount")).Text.Contains($"{selectedCut.Entry.QualifiedActions}/{selectedCut.Entry.DeclaredActions}"))throw new Exception("Exact cutscene coverage not visible.");
     animSearch.Text=selectedCut.Action.StoredActionName!;var occurrence=animationBox.Items.Cast<CinematicAnimationLibraryView.CutsceneActionChoice>().Single(x=>ReferenceEquals(x.Action,selectedCut.Action));animationBox.SelectedItem=occurrence;
     var candidateChoice=cutsceneModels.Items.Cast<CinematicAnimationLibraryView.CutsceneModelChoice>().Single(x=>ReferenceEquals(x.Model,selectedCut.Model));
-    int cutCalls=0;view.ScriptRoles.AuthoredClipProvider=(request,isExport,token)=>{
-      token.ThrowIfCancellationRequested();if(!ReferenceEquals(request.Action,selectedCut.Action)||request.Catalog!=selectedCut.Model.Catalog||request.SourceRig.Ordinal!=selectedCut.Model.Container.Ordinal||request.Clip!=selectedCut.Action.Clip)throw new Exception("Cutscene preview substituted deduplicated model-first representative.");cutCalls++;return Task.CompletedTask;};
+    int cutCalls=0;bool selectedSkinnedSegment=false;
+    view.ScriptRoles.AuthoredClipProvider=async(request,isExport,token)=>{
+      token.ThrowIfCancellationRequested();if(!ReferenceEquals(request.Action,selectedCut.Action)||request.Catalog!=selectedCut.Model.Catalog||request.SourceRig.Ordinal!=selectedCut.Model.Container.Ordinal||request.Clip!=selectedCut.Action.Clip)throw new Exception("Cutscene preview substituted deduplicated model-first representative.");if(request.PreviewStoredSegment==isExport)throw new Exception("Only explicit cutscene preview requests segment mode.");
+      var spec=await request.RevalidateAsync(snapshot,budget,token);
+      if(isExport&&spec is not null)throw new Exception("Direct Export received a segment spec.");
+      if(!isExport&&spec is not null)
+      {
+          using var inline=await NativeInlineAnimationClipSession.OpenAsync(snapshot,request.Clip,request.Action.RawClip.Id,budget,token:token);
+          var segment=spec.Bind(inline.Samples.Timing);selectedSkinnedSegment=segment is not null;
+          if(request.Action.Script.Ordinal==232195&&request.Action.ActionStart is 263182 or 280535 or 95699&&segment is null)
+             throw new Exception("Previously verified exact skinned segment refused at actual request handoff.");
+          if(segment is not null)Console.WriteLine($"Actual selected skinned occurrence {request.Action.Script.Ordinal}:{request.Action.ActionStart} cutscene {segment.TimelineStart:R}..{segment.TimelineEnd:R}s, source {segment.SourceSeconds(0):R}..{segment.SourceSeconds(segment.Duration):R}s.");
+      }
+      cutCalls++;
+    };
     cutsceneModels.SelectedItem=candidateChoice;
     if(!preview.IsEnabled||!export.IsEnabled)throw new Exception("Exact cutscene/model candidate disabled.");
     preview.RaiseEvent(new RoutedEventArgs(Button.ClickEvent));while(library.IsProcessing)await Task.Delay(20);
     export.RaiseEvent(new RoutedEventArgs(Button.ClickEvent));while(library.IsProcessing)await Task.Delay(20);
     if(cutCalls!=2)throw new Exception("Cutscene exact original occurrence provider handoff failed: "+library.ActivityStatus);
     Console.WriteLine($"PASS actual cutscene {selectedCut.Entry.DisplayName} {selectedCut.Entry.QualifiedActions}/{selectedCut.Entry.DeclaredActions}, {occurrence.DisplayName}, exact model {candidateChoice.DisplayLabel}; preview/export preserved original action, not model-first dedup representative.");
+    // Exact Broom action, not a substituted rigid candidate. Existing presenter receives
+    // a genuine fully opened product session; the existing Window remains unshown.
+    var broomCut=cutEntries.SelectMany(e=>e.ExactIndexedAnimations.Select(a=>(Entry:e,Action:a)))
+       .SingleOrDefault(x=>x.Action.Script.Ordinal==129357&&x.Action.ActionStart==731&&x.Action.ActionEnd==1098&&x.Action.Clip?.Ordinal==33627);
+    if(broomCut.Action is null)throw new Exception("Optional index did not retain the exact Broom cutscene action; no substituted case or second scan.");
+    cutsceneList.SelectedItem=await FindCutscene(broomCut.Entry);animSearch.Text=broomCut.Action.StoredActionName!;
+    animationBox.SelectedItem=animationBox.Items.Cast<CinematicAnimationLibraryView.CutsceneActionChoice>().Single(x=>ReferenceEquals(x.Action,broomCut.Action));
+    cutsceneModels.SelectedItem=cutsceneModels.Items.Cast<CinematicAnimationLibraryView.CutsceneModelChoice>().Single(x=>ReferenceEquals(x.Model,broomModel));
+    int broomCutCalls=0;
+    view.ScriptRoles.LibraryRigidItemPresenter=async(session,isExport,token)=>{
+       token.ThrowIfCancellationRequested();
+       if(session.Catalog.Ordinal!=33236||session.Clip.Ordinal!=33627||Math.Abs(session.Duration-11.133334)>1e-6||
+          session.PreviewSegmentRequested==isExport)throw new Exception("Broom exact source or selected Preview mode changed.");
+       if(isExport)
+       {
+           if(session.PreviewSegment is not null)throw new Exception("Direct Broom Export was trimmed.");
+           using var inputs=await session.CreateFbxInputsAsync(token:token);
+           if(inputs.Animation.Identity!=session.Clip||inputs.Animation.GeometryIdentity!=session.Catalog||inputs.Animation.DurationSeconds!=session.Duration||inputs.Animation.Tracks.Count!=2)throw new Exception("Broom direct export lost full source.");
+       }
+       else
+       {
+           var segment=session.PreviewSegment??throw new Exception("Verified Broom cutscene segment absent.");
+           if(segment.Duration!=11.1||segment.TimelineStart!=0||segment.TimelineEnd!=11.1)throw new Exception("Broom selected interval changed.");
+           using(var inputs=await session.CreateFbxInputsAsync(token:token))
+             if(inputs.Animation.DurationSeconds!=session.Duration||inputs.Animation.DurationSeconds<=segment.Duration)throw new Exception("Segment preview's strict export input was trimmed.");
+           using var window=new RigidItemPreviewWindow(session);
+           System.Numerics.Matrix4x4[]? initial=null;int moving=0;
+           foreach(double elapsed in new[]{0d,5.55d,11.1d})
+           {
+               window.SetTime(elapsed);var expected=session.WorldPose(elapsed,token);
+               if(window.IsVisible||window.Position!=elapsed||window.CurrentWorld.Count!=expected.Length||window.CurrentWorld.Zip(expected).Any(p=>p.First!=p.Second))throw new Exception("Unshown Broom preview scrub did not map exact source pose.");
+               if(initial is null)initial=expected;
+               else moving=Math.Max(moving,initial.Zip(expected).Count(p=>p.First!=p.Second));
+           }
+           if(moving==0||window.MeshCount!=3)throw new Exception("Actual Broom segment has no evaluated node motion/mesh.");
+           Console.WriteLine("PASS unshown Broom exact segment window FitCamera/scrub, finite changing actual source poses and full-source strict export inputs.");
+       }
+       broomCutCalls++;
+    };
+    if(!preview.IsEnabled||!export.IsEnabled)throw new Exception("Exact Broom cutscene candidate unavailable.");
+    preview.RaiseEvent(new RoutedEventArgs(Button.ClickEvent));while(library.IsProcessing)await Task.Delay(20);
+    export.RaiseEvent(new RoutedEventArgs(Button.ClickEvent));while(library.IsProcessing)await Task.Delay(20);
+    if(broomCutCalls!=2)throw new Exception("Exact Broom cutscene Preview/Export provider failed: "+library.ActivityStatus);
+    view.ScriptRoles.LibraryRigidItemPresenter=null;
+    Console.WriteLine($"PASS real Broom stored action {broomCut.Entry.DisplayName}, exact Preview segment and direct full-source export; selected skinned bound segment {selectedSkinnedSegment}.");
     var partialEntry=cutEntries.FirstOrDefault(e=>!e.Complete&&e.StoredName is {Length:>0});if(partialEntry is null)throw new Exception("Optional corpus did not expose any partial list for safety fixture.");
     animSearch.Text="";cutsceneList.SelectedItem=await FindCutscene(partialEntry);if(!((TextBlock)library.FindName("AnimationCount")).Text.Contains("remaining actions unknown")||preview.IsEnabled)throw new Exception("Partial cutscene coverage or stale model invalid.");
     // A real indexed occurrence without an eligible model remains visible, never actionable.

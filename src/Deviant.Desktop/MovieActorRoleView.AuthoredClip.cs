@@ -26,7 +26,7 @@ public partial class MovieActorRoleView
         try{await RunLibraryAuthoredAsync(row.Evidence,export,token);}
         catch(Exception ex){RoleStatus.Text="Animation unavailable: "+ex.Message;}
     }
-    public async Task RunLibraryAuthoredAsync(CinematicActionReference action,bool export,CancellationToken token=default)
+    public async Task RunLibraryAuthoredAsync(CinematicActionReference action,bool export,CancellationToken token=default,bool previewStoredSegment=false)
     {
         if(authoredActionActive||itemWindowProcessing||cancellation is not null||snapshot is not {} source||bulkIndex is not {} cinematic||registryRoleIndex is not {} registry||rigCompatibilityIndex is not {} compatibility||
             AuthoredClipProvider is not {} provider||!AuthoredCinematicClipRequest.CanAttempt(registry.ForAction(action),compatibility.ForAction(action,registry)))throw new InvalidOperationException("Selected animation is no longer available; refresh animations.");
@@ -34,7 +34,7 @@ public partial class MovieActorRoleView
         authoredActionActive=true;UpdateButtons();RoleStatus.Text="Validating the exact authored clip and model source before preview.";
         try
         {
-            var request=AuthoredCinematicClipRequest.Create(source,cinematic,registry,compatibility,action);
+            var request=AuthoredCinematicClipRequest.Create(source,cinematic,registry,compatibility,action,previewStoredSegment&&!export);
             await provider(request,export,own.Token);own.Token.ThrowIfCancellationRequested();
             if(current==generation)RoleStatus.Text=export?"Animated FBX export complete.":"Exact authored variant opened in Characters.";
         }

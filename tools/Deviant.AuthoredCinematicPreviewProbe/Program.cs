@@ -6,6 +6,7 @@ using System.Text.Json;
 using Deviant.Formats.Narrative;
 using Deviant.Core;
 using Deviant.Export.Models;
+if(args.Contains("--segment-preview")){await RunSegmentProofAsync(args[0]);return;}
 if(args.Length==3&&args[1]=="--kara-order-corrected"){await KaraRotationOrderRoundtripProbe.RunAsync(args[0],args[2],ValidateIndependentChannels,true);return;}
 if(args.Length==3&&args[1]=="--kara-order-roundtrip"){await KaraRotationOrderRoundtripProbe.RunAsync(args[0],args[2],ValidateIndependentChannels);return;}
 if(args.Contains("--roundtrip")){await StratifiedProbe.RunAsync(args[0],ValidateIndependentChannels,ValidateRigidChannels,1536L*1024*1024,new RoundtripProbe(args[2]));return;}
@@ -221,6 +222,108 @@ Console.WriteLine($"PREVIEW VARIANTS {previews.Count}/{expectedVariants}; EXPORT
 if(!diverse&&(!previews.SetEquals(new uint[]{819,1250,1613})||!exports.SetEquals(new uint[]{819,1250,1613})||!exactKara232209Export))throw new InvalidOperationException("Authored actual preview/export scope differed.");
 if(diverse&&(expectedVariants<7||previews.Count<7||exports.Count<7))throw new InvalidOperationException("Diverse actual variant baseline regressed.");
 if(budget.UsedBytes!=0)throw new InvalidOperationException("Budget leaked.");
+static async Task RunSegmentProofAsync(string input)
+{
+    using var timeout=new CancellationTokenSource(TimeSpan.FromMinutes(5));var token=timeout.Token;
+    const long cap=256L*1024*1024;long requested=0;
+    void Admit(string stage,long bytes){token.ThrowIfCancellationRequested();if(bytes<0||bytes>cap-requested)throw new InvalidDataException("Segment proof archive cap.");requested+=bytes;}
+    using var admission=AssetLoadDiagnostics.UseArchiveReadAdmission(Admit);
+    string idx=ArchiveReader.ResolveIndex(input);Admit("IndexOpen",checked(new FileInfo(idx).Length*2));
+    var source=await new ArchiveReader().OpenAsync(idx,cancellationToken:token);
+    if(source.IndexContentId!="e1a97a33ae8c9e651266dc2370aa5e18b64db697bc83b77f16c84031b62c36a4")throw new InvalidDataException("Pinned archive differs.");
+    var revision=new SourceRevision(source.IndexContentId,source.PhysicalSourceStamp);
+    var budget=new AssetMemoryBudget(2L*1024*1024*1024);
+    ResourceIdentity Id(long n)=>new(source.IndexContentId,n);
+    string Hash(byte[] bytes)=>Convert.ToHexString(System.Security.Cryptography.SHA256.HashData(bytes)).ToLowerInvariant();
+    var clock=MoviePhysicalTiming.FromRaw(1000,500,2000);
+    var rawSpec=new AuthoredCinematicSegmentSpec(clock,new(1,2,3,100));
+    var synthetic=new Deviant.Formats.Animation.AnimationVersion14Timing(121,.1f,12f);
+    var sample=rawSpec.Bind(synthetic)??throw new InvalidDataException("Synthetic valid segment refused.");
+    if(MathF.Abs(sample.SourceSeconds(0)-1.3f)>1e-6f||MathF.Abs(sample.SourceSeconds(sample.Duration)-3.3f)>1e-6f||
+       (rawSpec with{Animation=new(2,1,3,100)}).Bind(synthetic) is not null||
+       (rawSpec with{Animation=new(0,1,3,100)}).Bind(synthetic) is not null||
+       (rawSpec with{Animation=new(1,-1,3,100)}).Bind(synthetic) is not null||
+       (rawSpec with{Animation=new(1,1,3,-1)}).Bind(synthetic) is not null||
+       (rawSpec with{Animation=new(1,1,3,4)}).Bind(synthetic) is not null||
+       (rawSpec with{Clock=MoviePhysicalTiming.FromRaw(2,0,-1)}).Bind(synthetic) is not null||
+       (rawSpec with{Clock=MoviePhysicalTiming.FromRaw(1000,-100,2000)}).Bind(synthetic) is not null||
+       (rawSpec with{Animation=new(1,1,3,121)}).Bind(synthetic) is not null)
+        throw new InvalidDataException("Synthetic segment profile failed.");
+    try{sample.SourceSeconds(double.NaN);throw new InvalidDataException("Nonfinite seek accepted.");}catch(ArgumentOutOfRangeException){}
+    try{sample.SourceSeconds(sample.Duration+1);throw new InvalidDataException("Outside seek accepted.");}catch(ArgumentOutOfRangeException){}
+    Console.WriteLine("PASS positive speed/trim/offset; reverse, zero/infinite/multiple loops, negative sentinel, outside trim and invalid seek refused");
+    try
+    {
+        using var pin=ArchiveSourceSession.Acquire(source,(bytes,why)=>budget.Reserve(bytes,why));
+        var resolver=new ArchiveResourceResolver(source);var scriptRow=source.Records[232195];var script=await resolver.ReadAsync(Id(232195),0,(int)scriptRow.StoredSize,token);
+        if(Hash(script)!="76979aee2cbc283756ba75223276003c34fa266d05a5841660cef7e5bf0268a4")throw new InvalidDataException("Pinned script differs.");
+        await Model(229093,229094,819,688,"df57a83bf8e189b1785c965cb88921727d68cced115e75f82226f80da7d115a7",232209,28546,
+            [(263182,263539,105f,237f,3899.999755859375f),(280535,280892,105f,237f,3766.66650390625f)]);
+        await Model(177407,177508,1250,356,"0eb04814c823e6619133bb7669ee7686e737cf2d8cdd8bf267f6145c2280fefa",232207,28527,
+            [(95699,96056,0f,275f,9166.666015625f)]);
+        async Task Model(long catOrd,long modelOrd,uint catalogId,uint rigId,string directoryHash,long clipOrd,uint clipId,
+            (int Start,int End,float TrimStart,float TrimEnd,float ClockEnd)[] occurrences)
+        {
+            token.ThrowIfCancellationRequested();var cat=Id(catOrd);var model=Id(modelOrd);var cr=source.Records[(int)catOrd];var mr=source.Records[(int)modelOrd];
+            if(cr.Type!=3||cr.Id!=catalogId||mr.Type!=29||cr.StoredSize>36884||
+               source.Records.Count(r=>r.Type==3&&r.Id==catalogId)!=1||source.Records.Count(r=>r.Type==29&&r.Id==mr.Id)!=1)throw new InvalidDataException("Exact catalog identity mismatch.");
+            var cb=await resolver.ReadAsync(cat,0,(int)cr.StoredSize,token);
+            var table=MovieCinematicBulkIndex.ParseOuterReferences(cb,out var body);
+            if(table.GetValueOrDefault((29u,mr.Id))!=1||table.Keys.Count(k=>k.Item1==29)!=1||body+16!=cb.Length||!cb.AsSpan(body,8).SequenceEqual("LOADCONT"u8))throw new InvalidDataException("Catalog model pair differs.");
+            using var container=await NativeContainerLease.OpenMetadataAsync(source,model,budget,token);
+            if(Hash(container.Directory.RawDirectory)!=directoryHash)throw new InvalidDataException("Pinned rig directory differs.");
+            var frame=container.Directory.FindNative(2013,rigId).Single();
+            await using var provider=new CatalogReferenceProvider(source,budget);using var refs=await provider.ReadAsync(cat,token);
+            var descriptor=new AssetDescriptor(frame.Identity,revision,"Characters","Exact authored model",null,AssetAvailability.Available,AssetCompleteness.Partial,AssetCapabilities.Preview,[],container.SourceExtents);
+            var binding=new CharacterModelBindingReader().Read(container,descriptor,cat,refs.Result,new(),token);
+            if(binding.Diagnostic is not null)throw new InvalidDataException(binding.Diagnostic);
+            var detail=binding.Lods.First(l=>l.Selection is not null&&l.Diagnostic is null);
+            using var rigSession=await NativeSkeletonBindingSession.FromContainerAsync(container,binding,revision,token);using var rig=rigSession.AcquireLease();
+            await using var textureCatalog=new TextureCatalogSession(source,revision,referenceProvider:provider);
+            using var pause=textureCatalog.PauseBackgroundDiscovery();await using var texture=new NativeTextureSession(textureCatalog);
+            var loader=new NativeModelSession(texture,budget);
+            using var snapshot=await loader.LoadSnapshotAsync(container,cat,[detail.Selection!],token:token,maximumPreviewDimension:128,bindRig:rig);
+            var mesh=snapshot.Meshes.Values.Single();
+            using var session=await CompatibleArchiveClipSession.OpenAsync(source,binding,mesh,new(clipOrd,clipId,TopLevelInline:true),budget,token);
+            if(session.Binding.SkeletonIdentity!=frame.Identity||session.Binding.ClipIdentity!=Id(clipOrd)||session.Selector.InlineSha256 is null)throw new InvalidDataException("Exact clip/rig binding changed.");
+            double previousDuration=-1;
+            foreach(var occurrence in occurrences)
+            {
+                token.ThrowIfCancellationRequested();
+                var action=new MovieTimelineReader().DecodeActionFromSnapshot(4288,script,occurrence.Start,token);
+                if(action.EndOffset!=occurrence.End||action.AnimationReference!=new MovieTypedReference(2033,clipId)||action.MotionGraphSource is not null||
+                   action.AnimationTiming is not {Loops:1,Speed:1} a||a.StartFrame!=occurrence.TrimStart||a.EndFrame!=occurrence.TrimEnd||
+                   action.StoredStart!=0||action.StoredMiddleUnknown!=0||action.StoredEnd!=occurrence.ClockEnd)throw new InvalidDataException("Exact authored occurrence differs.");
+                var spec=AuthoredCinematicSegmentSpec.FromAction(action)??throw new InvalidDataException("Exact direct profile refused.");
+                var segment=spec.Bind(session.Binding.Timing)??throw new InvalidDataException("Exact direct trim binding refused.");
+                if(previousDuration==segment.Duration)throw new InvalidDataException("Distinct occurrence timing collapsed.");
+                previousDuration=segment.Duration;
+                Matrix4x4[]? initial=null;int moving=0;
+                var times=new List<float>();
+                foreach(double fraction in new[]{0d,.5d,1d})
+                {
+                    // Independent expected time from pinned authored trim frame and known
+                    // stored interval (offset0/speed1); not from the segment mapper.
+                    float expected=occurrence.TrimStart*session.Binding.Timing.Period+(float)(occurrence.ClockEnd*fraction)/1000f;
+                    float mapped=segment.SourceSeconds(segment.Duration*fraction);times.Add(mapped);
+                    if(mapped!=expected)throw new InvalidDataException($"Source time differs {mapped:R}/{expected:R}.");
+                    var pose=session.Binding.GlobalPose(mapped,true,token);var independent=session.Binding.GlobalPose(expected,true,token);
+                    if(pose.Length!=independent.Length||pose.Zip(independent).Any(p=>!Finite(p.First)||p.First!=p.Second))throw new InvalidDataException("Exact source pose comparison failed.");
+                    if(initial is null)initial=pose;else moving=Math.Max(moving,initial.Zip(pose).Count(p=>p.First!=p.Second));
+                    using var visible=session.CreateFrame(mapped,true,token);
+                    using var sourceFrame=session.CreateFrame(expected,true,token);
+                    foreach(var (key,p) in visible.Primitives)
+                    {var q=sourceFrame.Primitives[key];if(p.Positions.Count!=q.Positions.Count||p.Positions.Zip(q.Positions).Any(v=>v.First!=v.Second||!float.IsFinite(v.First.X)||!float.IsFinite(v.First.Y)||!float.IsFinite(v.First.Z)))throw new InvalidDataException("Mapped preview mesh/source sample mismatch.");}
+                }
+                if(moving==0)throw new InvalidDataException("No observed motion within exact authored segment.");
+                session.EnsureUnchanged();
+                Console.WriteLine(JsonSerializer.Serialize(new{Catalog=catalogId,Clip=clipOrd,occurrence.Start,occurrence.End,segment.Duration,SourceTimes=times,MovingJoints=moving,TotalJoints=initial!.Length,FullSourceDuration=session.Binding.Timing.Duration}));
+            }
+        }
+    }
+    finally{Console.WriteLine($"DIRECTED SEGMENT requested {requested:N0}; peak ledger {budget.PeakBytes:N0}; final {budget.UsedBytes:N0}");}
+    if(budget.UsedBytes!=0)throw new InvalidDataException("Segment proof ledger leaked.");
+}
 static bool Near(Matrix4x4 a,Matrix4x4 b)
 {
     var x=new[]{a.M11,a.M12,a.M13,a.M14,a.M21,a.M22,a.M23,a.M24,a.M31,a.M32,a.M33,a.M34,a.M41,a.M42,a.M43,a.M44};

@@ -34,6 +34,8 @@ public sealed class RigidItemPreviewWindow : Window,IDisposable
     public bool IsProcessing=>exportCancellation is not null;
     public event EventHandler? ProcessingChanged;
     public double Position=>time.Value;
+    private double PreviewDuration=>session.PreviewSegment?.Duration??session.Duration;
+    private double SampleTime(double elapsed)=>session.PreviewSegment?.SourceSeconds(elapsed)??elapsed;
     public RigidItemPreviewWindow(NativeRigidItemAnimationSession source)
     {
         session=source??throw new ArgumentNullException(nameof(source));
@@ -43,9 +45,12 @@ public sealed class RigidItemPreviewWindow : Window,IDisposable
         var head=new StackPanel{Margin=new Thickness(0,0,0,12)};DockPanel.SetDock(head,Dock.Top);panel.Children.Add(head);
         head.Children.Add(new TextBlock{Text=source.StoredLabel,FontSize=20,FontWeight=FontWeights.SemiBold});
         head.Children.Add(new TextBlock{Text=source.ClipName,TextWrapping=TextWrapping.Wrap});
-        head.Children.Add(new TextBlock{Text="Isolated source-space motion; cinematic RelativeTo placement is unresolved. Geometry-only preview and animated FBX (ordinary mesh nodes, no character skeleton or material textures).",TextWrapping=TextWrapping.Wrap,Margin=new Thickness(0,5,0,0)});
+        head.Children.Add(new TextBlock{Text=(source.PreviewSegment is not null
+            ?"Stored cutscene segment, isolated object. Timing only; scene placement/synchronization unverified. FBX exports the full source clip. "
+            :source.PreviewSegmentRequested?"Stored action timing unavailable; full source clip shown. ":"")+
+            "Isolated source-space motion; cinematic RelativeTo placement is unresolved. Geometry-only preview and animated FBX (ordinary mesh nodes, no character skeleton or material textures).",TextWrapping=TextWrapping.Wrap,Margin=new Thickness(0,5,0,0)});
         var footer=new StackPanel{Margin=new Thickness(0,8,0,0)};DockPanel.SetDock(footer,Dock.Bottom);panel.Children.Add(footer);
-        time=new Slider{Minimum=0,Maximum=source.Duration,Value=0,Margin=new Thickness(0,4,0,5)};time.ValueChanged+=(_,_)=>{if(!updating){Pause();SetTime(time.Value);}};footer.Children.Add(time);
+        time=new Slider{Minimum=0,Maximum=PreviewDuration,Value=0,Margin=new Thickness(0,4,0,5)};time.ValueChanged+=(_,_)=>{if(!updating){Pause();SetTime(time.Value);}};footer.Children.Add(time);
         var buttons=new WrapPanel();footer.Children.Add(buttons);
         play=new Button{Content="Play",MinWidth=80,Margin=new Thickness(0,0,6,0)};play.Click+=(_,_)=>{if(timer.IsEnabled)Pause();else Start();};buttons.Children.Add(play);
         loop=new CheckBox{Content="Loop",IsChecked=true,VerticalAlignment=VerticalAlignment.Center,Margin=new Thickness(4,0,14,0)};buttons.Children.Add(loop);
@@ -79,10 +84,10 @@ public sealed class RigidItemPreviewWindow : Window,IDisposable
         catch{renderMemory.Dispose();throw;}
         timer.Tick+=(_,_)=>{
             double next=startTime+watch.Elapsed.TotalSeconds;
-            if(next>=session.Duration)
+            if(next>=PreviewDuration)
             {
-                if(loop.IsChecked==true){next%=session.Duration;startTime=next;watch.Restart();}
-                else{next=session.Duration;Pause();}
+                if(loop.IsChecked==true){next%=PreviewDuration;startTime=next;watch.Restart();}
+                else{next=PreviewDuration;Pause();}
             }
             SetTime(next);
         };
@@ -93,22 +98,26 @@ public sealed class RigidItemPreviewWindow : Window,IDisposable
     public void SetTime(double seconds)
     {
         ObjectDisposedException.ThrowIf(disposed,this);Dispatcher.VerifyAccess();
-        var world=session.WorldPose(Math.Clamp(seconds,0,session.Duration));CurrentWorld=world;
+        double elapsed=Math.Clamp(seconds,0,PreviewDuration);var sourceTime=SampleTime(elapsed);
+        var world=session.WorldPose(sourceTime);CurrentWorld=world;
         foreach(var p in models)
         {
             var m=session.PrimitiveWorld(p.Key,world);
             p.Model.Transform=new MatrixTransform3D(new Matrix3D(m.M11,m.M12,m.M13,m.M14,m.M21,m.M22,m.M23,m.M24,
                 m.M31,m.M32,m.M33,m.M34,m.M41,m.M42,m.M43,m.M44));
         }
-        updating=true;try{time.Value=Math.Clamp(seconds,0,session.Duration);}finally{updating=false;}
-        status.Text=$"{time.Value:F2} / {session.Duration:F2} s • {models.Count} mesh primitives • native root ({world[0].M41:F3}, {world[0].M42:F3}, {world[0].M43:F3})";
+        updating=true;try{time.Value=elapsed;}finally{updating=false;}
+        string clock=session.PreviewSegment is {} segment
+            ?$"Cutscene {segment.TimelineStart+elapsed:0.###} / {segment.TimelineEnd:0.###} s (source {sourceTime:0.###} s)"
+            :$"{time.Value:F2} / {session.Duration:F2} s";
+        status.Text=$"{clock} • {models.Count} mesh primitives • native root ({world[0].M41:F3}, {world[0].M42:F3}, {world[0].M43:F3})";
     }
     private void FitCamera()
     {
         var min=new Vector3(float.PositiveInfinity);var max=new Vector3(float.NegativeInfinity);
         for(int i=0;i<=8;i++)
         {
-            var world=session.WorldPose(session.Duration*i/8d);
+            var world=session.WorldPose(SampleTime(i==8?PreviewDuration:PreviewDuration*i/8d));
             foreach(var part in session.Geometry.Primitives)
             {
                 var m=session.PrimitiveWorld(part.Key,world);
@@ -123,7 +132,7 @@ public sealed class RigidItemPreviewWindow : Window,IDisposable
     }
     private void Start()
     {
-        if(time.Value>=session.Duration)SetTime(0);
+        if(time.Value>=PreviewDuration)SetTime(0);
         startTime=time.Value;watch.Restart();timer.Start();play.Content="Pause";
     }
     private void Pause(){timer.Stop();watch.Stop();play.Content="Play";}

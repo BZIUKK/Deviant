@@ -6,9 +6,76 @@ using Deviant.Browser;
 using Deviant.Formats.Animation;
 using Deviant.Formats.Models;
 using Deviant.Formats.Scenes;
+using Deviant.Formats.Narrative;
+using Deviant.Core;
+using System.Reflection;
 
 internal static class RigidItemProbe
 {
+    public static async Task RunSegment(string input)
+    {
+        using var timeout=new CancellationTokenSource(TimeSpan.FromMinutes(2));var ct=timeout.Token;
+        const long cap=32L*1024*1024;long read=0;
+        void Admit(string stage,long bytes){ct.ThrowIfCancellationRequested();if(bytes<0||bytes>cap-read)throw new InvalidDataException("Directed Broom segment read cap.");read+=bytes;}
+        using var admission=AssetLoadDiagnostics.UseArchiveReadAdmission(Admit);
+        string path=ArchiveReader.ResolveIndex(input);Admit("IndexOpen",checked(new FileInfo(path).Length*2));
+        var source=await new ArchiveReader().OpenAsync(path,cancellationToken:ct);
+        if(source.IndexContentId!="e1a97a33ae8c9e651266dc2370aa5e18b64db697bc83b77f16c84031b62c36a4")throw new InvalidDataException("Pinned archive differs.");
+        var budget=new AssetMemoryBudget(64L*1024*1024);ResourceIdentity Id(long ordinal)=>new(source.IndexContentId,ordinal);
+        const string scriptSha="bf93aab8f559b4271744a1f568477ac4087daf0936945e0c2af22644c42d2ccb",actionSha="1ba007dc2a244b2c21fdec642dbff557c0a20bf21e4263cbb662532e740ece5f",clipSha="1c6a9c6d68ca78eaff4885c0071267084d3bc4b62df412288becce9b06ca6d36";
+        var scriptRow=source.Records[129357];if(scriptRow.Type!=4288||scriptRow.Id!=11631||scriptRow.StoredSize!=3934)throw new InvalidDataException("Pinned Broom script identity differs.");
+        var script=await new ArchiveResourceResolver(source).ReadAsync(Id(129357),0,3934,ct);
+        if(Convert.ToHexString(SHA256.HashData(script)).ToLowerInvariant()!=scriptSha)throw new InvalidDataException("Pinned Broom script differs.");
+        var decoded=new MovieTimelineReader().DecodeActionFromSnapshot(4288,script,731,ct);
+        var keys=new MovieAnimationAliasKeys(0xB04C43DB9A9F426Bul,0xE06FE6C0B116ECD5ul,0);
+        if(decoded.EndOffset!=1098||decoded.AnimationReference!=new MovieTypedReference(2033,14214)||decoded.StoredAliasKeys!=keys||
+           decoded.MotionGraphSource is not null||decoded.AnimationTiming is not {Loops:1,Speed:1,StartFrame:0,EndFrame:333}||
+           decoded.PhysicalTiming is not {StartSeconds:0,EndSeconds:11.1,LocalOffsetSeconds:0})throw new InvalidDataException("Pinned action profile differs.");
+        // This is a real pinned action locator for the exact *pure* source-frame validator,
+        // not an index, model-link or full-session test seam. Ordinary OpenAsync still
+        // requires reference membership and full native item qualification.
+        var locator=new CinematicActionReference(Id(129357),scriptSha,731,1098,actionSha,decoded.StoredScriptName,keys,new(2033,14214),Id(33627),
+            new(true,14,"directed exact frame"),MovieAliasResolutionStatus.Unique,null,null,null,null,null,null);
+        var method=typeof(NativeRigidItemAnimationSession).GetMethod("ReadVerifiedSegmentSpec",BindingFlags.NonPublic|BindingFlags.Static)!;
+        AuthoredCinematicSegmentSpec? Read(CinematicActionReference row,CancellationToken token)=> (AuthoredCinematicSegmentSpec?)method.Invoke(null,[row,script,token]);
+        void Reject(CinematicActionReference row)
+        {try{_ =Read(row,ct);throw new Exception("Wrong exact action accepted.");}catch(TargetInvocationException e)when(e.InnerException is InvalidDataException){}}
+        var spec=Read(locator,ct)??throw new InvalidDataException("Broom segment refused.");
+        Reject(locator with{ActionEnd=1097});Reject(locator with{ActionSha256=new string('0',64)});Reject(locator with{RawClip=new(2033,14215)});Reject(locator with{Keys=keys with{Primary=1}});
+        if(Read(locator with{AuxiliaryGraph=Id(33627)},ct) is not null||
+           AuthoredCinematicSegmentSpec.FromAction(decoded with{AnimationTiming=new(2,1,0,333)}) is not null||
+           AuthoredCinematicSegmentSpec.FromAction(decoded with{AnimationTiming=new(1,-1,0,333)}) is not null||
+           AuthoredCinematicSegmentSpec.FromAction(decoded with{AnimationTiming=new(1,1,0,-1)}) is not null||
+           AuthoredCinematicSegmentSpec.FromAction(decoded with{MotionGraphSource=new MovieTypedReference(2212,1)}) is not null)
+            throw new InvalidDataException("Unqualified rigid segment accepted.");
+        try{_ =Read(locator,new CancellationToken(true));throw new Exception("Cancel ignored.");}
+        catch(TargetInvocationException e)when(e.InnerException is OperationCanceledException){}
+        Console.WriteLine("PASS exact action extent/digest/typed clip/alias guard; unsupported loops/reverse/sentinel/graph and cancellation rejected");
+        using(var clip=await NativeInlineAnimationClipSession.OpenAsync(source,Id(33627),14214,budget,clipSha,ct))
+        {
+            var samples=clip.Samples;var timing=samples.Timing;
+            if(timing.Count!=334||MathF.Abs(timing.Duration-11.133334f)>1e-6f||samples.Tracks.Count!=2||
+               samples.Tracks[0].Key!=0||samples.Tracks[0].Flags!=0x17||samples.Tracks[1].Key!=0x2C61C792||samples.Tracks[1].Flags!=0x14||
+               samples.Tracks.Any(t=>(t.Flags&0x40)!=0))throw new InvalidDataException("Exact rigid track profile differs.");
+            var segment=spec.Bind(timing)??throw new InvalidDataException("Broom bound segment refused.");
+            if(segment.Duration!=11.1||segment.Duration>=timing.Duration)throw new InvalidDataException("Segment collapsed to full source extent.");
+            var poses=new List<Vector4>();
+            foreach(var (elapsed,expected) in new[]{(0d,0f),(5.55d,5.55f),(11.1d,11.1f)})
+            {
+                ct.ThrowIfCancellationRequested();float mapped=segment.SourceSeconds(elapsed);
+                if(mapped!=expected)throw new InvalidDataException("Broom source-time mismatch.");
+                for(int track=0;track<samples.Tracks.Count;track++)
+                    if(samples.Sample(mapped,track)!=samples.Sample(expected,track))throw new InvalidDataException("Broom direct source sample mismatch.");
+                var sample=samples.Sample(mapped,0);if(!float.IsFinite(sample.Translation.X)||!float.IsFinite(sample.Translation.Y)||!float.IsFinite(sample.Translation.Z))throw new InvalidDataException("Nonfinite rigid source pose.");
+                poses.Add(sample.Translation);
+                Console.WriteLine($"Broom elapsed {elapsed:R} -> source {mapped:R}; track0 {sample.Translation}");
+            }
+            if(Vector4.Distance(poses[0],poses[1])<.1f||poses.Distinct().Count()!=3)throw new InvalidDataException("Expected native owner motion absent.");
+            clip.EnsureUnchanged();
+        }
+        if(budget.UsedBytes!=0)throw new InvalidDataException("Directed rigid segment budget leaked.");
+        Console.WriteLine($"PASS direct exact Broom source samples; reads {read:N0}; ledger peak {budget.PeakBytes:N0}; final {budget.UsedBytes}; no index or geometry build.");
+    }
     public static async Task Run(string index,string? output)
     {
         var source=await new ArchiveReader().OpenAsync(index);var rev=new SourceRevision(source.IndexContentId,source.PhysicalSourceStamp);

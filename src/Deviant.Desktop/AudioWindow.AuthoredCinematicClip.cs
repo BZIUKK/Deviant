@@ -12,7 +12,7 @@ public partial class AudioWindow
         if(!IsWorkspaceValidated||currentView!="animation"||characterCatalogProviderConfigured)throw new InvalidOperationException("The authored cinematic source workspace is unavailable.");
         var budget=renderMemoryBudget??throw new InvalidOperationException("The asset session is unavailable.");
         var navigation=BeginNavigation();using var linked=CancellationTokenSource.CreateLinkedTokenSource(token,navigation.Token);token=linked.Token;
-        Verify("animation");await Task.Run(()=>request.RevalidateAsync(owner.Snapshot,budget,token),token);Verify("animation");
+        Verify("animation");var segment=await Task.Run(()=>request.RevalidateAsync(owner.Snapshot,budget,token),token);Verify("animation");
         // Validate actual direct ANIMDATA and stream before requesting geometry. Authored key match alone is not an authorization.
         CompatibleArchiveClipSelector selector;
         using(var inline=await Task.Run(()=>NativeInlineAnimationClipSession.OpenAsync(owner.Snapshot,request.Clip,request.Action.RawClip.Id,budget,token:token),token))
@@ -40,7 +40,7 @@ public partial class AudioWindow
             Exception? previewFailure=null;
             await charactersView.PreviewAssignedClipAsync(async (selected,ct)=>{
                 if(!ReferenceEquals(selected,model))throw new OperationCanceledException(ct);
-                try{await LoadExactCompatibleClipAsync(model,binding,detail,selector,null,ct,request);}catch(Exception error){previewFailure=error;throw;}
+                try{await LoadExactCompatibleClipAsync(model,binding,detail,selector,null,ct,request,segment);}catch(Exception error){previewFailure=error;throw;}
             },token);
             Verify("characters");VerifyCharacterPoseSelection(owner,navigation.Generation,model,binding,detail,token);
             if(!HasCompatibleClipSelection(model,binding,detail)||!ReferenceEquals(compatibleClipSelection?.Authored,request))

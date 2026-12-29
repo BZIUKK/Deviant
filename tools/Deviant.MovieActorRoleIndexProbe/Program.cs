@@ -2,6 +2,7 @@ using Deviant.Archives;
 using Deviant.Assets;
 using Deviant.Browser;
 using Deviant.Formats.Narrative;
+if(args.Length>=2&&args[1]=="--rigid-broom-segment"){await RigidItemProbe.RunSegment(args[0]);return;}
 if(args.Length>=2&&args[1]=="--rigid-broom")
 {
     await RigidItemProbe.Run(args[0],args.Length>2?args[2]:null);
