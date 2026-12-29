@@ -9,7 +9,7 @@ public enum MovieReferenceStatus { Missing, Unique, Ambiguous }
 public sealed record MovieReferenceResolution(MovieTypedReference Reference,MovieReferenceStatus Status,
     IReadOnlyList<MovieArchiveTarget> Candidates);
 
-public readonly record struct MovieAnimationAliasKeys(ulong Primary,ulong Secondary);
+public readonly record struct MovieAnimationAliasKeys(ulong Primary,ulong Secondary,ulong ParentEntity=0);
 
 public sealed record MovieTimelineAction(int Index,int StartOffset,int EndOffset,uint ClassId,string NativeClass,
     uint SectionCount,float StoredStart,float StoredMiddleUnknown,float StoredEnd,
@@ -37,6 +37,7 @@ public sealed class MovieTimelineReader
     public const uint ScriptResourceType=4288;
     public const int MaximumInputBytes=1024*1024;
     public const int MaximumEntries=10000;
+    public const int MaximumBulkInputBytes=8*1024*1024;
 
     public MovieTimelineDocument Decode(uint type,ReadOnlySpan<byte> input,int movieOffset,
         CancellationToken token=default)
@@ -69,6 +70,16 @@ public sealed class MovieTimelineReader
             throw new InvalidDataException("Invalid bounded movie action extent.");
         var data=input.ToArray();return ReadAction(data,new Cursor(data,actionOffset),0,token);
     }
+    /// <summary>Bulk inspector owns one immutable script snapshot; do not clone it for every
+    /// explicitly framed action. Consume the returned encoded slice immediately, before dropping the snapshot.</summary>
+    public MovieTimelineAction DecodeActionFromSnapshot(uint type,byte[] input,int actionOffset,CancellationToken token=default)
+    {
+        ArgumentNullException.ThrowIfNull(input);token.ThrowIfCancellationRequested();
+        if(type!=ScriptResourceType)throw new ArgumentException("Expected script type 4288.",nameof(type));
+        if(input.Length>MaximumBulkInputBytes||actionOffset<0||actionOffset>=input.Length)
+            throw new InvalidDataException("Invalid bounded bulk movie action extent.");
+        return ReadAction(input,new Cursor(input,actionOffset),0,token);
+    }
     private static MovieTimelineAction ReadAction(byte[] data,Cursor c,int index,CancellationToken token)
     {
         token.ThrowIfCancellationRequested();
@@ -80,7 +91,7 @@ public sealed class MovieTimelineReader
         };
         c.Tag("COM_CONT"u8,6);c.Zero(4,"nested COM_CONT references");
         c.Tag("LOADCONT"u8,2);
-        c.Tag("SCRIPT  "u8,5);var scriptName=System.Text.Encoding.UTF8.GetString(c.String());c.Zero(4,"SCRIPT data");c.Zero(1,"SCRIPT properties");
+        c.Tag("SCRIPT  "u8,5);var nameBytes=c.String();string? scriptName=null;try{scriptName=new System.Text.UTF8Encoding(false,true).GetString(nameBytes);}catch(System.Text.DecoderFallbackException){/* optional malformed name remains unknown */}c.Zero(4,"SCRIPT data");c.Zero(1,"SCRIPT properties");
         c.Tag("SC_FRM_W"u8,0);c.Zero(4,"SC_FRM_W nested objects");c.Take(8);
         c.Tag("MOVIEABC"u8,6);
         var from=c.Finite();var middle=c.Finite();var to=c.Finite();
@@ -98,7 +109,7 @@ public sealed class MovieTimelineReader
     private static (MovieTypedReference Reference,MovieAnimationAliasKeys Keys,MovieTypedReference? Graph,int? GraphOffset) ReadAnimation(Cursor c)
     {
         c.Tag("MPAA_CHK"u8,18);var raw=c.Take(30);
-        var keys=new MovieAnimationAliasKeys(BinaryPrimitives.ReadUInt64LittleEndian(raw),BinaryPrimitives.ReadUInt64LittleEndian(raw[8..]));
+        var keys=new MovieAnimationAliasKeys(BinaryPrimitives.ReadUInt64LittleEndian(raw),BinaryPrimitives.ReadUInt64LittleEndian(raw[8..]),BinaryPrimitives.ReadUInt64LittleEndian(raw[16..]));
         var preclass=c.Word();
         if(preclass!=0xfa2||c.Word()!=preclass||c.Word()!=1)
             throw new InvalidDataException("Unqualified cinematic nested animation class.");

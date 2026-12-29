@@ -17,19 +17,19 @@ public partial class MovieActorRoleView : UserControl
     private ICollectionView? view;private Row[] rows=[];private bool updating;private MovieActorRoleIndexReadResult? result;private string scopeStatus="";
     public MovieActorRoleView()=>InitializeComponent();
     public Func<ResourceIdentity,Task>? OpenClipProvider{get;set;}
-    public IReadOnlyList<Row> VisibleRows=>view?.Cast<Row>().ToArray()??[];
+    public IReadOnlyList<Row> VisibleRows=>bulkMode?[]:view?.Cast<Row>().ToArray()??[];
     public string Filter{get=>RoleFilter.Text;set=>RoleFilter.Text=value;}
     public string StatusText=>RoleStatus.Text;
-    public ResourceIdentity? SelectedClipIdentity=>(RoleRows.SelectedItem as Row)?.Evidence.Clip;
+    public ResourceIdentity? SelectedClipIdentity=>RoleRows.SelectedItem switch {Row r=>r.Evidence.Clip,BulkRow b=>b.Evidence.Clip,_=>null};
     public bool IsProcessing=>cancellation is not null||active.Any(t=>!t.IsCompleted);
     public void Bind(ArchiveSnapshot? source,AssetMemoryBudget? memory=null)
     {
-        Cancel();ClearRows();snapshot=source;budget=source is null?null:memory??new AssetMemoryBudget();selectedRawClip=null;scopeClip=null;updating=true;
+        Cancel();ClearRows();bulkIndex?.Dispose();bulkIndex=null;snapshot=source;budget=source is null?null:memory??new AssetMemoryBudget();selectedRawClip=null;scopeClip=null;updating=true;
         try{ScriptOrdinals.Text=Filter="";OtherUses.IsChecked=false;OtherUses.IsEnabled=false;}
-        finally{updating=false;}UpdateButtons();RoleStatus.Text=source is null?"Open an archive first.":"Select a top-level archive clip or enter an explicit movie script scope. No lookup runs at startup.";
+        finally{updating=false;}UpdateButtons();RoleStatus.Text=source is null?"Open an archive first.":"Index all cinematic action candidates, select a top-level archive clip, or enter explicit script ordinals. No lookup runs at startup.";
     }
     public void SetSelectedClip(ResourceIdentity? clip){selectedRawClip=clip;UpdateButtons();}
-    private void UpdateButtons(){FindSelected.IsEnabled=snapshot is not null&&selectedRawClip is not null&&cancellation is null;ReadScripts.IsEnabled=snapshot is not null&&cancellation is null;OpenClip.IsEnabled=SelectedClipIdentity is not null&&OpenClipProvider is not null;}
+    private void UpdateButtons(){if(IndexAll is not null)IndexAll.IsEnabled=snapshot is not null&&cancellation is null;FindSelected.IsEnabled=snapshot is not null&&selectedRawClip is not null&&cancellation is null;ReadScripts.IsEnabled=snapshot is not null&&cancellation is null;OpenClip.IsEnabled=SelectedClipIdentity is not null&&OpenClipProvider is not null;}
     public Task LoadScriptsAsync(IReadOnlyList<long> ordinals,CancellationToken token=default)=>LoadAsync(ordinals,null,token);
     public Task LoadSelectedClipAsync(CancellationToken token=default)=>selectedRawClip is {} clip?LoadAsync(null,clip,token):Task.CompletedTask;
     private async Task LoadAsync(IReadOnlyList<long>? ordinals,ResourceIdentity? clip,CancellationToken token)
@@ -62,6 +62,7 @@ public partial class MovieActorRoleView : UserControl
     }
     private void Refresh()
     {
+        if(bulkMode){RefreshBulk();return;}
         if(view is null||result is null)return;var term=Filter.Trim();var selected=RoleRows.SelectedItem as Row;
         bool Match(Row row)=>(scopeClip is null||OtherUses.IsChecked==true||row.Evidence.Clip==scopeClip)&&
             (term.Length==0||row.RoleName.Contains(term,StringComparison.OrdinalIgnoreCase)||row.ClipId.ToString(CultureInfo.InvariantCulture).Contains(term,StringComparison.OrdinalIgnoreCase)||row.ClipOrdinal.ToString(CultureInfo.InvariantCulture).Contains(term,StringComparison.OrdinalIgnoreCase));
@@ -69,10 +70,10 @@ public partial class MovieActorRoleView : UserControl
         var n=VisibleRows.Count;RoleStatus.Text=$"{scopeStatus} {n:N0} matching verified script-role actions ({rows.Length:N0} in scope), {result.Diagnostics.Count:N0} unqualified findings. Character model ownership is unresolved."+
             (n==0?" No matching qualified evidence in this bounded scope; usage is unknown, not disproven.":"");UpdateButtons();
     }
-    private void ClearRows(){rows=[];result=null;view=null;RoleRows.ItemsSource=null;RoleProvenance.Text="";retained?.Dispose();retained=null;}
+    private void ClearRows(){ClearBulkPage();rows=[];result=null;view=null;RoleRows.ItemsSource=null;RoleProvenance.Text="";retained?.Dispose();retained=null;}
     public void Cancel(){++generation;if(cancellation is not null){cancellation.Cancel();RoleStatus.Text="Cancelled. No association inferred.";}cancellation=null;UpdateButtons();}
     public async Task WaitForIdleAsync(){foreach(var task in active.ToArray())try{await task;}catch(Exception){}}
-    public async Task OpenSelectedClipAsync(){var clip=SelectedClipIdentity;if(clip is not null&&OpenClipProvider is not null)await OpenClipProvider(clip);}
+    public async Task OpenSelectedClipAsync(){if(bulkMode&&bulkIndex is {} index&&snapshot is {} source)index.EnsureCurrent(source);var clip=SelectedClipIdentity;if(clip is not null&&OpenClipProvider is not null)await OpenClipProvider(clip);}
     private async void FindSelected_Click(object sender,RoutedEventArgs e)=>await LoadSelectedClipAsync();
     private async void ReadScripts_Click(object sender,RoutedEventArgs e)
     {var parts=ScriptOrdinals.Text.Split(',',StringSplitOptions.TrimEntries|StringSplitOptions.RemoveEmptyEntries);if(parts.Length==0||parts.Any(s=>!long.TryParse(s,NumberStyles.None,CultureInfo.InvariantCulture,out _))){RoleStatus.Text="Enter comma-separated nonnegative decimal archive ordinals.";return;}await LoadScriptsAsync(parts.Select(s=>long.Parse(s,CultureInfo.InvariantCulture)).ToArray());}
@@ -83,6 +84,7 @@ public partial class MovieActorRoleView : UserControl
     private void RowChanged(object sender,SelectionChangedEventArgs e)
     {
         if(RoleProvenance is null||OpenClip is null)return;
+        if(RoleRows.SelectedItem is BulkRow b){ShowBulkProvenance(b);UpdateButtons();return;}
         if(RoleRows.SelectedItem is not Row r){RoleProvenance.Text="";UpdateButtons();return;}
         var x=r.Evidence;var context=x.NestedTarget.Context;RoleProvenance.Text=$"Script archive {x.Role.Script.Ordinal}, Entity alias key 0x{x.Role.AliasKey:X16}\nAction [{x.ActionStart}, {x.ActionEnd}), SHA-256 {x.ActionSha256}\nExact clip archive {x.Clip.Ordinal}, native type2033:{x.ClipNativeId}\nRelativeTo alias key 0x{x.RelativeToKey:X16}\n"+
             (x.NestedTarget.Key is {} id?$"Alias target ObjectId 0x{id:X16}; Context {context.Status} / {(context.Identifier is {} value?$"0x{value:X16}":"unknown")}\n":"Alias target unresolved.\n")+

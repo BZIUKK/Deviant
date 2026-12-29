@@ -41,17 +41,19 @@ public static class MovieAliasEvidenceReader
         TypeHashField=0x0069ED58,ObjectIdField=0x090BADA4,ContextField=0x0A65ACB4;
     private const ulong AliasComponentHash=0x093609D3,GameObjectAttributeHash=0x050DC364,AliasTargetHash=0x08E0A244;
     public static MovieAliasEvidence ReadTrailer(ReadOnlyMemory<byte> trailer,ResourceIdentity identity,SourceRevision revision,
-        long offset,IReadOnlyList<SourceExtent> sources,CancellationToken token=default)
+        long offset,IReadOnlyList<SourceExtent> sources,CancellationToken token=default,
+        int maximumTrailerBytes=MovieTimelineReader.MaximumInputBytes,QdPropertyValueReadOptions? options=null)
     {
         token.ThrowIfCancellationRequested();
         MovieAliasEvidence Unavailable(string detail)=>new(false,detail,[]);
-        if(trailer.Length<9||trailer.Length>MovieTimelineReader.MaximumInputBytes)return Unavailable("No bounded editor alias trailer.");
+        if(maximumTrailerBytes is <9 or >MovieTimelineReader.MaximumBulkInputBytes)throw new ArgumentOutOfRangeException(nameof(maximumTrailerBytes));
+        if(trailer.Length<9||trailer.Length>maximumTrailerBytes)return Unavailable("No bounded editor alias trailer.");
         var data=trailer.Span;
         if(data[0]!=0||data[1]!=0||data[^3]!=0||data[^2]!=0||data[^1]!=0)return Unavailable("Unqualified editor alias trailer framing.");
         uint n=BinaryPrimitives.ReadUInt32LittleEndian(data[2..]);
         if(n==0||n!=trailer.Length-9)return Unavailable("Editor alias payload length does not match the bounded trailer.");
         var value=new QdPropertyValueReader().Read(trailer.Slice(6,(int)n),identity,revision,new(identity,checked(offset+6),n),sources,
-            cancellationToken:token);
+            options,cancellationToken:token);
         if(value.Value is not {} qd)return Unavailable("Editor alias property data was not decoded: "+string.Join("; ",value.Diagnostics));
         return FromProperties(qd,token);
     }

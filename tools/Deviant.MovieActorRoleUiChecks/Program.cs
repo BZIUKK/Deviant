@@ -41,8 +41,45 @@ class Program
    if(((Button)roles.FindName("FindSelected")).IsEnabled)throw new Exception("Raw list clear retained stale selected clip lookup.");
    await view.SelectResourceAsync(new(snapshot.IndexContentId,9161));await roles.LoadSelectedClipAsync();
    if(roles.VisibleRows.Count!=24||roles.VisibleRows.Any(r=>r.ClipOrdinal!=9161)||!roles.StatusText.Contains("bounded",StringComparison.OrdinalIgnoreCase))throw new Exception("Actual selected clip reverse search failed.");
-   await view.ClearAsync();if(roles.VisibleRows.Count!=0||budget.UsedBytes!=0)throw new Exception("Workspace clear retained role data or budget.");await view.DisposeAsync();
-   Console.WriteLine("10 actual hidden WPF script-role checks passed.");exit=0;
+   using(var cancel=new CancellationTokenSource()){cancel.CancelAfter(10);await roles.LoadBulkAsync(cancel.Token);if(roles.CurrentCinematicIndex is not null||roles.IsBulkMode)throw new Exception("Cancelled bulk index was partially published.");}
+   var watch=System.Diagnostics.Stopwatch.StartNew();await roles.LoadBulkAsync();
+   var cinematic=roles.CurrentCinematicIndex??throw new Exception("Cinematic bulk index unavailable: "+roles.StatusText);
+   Console.WriteLine($"Actual cinematic index {cinematic.VisitedScripts}/{cinematic.Scope.Candidates.Count} in {watch.Elapsed.TotalSeconds:F2}s: {cinematic.Rows.Count} actions, {cinematic.KnownRoleRows} named role rows, {cinematic.FramedClipRows} framed exact refs/{cinematic.DistinctExactClips} unique clips; retained budget {budget.UsedBytes:N0}.");
+   if(!cinematic.CompleteCandidateScope||cinematic.Scope.ScriptRoots!=5479||cinematic.Scope.Candidates.Count!=4721||cinematic.Scope.TypedClipIds!=19188||cinematic.QualifiedScripts!=4276||
+      cinematic.Rows.Count!=149553||cinematic.KnownRoleRows!=149487||cinematic.ExactClipRows!=149547||cinematic.FramedClipRows!=149547||
+      cinematic.DistinctExactClips!=16876||cinematic.RejectedActions!=927||cinematic.ScriptBytesRead!=352448045||cinematic.ClipHeaderBytesRead!=4320256)
+    throw new Exception("Actual complete cinematic candidate coverage changed.");
+   if(!roles.IsBulkMode||roles.BulkMatchingCount!=149553||roles.VisibleBulkRows.Count!=MovieActorRoleView.BulkPageSize||grid.CanUserSortColumns)throw new Exception("Bulk page did not bound actual rows or global sort.");
+   var firstPage=roles.VisibleBulkRows[0].Evidence;grid.SelectedItem=roles.VisibleBulkRows[0];roles.ChangeBulkPage(1);
+   if(roles.BulkPage!=1||roles.VisibleBulkRows[0].Evidence==firstPage||roles.SelectedClipIdentity is not null)throw new Exception("Pagination retained stale selection.");
+   roles.SelectBulkSort(1,true);
+   if(roles.VisibleBulkRows[0].ActionName!=cinematic.Rows.Select(a=>a.StoredActionName).OrderByDescending(n=>n,StringComparer.OrdinalIgnoreCase).First())throw new Exception("Global stored-action sort is only page-local.");
+   roles.Filter="X0101X_WELCOME_SWAT_CT_X01SWATGUN12_WAITCYC02";
+   if(roles.BulkMatchingCount==0||roles.VisibleBulkRows.Any(r=>!r.ActionName.Contains(roles.Filter,StringComparison.OrdinalIgnoreCase))||
+      !roles.VisibleBulkRows.Any(r=>r.Evidence.Clip?.Ordinal==9188&&r.RoleName.Contains("SwatGun",StringComparison.OrdinalIgnoreCase)))
+    throw new Exception("Exact named prop-role action/clip search failed.");
+   var gun=roles.VisibleBulkRows.First(r=>r.Evidence.Clip?.Ordinal==9188&&r.RoleName.Contains("SwatGun",StringComparison.OrdinalIgnoreCase));grid.SelectedItem=gun;
+   var pdata=((TextBox)roles.FindName("RoleProvenance")).Text;
+   if(!pdata.Contains("not original clip filename")||!pdata.Contains("ParentEntity")||!pdata.Contains(gun.Evidence.ActionSha256)||gun.Evidence.CharacterModelIdentityVerified||!pdata.Contains("No actual character/prop model"))throw new Exception("Exact full alias/action provenance and unknown prop model distinction missing.");
+   await roles.OpenSelectedClipAsync();if(view.SelectedIdentity!=new ResourceIdentity(snapshot.IndexContentId,9188)||view.CurrentDocument?.Value is null)throw new Exception("Bulk exact clip navigation failed.");
+   roles.Filter="";roles.SelectBulkEvidence(2);if(roles.BulkMatchingCount!=66||roles.VisibleBulkRows.Any(r=>r.Evidence.PrimaryRole is not null))throw new Exception("Unknown role filter hid unresolved actions.");
+   roles.SelectBulkEvidence(4);if(roles.BulkMatchingCount!=6||roles.VisibleBulkRows.Any(r=>r.Evidence.ClipFrame.Qualified))throw new Exception("Unknown clip framing filter hid unresolved actions.");
+   var observations=cinematic.Rows.SelectMany(r=>cinematic.ObservedStarts(r)).ToArray();
+   var unique=observations.Where(o=>o.UniqueInPriorDependencyScope).Select(o=>o.ObservationOrdinal).Distinct().Count();
+   var ambiguous=observations.Where(o=>!o.UniqueInPriorDependencyScope).Select(o=>o.ObservationOrdinal).Distinct().Count();
+   Console.WriteLine($"Independent runtime start observation matches: {unique} unique in prior scope, {ambiguous} ambiguous; {observations.Length} source candidates.");
+   if(unique!=11||ambiguous!=7)throw new Exception("Independent scoped runtime evidence lost or conflated.");
+   roles.SelectBulkEvidence(5);if(roles.BulkMatchingCount==0||roles.VisibleBulkRows.Any(r=>!r.Starts.Any(o=>o.UniqueInPriorDependencyScope)))throw new Exception("Observed scoped source filter incorrect.");
+   var observed=roles.VisibleBulkRows.First().Evidence;
+   if(cinematic.ObservedStarts(observed with{ActionSha256=new string('f',64)}).Count!=0||
+      cinematic.ObservedStarts(observed with{Keys=observed.Keys with{ParentEntity=1}}).Count!=0||
+      MovieCinematicObservedEvidence.Match(cinematic.Revision,"foreign",observed).Count!=0)throw new Exception("Foreign action, full key or dependency evidence matched.");
+   roles.SelectBulkEvidence(6);if(roles.BulkMatchingCount<7||roles.VisibleBulkRows.Any(r=>!r.Starts.Any(o=>!o.UniqueInPriorDependencyScope)))throw new Exception("Repeated observed candidates incorrectly resolved.");
+   roles.SelectBulkEvidence(0);roles.Filter="no-such-cinematic-action-qa";if(roles.BulkMatchingCount!=0||roles.VisibleBulkRows.Count!=0||roles.SelectedClipIdentity is not null)throw new Exception("No-match bulk filter retained stale source.");
+   await roles.LoadScriptsAsync([9187]);if(roles.IsBulkMode||roles.VisibleRows.Count!=2||roles.CurrentCinematicIndex!=cinematic)throw new Exception("Existing scoped inspector lost when switching from cinematic index.");
+   await roles.LoadBulkAsync();if(!ReferenceEquals(roles.CurrentCinematicIndex,cinematic)||!roles.IsBulkMode||roles.BulkMatchingCount!=149553)throw new Exception("Same archive revision bulk cache not reused.");
+   await view.ClearAsync();if(roles.VisibleRows.Count!=0||roles.VisibleBulkRows.Count!=0||roles.CurrentCinematicIndex is not null||budget.UsedBytes!=0)throw new Exception("Workspace clear retained role data or budget.");await view.DisposeAsync();
+   Console.WriteLine("25 actual hidden WPF script-role/cinematic index checks passed.");exit=0;
   }catch(Exception ex){Console.Error.WriteLine(ex);}finally{app.Shutdown(exit);}});app.Run();Environment.ExitCode=exit;
  }
 }

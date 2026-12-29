@@ -2,24 +2,41 @@
  <DockPanel Margin="10">
   <StackPanel DockPanel.Dock="Top" Margin="0,0,0,10">
    <TextBlock Text="Script role evidence" FontWeight="SemiBold" FontSize="18"/>
-   <TextBlock Text="Exact movie action Entity aliases, not verified character models or runtime playback. RelativeTo aliases stay separate. Unknown does not mean unused." TextWrapping="Wrap" Margin="0,4,0,8"/>
-   <WrapPanel><Button x:Name="FindSelected" Content="Find roles for selected archive clip" IsEnabled="False" Click="FindSelected_Click"/><Button Content="Cancel" Click="Cancel_Click" Margin="8,0"/><CheckBox x:Name="OtherUses" Content="Show other clips in found scripts" Margin="6,0" VerticalAlignment="Center" IsEnabled="False" Checked="OtherUses_Changed" Unchecked="OtherUses_Changed"/></WrapPanel>
+   <TextBlock Text="Stored movie action names and script roles, not original clip filenames or verified character/prop models. RelativeTo and ParentEntity remain separate. Unknown does not mean unused." TextWrapping="Wrap" Margin="0,4,0,8"/>
+   <WrapPanel><Button x:Name="IndexAll" Content="Index all cinematic actions" IsEnabled="False" Click="IndexAll_Click" Margin="0,0,8,0"/><Button x:Name="FindSelected" Content="Find roles for selected archive clip" IsEnabled="False" Click="FindSelected_Click"/><Button Content="Cancel" Click="Cancel_Click" Margin="8,0"/><CheckBox x:Name="OtherUses" Content="Show other clips in found scripts" Margin="6,0" VerticalAlignment="Center" IsEnabled="False" Checked="OtherUses_Changed" Unchecked="OtherUses_Changed"/></WrapPanel>
    <TextBlock Text="Or enter a bounded list of script archive ordinals (comma-separated)" Margin="0,10,0,4"/><WrapPanel><TextBox x:Name="ScriptOrdinals" Width="360" AutomationProperties.Name="Explicit script ordinals"/><Button x:Name="ReadScripts" Content="Read script roles" Click="ReadScripts_Click" Margin="8,0" IsEnabled="False"/></WrapPanel>
-   <TextBlock Text="Filter by role name, clip native ID or archive ordinal" Margin="0,10,0,3"/><TextBox x:Name="RoleFilter" TextChanged="FilterChanged" AutomationProperties.Name="Filter script role evidence"/>
+   <TextBlock Text="Search stored action name, script role, clip native ID or archive ordinal" Margin="0,10,0,3"/><TextBox x:Name="RoleFilter" TextChanged="FilterChanged" AutomationProperties.Name="Filter script role evidence"/>
+   <WrapPanel x:Name="BulkControls" Visibility="Collapsed" Margin="0,6,0,0">
+    <TextBlock Text="Evidence:" VerticalAlignment="Center" Margin="0,0,5,0"/>
+    <ComboBox x:Name="BulkEvidenceFilter" Width="190" SelectedIndex="0" SelectionChanged="BulkFilterChanged" AutomationProperties.Name="Cinematic evidence filter">
+     <ComboBoxItem Content="All complete actions"/><ComboBoxItem Content="Named script roles"/><ComboBoxItem Content="Unknown script roles"/>
+     <ComboBoxItem Content="Framed exact clips"/><ComboBoxItem Content="Unresolved clip frames"/><ComboBoxItem Content="Observed source matches"/><ComboBoxItem Content="Ambiguous start candidates"/>
+    </ComboBox>
+    <TextBlock Text="Sort:" VerticalAlignment="Center" Margin="10,0,5,0"/>
+    <ComboBox x:Name="BulkSort" Width="150" SelectedIndex="0" SelectionChanged="BulkFilterChanged" AutomationProperties.Name="Sort all cinematic results">
+     <ComboBoxItem Content="Script order"/><ComboBoxItem Content="Stored action name"/><ComboBoxItem Content="Script role"/><ComboBoxItem Content="Clip ID"/>
+    </ComboBox>
+    <CheckBox x:Name="BulkDescending" Content="Descending" VerticalAlignment="Center" Margin="8,0" Checked="BulkFilterChanged" Unchecked="BulkFilterChanged"/>
+   </WrapPanel>
   </StackPanel>
   <StackPanel DockPanel.Dock="Bottom" Margin="0,8,0,0">
-   <TextBlock x:Name="RoleStatus" TextWrapping="Wrap"/><WrapPanel Margin="0,6,0,0"><Button x:Name="OpenClip" Content="Open exact clip record" IsEnabled="False" Click="OpenClip_Click"/></WrapPanel>
+   <TextBlock x:Name="RoleStatus" TextWrapping="Wrap"/><WrapPanel Margin="0,6,0,0"><Button x:Name="OpenClip" Content="Open exact clip record" IsEnabled="False" Click="OpenClip_Click"/>
+    <WrapPanel x:Name="BulkPages" Visibility="Collapsed" Margin="8,0,0,0">
+     <Button x:Name="BulkPrevious" Content="Previous" Click="BulkPrevious_Click"/><TextBlock x:Name="BulkPageLabel" VerticalAlignment="Center" Margin="8,0"/><Button x:Name="BulkNext" Content="Next" Click="BulkNext_Click"/>
+    </WrapPanel></WrapPanel>
    <Expander x:Name="RoleProvenanceExpander" Header="Selected action provenance" Margin="0,6,0,0"><TextBox x:Name="RoleProvenance" IsReadOnly="True" TextWrapping="Wrap" VerticalScrollBarVisibility="Auto" MaxHeight="180"/></Expander>
   </StackPanel>
   <DataGrid x:Name="RoleRows" AutoGenerateColumns="False" IsReadOnly="True" CanUserAddRows="False" CanUserSortColumns="True" SelectionMode="Single" SelectionChanged="RowChanged" EnableRowVirtualization="True">
    <DataGrid.Columns>
+    <DataGridTextColumn x:Name="StoredActionColumn" Header="Stored action name" Binding="{Binding ActionName}" Width="2*" MinWidth="170" Visibility="Collapsed"/>
     <DataGridTextColumn Header="Primary script role (Entity)" Binding="{Binding RoleName}" Width="2*" MinWidth="180"/>
     <DataGridTextColumn Header="Clip ID" Binding="{Binding ClipId}" Width="90"/>
     <DataGridTextColumn Header="Clip ordinal" Binding="{Binding ClipOrdinal}" Width="100"/>
     <DataGridTextColumn Header="Script ordinal" Binding="{Binding ScriptOrdinal}" Width="100"/>
     <DataGridTextColumn Header="Action byte" Binding="{Binding ActionOffset}" Width="100"/>
     <DataGridTextColumn Header="RelativeTo role" Binding="{Binding RelativeTo}" Width="180"/>
-    <DataGridTextColumn Header="Character model" Binding="{Binding Character}" Width="130"/>
+    <DataGridTextColumn Header="Character / prop model" Binding="{Binding Character}" Width="130"/>
+    <DataGridTextColumn x:Name="CinematicEvidenceColumn" Header="Clip / runtime evidence" Binding="{Binding EvidenceLabel}" Width="190" Visibility="Collapsed"/>
    </DataGrid.Columns>
   </DataGrid>
  </DockPanel>
