@@ -219,10 +219,11 @@ public partial class SceneView
     }
 
     private static bool CanRestartWithLargerLimit(ArchiveException error) =>
-        error.Code != "AssetMemoryLimit" ||
+        IsLargeWorkloadLimit(error.Code) &&
+        (error.Code != "AssetMemoryLimit" ||
         error.Data["MemoryAdmission"] is AssetMemoryAdmission admission &&
         admission.MaximumBytes < 2L * 1024 * 1024 * 1024 &&
-        admission.RequestedBytes <= 2L * 1024 * 1024 * 1024 - admission.UsedBytes;
+        admission.RequestedBytes <= 2L * 1024 * 1024 * 1024 - admission.UsedBytes);
 
     private static bool IsLargeWorkloadLimit(string code) => code is
         "AssetMemoryLimit" or "SceneLargeBranch" or "SceneGraphLimit" or "SceneInstanceLimit" or

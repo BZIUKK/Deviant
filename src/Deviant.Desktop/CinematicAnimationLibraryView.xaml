@@ -2,12 +2,13 @@
  <DockPanel Margin="12">
   <StackPanel DockPanel.Dock="Top" Margin="0,0,0,14">
    <TextBlock Text="Cinematic animations" FontSize="22" FontWeight="SemiBold"/>
-   <TextBlock Text="Choose a character, model, or animated object, find an animation by its stored name, then preview it or export animated FBX." TextWrapping="Wrap" Margin="0,4,0,10"/>
+   <TextBlock Text="Choose a model or find an animation by its stored name, then pick an exact associated model and preview or export animated FBX." TextWrapping="Wrap" Margin="0,4,0,10"/>
    <WrapPanel>
     <Button x:Name="FindAnimations" Content="Find animations" IsEnabled="False" Click="FindAnimations_Click" Margin="0,0,8,0"/>
     <Button x:Name="CancelOperation" Content="Cancel" IsEnabled="False" Click="CancelOperation_Click"/>
     <ProgressBar x:Name="LibraryProgress" IsIndeterminate="True" Visibility="Collapsed" Width="110" Height="5" VerticalAlignment="Center" Margin="12,0,0,0"/>
    </WrapPanel>
+   <WrapPanel x:Name="BrowseModes" Margin="0,10,0,0"><TextBlock Text="Browse:" VerticalAlignment="Center" Margin="0,0,8,0"/><RadioButton x:Name="BrowseByModel" GroupName="CinematicBrowseMode" Content="By model" IsChecked="True" Checked="BrowseMode_Changed" Margin="0,0,12,0"/><RadioButton x:Name="BrowseByAnimation" GroupName="CinematicBrowseMode" Content="By animation" Checked="BrowseMode_Changed"/></WrapPanel>
    <TextBlock x:Name="LibraryStatus" Text="Open the game archive first." TextWrapping="Wrap" Margin="0,8,0,0"/>
   </StackPanel>
   <StackPanel DockPanel.Dock="Bottom" Margin="0,12,0,0">
@@ -21,17 +22,19 @@
    <Grid.ColumnDefinitions><ColumnDefinition Width="290" MinWidth="180" MaxWidth="500"/><ColumnDefinition Width="8"/><ColumnDefinition Width="*"/></Grid.ColumnDefinitions>
    <DockPanel>
     <StackPanel DockPanel.Dock="Top" Margin="0,0,0,6">
-     <TextBlock Text="1. Character / model / object" FontWeight="SemiBold" FontSize="15"/>
+     <TextBlock x:Name="ModelHeading" Text="1. Character / model / object" FontWeight="SemiBold" FontSize="15"/>
      <TextBlock Text="Search model name" Margin="0,4,0,0"/><TextBox x:Name="ModelSearch" TextChanged="ModelSearch_Changed" Margin="0,6,0,0" AutomationProperties.Name="Search character or model" ToolTip="Search the stored character and model names"/><CheckBox x:Name="IncludeAliases" Content="Include other role names" Checked="Aliases_Changed" Unchecked="Aliases_Changed" Margin="0,5,0,0"/>
+     <TextBlock x:Name="AssociatedModelCount" Visibility="Collapsed" TextWrapping="Wrap" Margin="0,6,0,0"/>
     </StackPanel>
     <ListBox x:Name="Models" DisplayMemberPath="DisplayLabel" SelectionChanged="ModelChanged" ScrollViewer.CanContentScroll="True" VirtualizingPanel.IsVirtualizing="True" VirtualizingPanel.VirtualizationMode="Recycling" AutomationProperties.Name="Character or model"/>
    </DockPanel>
    <GridSplitter Grid.Column="1" Width="8" HorizontalAlignment="Stretch" VerticalAlignment="Stretch" ResizeDirection="Columns" ResizeBehavior="PreviousAndNext"/>
    <DockPanel Grid.Column="2">
     <StackPanel DockPanel.Dock="Top" Margin="0,0,0,6">
-     <TextBlock Text="2. Animation" FontWeight="SemiBold" FontSize="15"/>
-     <TextBlock Text="Search animation name" Margin="0,4,0,0"/><TextBox x:Name="AnimationSearch" TextChanged="AnimationSearch_Changed" Margin="0,6,0,0" AutomationProperties.Name="Search animation names" ToolTip="Filter animations for the selected model"/>
+     <TextBlock x:Name="AnimationHeading" Text="2. Animation" FontWeight="SemiBold" FontSize="15"/>
+     <TextBlock x:Name="AnimationSearchHeading" Text="Search animation name" Margin="0,4,0,0"/><TextBox x:Name="AnimationSearch" TextChanged="AnimationSearch_Changed" Margin="0,6,0,0" AutomationProperties.Name="Search animation names" ToolTip="Filter animations for the selected model"/>
      <TextBlock x:Name="AnimationCount" Text="Select a model to see its animations." Margin="0,7,0,0" TextWrapping="Wrap"/>
+     <WrapPanel x:Name="GlobalAnimationPaging" Visibility="Collapsed" Margin="0,5,0,0"><Button x:Name="PreviousAnimationPage" Content="Previous" Click="PreviousAnimationPage_Click" IsEnabled="False" Margin="0,0,6,0"/><Button x:Name="NextAnimationPage" Content="Next" Click="NextAnimationPage_Click" IsEnabled="False"/><TextBlock x:Name="AnimationPageStatus" VerticalAlignment="Center" Margin="8,0,0,0"/></WrapPanel>
     </StackPanel>
     <ListBox x:Name="Animations" DisplayMemberPath="DisplayName" SelectionChanged="AnimationChanged" ScrollViewer.CanContentScroll="True" VirtualizingPanel.IsVirtualizing="True" VirtualizingPanel.VirtualizationMode="Recycling" AutomationProperties.Name="Named animations"/>
    </DockPanel>

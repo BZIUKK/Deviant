@@ -10,6 +10,72 @@ using Deviant.Formats.Narrative;
 if(args.Length!=2)throw new ArgumentException("Usage: <BigFile_PC.idx> <scene-manifest.json|--controls>");
 var watch=Stopwatch.StartNew();var source=await new ArchiveReader().OpenAsync(args[0]);var budget=new AssetMemoryBudget(2L*1024*1024*1024);
 const string exe="ecf52321921387e683904e089082d76b973326fc093af14e524056715519c1cf";
+if(args[1]=="--alternate-model-names")
+{
+    const string left=".L_EyeLid_BS",right=".R_EyeLid_BS",marked="_CHA_:KARA_MAID01_HEAD_BS",
+        plain="ALICE_EXT02_HEAD_BS",numbered="NORTH_INT01_HEAD_BS";
+    int gates=0;
+    void Pass(string prefix,params string[] labels)
+    {
+        if(!CinematicModelNameReader.TryPrefix(labels,out var actual,out bool conflict)||conflict||actual!=prefix)
+            throw new InvalidOperationException("Supported exact head context rejected.");gates++;
+    }
+    void Reject(bool expectedConflict,params string[] labels)
+    {
+        if(CinematicModelNameReader.TryPrefix(labels,out var prefix,out bool conflict)||prefix is not null||conflict!=expectedConflict)
+            throw new InvalidOperationException("Ambiguous or unsupported head context promoted.");gates++;
+    }
+    Pass(marked,marked+left,"unrelated",marked+right);
+    Pass(plain,plain+right,plain+left);
+    Pass(numbered,numbered+left+"1",numbered+right+"1","unrelated");
+    Pass(marked,marked+left+"1",marked+right+"1");
+    Reject(true,plain+left);Reject(true,plain+right);
+    Reject(true,plain+left,plain+right,plain+left);
+    Reject(true,plain+left,plain+right,numbered+left,numbered+right);
+    Reject(true,"_CHA_:"+plain+left,plain+right);
+    Reject(true,numbered+left,numbered+right+"1");
+    Reject(true,numbered+left+"2",numbered+right+"2");
+    Reject(true,"ALICE_HEAD_BS"+left,"ALICE_HEAD_BS"+right);
+    Reject(true,"1ALICE_EXT02_HEAD_BS"+left,"1ALICE_EXT02_HEAD_BS"+right);
+    Reject(true,"ALICE_EXT/02_HEAD_BS"+left,"ALICE_EXT/02_HEAD_BS"+right);
+    Reject(true,"COLLIDER_EXT01_HEAD_BS"+left,"COLLIDER_EXT01_HEAD_BS"+right);
+    Reject(true,plain+left,plain+right+"extra");
+    Reject(false,"Collidable_BB_M_Hips_01", "EA_M_Floor");
+    // These identities were independently qualified in exact archive or authored clip handoff
+    // receipts. Expected strings are test assertions only, never inputs to the model resolver.
+    var cases=new (long Catalog,long Container,uint Rig,string? Name,string? Prefix,string? Suffix)[] {
+        (177407,177508,356,"Alice EXT02","ALICE_EXT02_HEAD_BS",""),
+        (211371,211472,468,"Simon EXT01","SIMON_EXT01_HEAD_BS",""),
+        (239080,239181,849,"Simon DISGUISE01","SIMON_DISGUISE01_HEAD_BS",""),
+        (110970,111071,642,"Hank INT03","HANK_INT03_HEAD_BS",""),
+        (145365,145366,340,"Todd 02","TODD_02_HEAD_BS",""),
+        (209884,209985,463,"North INT01","NORTH_INT01_HEAD_BS","1"),
+        (40895,41096,429,"Connor INT02","_CHA_:CONNOR_INT02_HEAD_BS",""),
+        (229093,229094,688,"Kara EXT02","_CHA_:KARA_EXT02_HEAD_BS",""),
+        (211244,211245,770,null,null,null),
+        (229301,229402,779,null,null,null),
+        (4171,4172,804,null,null,null)
+    };
+    long total=0;int named=0;
+    using var stop=new CancellationTokenSource(TimeSpan.FromMinutes(2));
+    foreach(var (catalog,container,rig,name,prefix,suffix) in cases)
+    {
+        var result=await CinematicModelNameReader.ReadAsync(source,new(source.IndexContentId,catalog),new(source.IndexContentId,container),rig,budget,token:stop.Token);
+        total+=result.ReadBytes;
+        string? actual=result.Evidence is {} evidence?CinematicModelNameReader.DisplayName(evidence):null;
+        if(actual!=name||result.Evidence?.StoredPrefix!=prefix||result.Evidence is {} proof&&
+            (proof.LeftLabel!=prefix+left+suffix||proof.RightLabel!=prefix+right+suffix||
+             proof.Mesh.Ordinal!=container||proof.LeftExtent.Container.Ordinal!=container||proof.RightExtent.Container.Ordinal!=container||
+             proof.MeshSha256.Length!=64))
+            throw new InvalidOperationException($"Exact alternate model proof failed for {catalog}: {actual} {result.Diagnostic}");
+        if(result.Evidence is not null){named++;gates++;}
+        Console.WriteLine($"MODEL {source.Records[(int)catalog].Id} / {container} / {rig}: {actual??"Unknown"}; {result.Evidence?.LeftLabel??result.Diagnostic}; bytes={result.ReadBytes}");
+    }
+    if(named!=8||total>128L*1024*1024||budget.UsedBytes!=0)
+        throw new InvalidOperationException("Actual exact alternate label test scope or memory changed.");
+    Console.WriteLine($"PASS {gates} positive/negative gates plus 3 actual unknown controls; {named}/{cases.Length} names; physical metadata {total:N0}; budget 0.");
+    return;
+}
 if(args[1]=="--model-names")
 {
     const string left=".L_EyeLid_BS",right=".R_EyeLid_BS",head="_CHA_:KARA_MAID01_HEAD_BS";
@@ -40,7 +106,7 @@ if(args[1]=="--model-names")
         if(result.Evidence is {} proof){if(CinematicModelNameReader.DisplayName(proof) is not {} display||display.Length==0)throw new InvalidOperationException("Qualified model display name missing.");named++;}
         Console.WriteLine($"MODEL {source.Records[(int)catalog].Id} catalog {catalog} rig {rig}: {result.Evidence?.StoredPrefix??result.Diagnostic}; physical bytes {result.ReadBytes}");
     }
-    if(named!=2||total>cap||budget.UsedBytes!=0)throw new InvalidOperationException("Optional name sample budget exceeded/leaked.");
+    if(named<2||total>cap||budget.UsedBytes!=0)throw new InvalidOperationException("Optional name sample budget exceeded/leaked.");
     Console.WriteLine($"Exact names {named}/{cases.Length}, physical read {total:N0}/{cap:N0}; memory peak {budget.PeakBytes:N0}.");
     return;
 }
@@ -113,7 +179,7 @@ if(args[1]=="--named-cinematic-controls")
     total+=foreign.ReadBytes+broken.ReadBytes+capped.ReadBytes;
     using var cancel=new CancellationTokenSource();cancel.Cancel();
     try{await CinematicModelNameReader.ReadAsync(source,actor,model,429,budget,token:cancel.Token);throw new InvalidOperationException("Cancel accepted.");}catch(OperationCanceledException){}
-    if(named!=1||foreign.Evidence is not null||broken.Evidence is not null||capped.Evidence is not null||budget.UsedBytes!=0)
+    if(named!=3||foreign.Evidence is not null||broken.Evidence is not null||capped.Evidence is not null||budget.UsedBytes!=0)
         throw new InvalidOperationException("Required identity/limit/cancel gate failed.");
     Console.WriteLine($"Cinematic controls: {named}/{cases.Length} exact names; bytes {total:N0}; identity/cap/cancel negatives passed.");return;
 }

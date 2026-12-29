@@ -76,6 +76,21 @@ class Program
        library.ModelNameReadBytes>256L*1024*1024||library.ModelChoices.Where(x=>x.HeadContext is null).Count()==0||
        !library.ActivityStatus.Contains("stored head-context name",StringComparison.Ordinal))
       throw new Exception("Actual exact native name, optional fallback, identity or metadata read cap failed: "+library.ActivityStatus);
+    var namedModels=library.ModelChoices.Where(x=>x.HeadContext is not null).ToArray();
+    if(namedModels.Length<=19)throw new Exception("Alternate native profiles did not improve actual model-name coverage.");
+    foreach(var (catalog,container,rig,label) in new[]{(177407L,177508L,356u,"Alice EXT02"),(110970L,111071L,642u,"Hank INT03"),(145365L,145366L,340u,"Todd 02")})
+    {
+        var exact=library.ModelChoices.Single(x=>x.Catalog.Ordinal==catalog&&x.Container.Ordinal==container&&x.RigId==rig);
+        if(exact.HeadContext is null||!exact.Label.StartsWith(label,StringComparison.Ordinal))
+            throw new Exception("Exact model-authored markerless label unavailable: "+label);
+    }
+    var north=library.ModelChoices.SingleOrDefault(x=>x.Catalog.Ordinal==209884&&x.Container.Ordinal==209985&&x.RigId==463);
+    if(north is not null)
+    {
+        if(north.HeadContext?.StoredPrefix!="NORTH_INT01_HEAD_BS"||!north.Label.StartsWith("North INT01",StringComparison.Ordinal)||
+           !north.HeadContext.LeftLabel.EndsWith("BS1",StringComparison.Ordinal))throw new Exception("Role alias replaced exact North model identity.");
+        modelSearch.Text="North INT01";if(!modelBox.Items.Contains(north))throw new Exception("Exact numbered model name not searchable.");
+    }
     Console.WriteLine($"Actual native head-context labels: {library.ModelChoices.Count(x=>x.HeadContext is not null)}/{library.ModelChoices.Count}, physical name metadata {library.ModelNameReadBytes:N0} bytes; Kara EXT02 exact, fallback preserved.");
     var chosenLibraryClip=model.Clips.First(x=>x.Action.Clip!.Ordinal==146112);
     if(!chosenLibraryClip.Name.Contains("KARA",StringComparison.OrdinalIgnoreCase))throw new Exception("Exact Kara animation label lost.");
@@ -121,6 +136,98 @@ class Program
       catch(OperationCanceledException){}
     }
     Console.WriteLine($"PASS ordinary animated objects: {objects.Length} exact distinct models / {objects.Sum(m=>m.Clips.Count)} named clip choices, actual Broom preview/export inputs through direct controls.");
+    // Animation-first is the same exact candidate projection, never a guessed cross-model pairing.
+    var byModel=(RadioButton)library.FindName("BrowseByModel");var byAnimation=(RadioButton)library.FindName("BrowseByAnimation");
+    var nextPage=(Button)library.FindName("NextAnimationPage");var prevPage=(Button)library.FindName("PreviousAnimationPage");
+    var pageStatus=(TextBlock)library.FindName("AnimationPageStatus");var associated=(TextBlock)library.FindName("AssociatedModelCount");
+    if(!byModel.IsChecked.GetValueOrDefault()||library.IsAnimationFirst)throw new Exception("Model-first default changed.");
+    var flattened=library.ModelChoices.SelectMany(m=>m.Clips.Select(c=>(Model:m,Clip:c))).ToArray();
+    var sharedAnimation=flattened.GroupBy(x=>(x.Clip.Action.Clip,x.Clip.Name))
+        .Where(g=>g.Select(x=>x.Model).Distinct().Count()>=2&&g.Count(x=>!x.Model.IsRigid)>=2&&g.Key.Name.Length>10)
+        .OrderByDescending(g=>g.Count()).ThenBy(g=>g.Key.Name,StringComparer.Ordinal).First();
+    var duplicate=flattened.GroupBy(x=>x.Clip.Name,StringComparer.OrdinalIgnoreCase)
+        .Where(g=>g.Select(x=>(x.Clip.Action.Clip,x.Clip.Name)).Distinct().Count()>1&&g.Key.Length>10)
+        .OrderBy(g=>g.Key,StringComparer.Ordinal).First();
+    var baselineNames=library.ModelNameReadBytes;var baselineModels=library.ModelChoices.ToArray();
+    async Task WaitSearch()
+    {
+        for(int i=0;i<100&&((TextBlock)library.FindName("AnimationCount")).Text.StartsWith("Searching",StringComparison.Ordinal);i++)await Task.Delay(20);
+        if(((TextBlock)library.FindName("AnimationCount")).Text.StartsWith("Searching",StringComparison.Ordinal))throw new Exception("Animation search debounce timeout.");
+    }
+    async Task<CinematicAnimationLibraryView.GlobalClipChoice> FindGlobal(ResourceIdentity clip,string name)
+    {
+        animSearch.Text=name;await WaitSearch();while(prevPage.IsEnabled)prevPage.RaiseEvent(new RoutedEventArgs(Button.ClickEvent));
+        for(int p=0;p<250;p++)
+        {
+            var row=animationBox.Items.Cast<CinematicAnimationLibraryView.GlobalClipChoice>().SingleOrDefault(x=>x.Clip==clip&&x.Name==name);
+            if(row is not null)return row;
+            if(!nextPage.IsEnabled)break;nextPage.RaiseEvent(new RoutedEventArgs(Button.ClickEvent));
+        }
+        throw new Exception("Exact global clip/name missing: "+name);
+    }
+    byAnimation.IsChecked=true;
+    if(!library.IsAnimationFirst||animationBox.SelectedItem is not CinematicAnimationLibraryView.GlobalClipChoice broomResult||
+       broomResult.Clip!=broomClip.Action.Clip||broomResult.Name!=broomClip.Name||!ReferenceEquals(modelBox.SelectedItem,broomModel)||!preview.IsEnabled||!export.IsEnabled)
+        throw new Exception("Switch from model-first lost the exact Broom choice.");
+    preview.RaiseEvent(new RoutedEventArgs(Button.ClickEvent));while(library.IsProcessing)await Task.Delay(20);
+    export.RaiseEvent(new RoutedEventArgs(Button.ClickEvent));while(library.IsProcessing)await Task.Delay(20);
+    if(rigidCalls!=4)throw new Exception("Reverse animation-first Broom route did not perform exact preview and export.");
+    animSearch.Text="";if(preview.IsEnabled||export.IsEnabled||modelBox.Items.Count!=0)throw new Exception("Pending search kept stale Broom selected.");
+    await WaitSearch();
+    if(animationBox.Items.Count!=CinematicAnimationLibraryView.GlobalAnimationPageSize||!nextPage.IsEnabled||prevPage.IsEnabled||!pageStatus.Text.StartsWith("Page 1",StringComparison.Ordinal))
+        throw new Exception("Global animation browse failed bounded initial page.");
+    var firstGlobalPage=animationBox.Items.Cast<CinematicAnimationLibraryView.GlobalClipChoice>().Select(x=>(x.Clip,x.Name)).ToHashSet();
+    nextPage.RaiseEvent(new RoutedEventArgs(Button.ClickEvent));
+    if(animationBox.Items.Count>CinematicAnimationLibraryView.GlobalAnimationPageSize||!prevPage.IsEnabled||animationBox.Items.Cast<CinematicAnimationLibraryView.GlobalClipChoice>().Any(x=>firstGlobalPage.Contains((x.Clip,x.Name))))
+        throw new Exception("Global paging overlapped or exceeded its bounds.");
+    prevPage.RaiseEvent(new RoutedEventArgs(Button.ClickEvent));
+    if(!animationBox.Items.Cast<CinematicAnimationLibraryView.GlobalClipChoice>().Select(x=>(x.Clip,x.Name)).ToHashSet().SetEquals(firstGlobalPage))
+        throw new Exception("Global paging was not stable.");
+    var expectedShared=sharedAnimation.Select(x=>x.Model).Distinct().ToHashSet();
+    var global=await FindGlobal(sharedAnimation.Key.Clip!,sharedAnimation.Key.Name);
+    if(global.ModelCount!=expectedShared.Count)throw new Exception("Global exact shared animation model count differs.");
+    animationBox.SelectedItem=global;
+    if(!modelBox.Items.Cast<CinematicAnimationLibraryView.ModelChoice>().ToHashSet().SetEquals(expectedShared)||
+       modelBox.SelectedItem is not null||!associated.Text.Contains($"{expectedShared.Count:N0} stored")||preview.IsEnabled||export.IsEnabled)
+        throw new Exception("Global association list inferred or omitted exact models or auto-selected a performer.");
+    int reverseCalls=0;
+    foreach(var candidate in sharedAnimation.Where(x=>!x.Model.IsRigid).DistinctBy(x=>x.Model).Take(2))
+    {
+        view.ScriptRoles.AuthoredClipProvider=(request,isExport,token)=>{
+            token.ThrowIfCancellationRequested();if(request.Catalog!=candidate.Model.Catalog||request.SourceRig.Ordinal!=candidate.Model.Container.Ordinal||
+                request.Clip!=candidate.Clip.Action.Clip||request.ExportClipName!=candidate.Clip.Name)
+                throw new Exception("Animation-first selected model/clip identity changed.");reverseCalls++;return Task.CompletedTask;};
+        modelBox.SelectedItem=candidate.Model;
+        if(!preview.IsEnabled||!export.IsEnabled)throw new Exception("Stored exact model candidate unavailable in reverse browser.");
+        preview.RaiseEvent(new RoutedEventArgs(Button.ClickEvent));while(library.IsProcessing)await Task.Delay(20);
+        export.RaiseEvent(new RoutedEventArgs(Button.ClickEvent));while(library.IsProcessing)await Task.Delay(20);
+    }
+    if(reverseCalls!=4)throw new Exception("Two distinct authored models did not receive the same exact clip.");
+    Console.WriteLine($"Actual shared animation {global.Name}: {global.ModelCount} stored exact variants in candidate library; two separate preview/export handoffs passed.");
+    var dupKeys=duplicate.Select(x=>(x.Clip.Action.Clip,x.Clip.Name)).Distinct().ToArray();
+    var versionRows=new List<CinematicAnimationLibraryView.GlobalClipChoice>();
+    foreach(var key in dupKeys)
+        versionRows.Add(await FindGlobal(key.Clip!,key.Name));
+    if(versionRows.Any(x=>x.VersionLabel is null)||versionRows.Select(x=>x.VersionLabel).Distinct().Count()!=versionRows.Count)
+        throw new Exception("Different exact clip identities with the same stored display name merged.");
+    Console.WriteLine($"Actual duplicate animation label {duplicate.Key}: {versionRows.Count} exact separately selectable versions.");
+    animSearch.Text="no-such-animation-qa-reverse";if(preview.IsEnabled||export.IsEnabled||modelBox.Items.Count!=0)throw new Exception("Global no-match kept stale model/clip.");
+    await WaitSearch();if(animationBox.Items.Count!=0||modelBox.Items.Count!=0||preview.IsEnabled||nextPage.IsEnabled)
+        throw new Exception("Global no-match state failed.");
+    // Navigation cancels the pending debounce without losing the mode/query; return fulfills it from retained in-memory choices.
+    animSearch.Text=sharedAnimation.Key.Name;tabs.SelectedItem=view.FindName("NamedGameplayTab");await Task.Delay(300);
+    if(animationBox.Items.Count!=0||modelBox.Items.Count!=0)throw new Exception("Hidden animation search executed after navigation cancel.");
+    tabs.SelectedItem=view.FindName("CinematicTab");await WaitSearch();
+    if(!library.IsAnimationFirst)throw new Exception("Navigation lost animation-first state.");
+    global=await FindGlobal(sharedAnimation.Key.Clip!,sharedAnimation.Key.Name);animationBox.SelectedItem=global;
+    var restore=sharedAnimation.First(x=>!x.Model.IsRigid);modelBox.SelectedItem=restore.Model;
+    byModel.IsChecked=true;
+    if(library.IsAnimationFirst||!ReferenceEquals(modelBox.SelectedItem,restore.Model)||!ReferenceEquals(animationBox.SelectedItem,restore.Clip)||
+       budget.CategoryUsage.ContainsKey("global animation search page")||budget.CategoryUsage.ContainsKey("global animation search scratch")||
+       library.ModelNameReadBytes!=baselineNames||!library.ModelChoices.SequenceEqual(baselineModels))
+        throw new Exception("Return to model-first lost exact selection, changed projection, reread names or leaked global search data.");
+    view.ScriptRoles.AuthoredClipProvider=null;
+    Console.WriteLine("PASS animation-first exact model/object search, stable bounded paging, no-match, cancellation/navigation, model-first round trip and budget release.");
     tabs.SelectedItem=view.FindName("NamedGameplayTab");var graph=view.GameplayGraph;
     if(((Expander)graph.FindName("AssignmentExpander")).IsExpanded||((DataGridTextColumn)graph.FindName("GraphColumn")).Visibility!=Visibility.Collapsed)
         throw new Exception("Gameplay research exposed by default.");

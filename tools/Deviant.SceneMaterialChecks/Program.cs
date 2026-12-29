@@ -7,6 +7,7 @@ using Deviant.Archives;
 using Deviant.Assets;
 using Deviant.Browser;
 using Deviant.Catalog;
+using Deviant.Core;
 using Deviant.Desktop;
 using Deviant.Formats.Textures;
 using Deviant.Formats.Shaders;
@@ -174,17 +175,31 @@ internal static class Program
             saturatedForward+"void ExportPixel(vec3 color,float alpha,vec2 coord){out_color0.a=alpha;}"
         }) Check(!ForwardedOpacity(invalid).Qualified,"modified native coverage path remains unsupported");
         Console.WriteLine($"SYNTHETIC checks={count}");
-        if(args.Length==2) await Actual(args[0], args[1], service);
+        if(args.Length>=2)
+        {
+            long[]? requested=null;
+            if(args.Length>2)
+            {
+                if(args.Length>12||args.Skip(2).Any(a=>!long.TryParse(a,out var n)||n<0))
+                    throw new ArgumentException("Supply 1-10 distinct nonnegative scene ordinals.");
+                requested=args.Skip(2).Select(long.Parse).ToArray();
+                if(requested.Distinct().Count()!=requested.Length)throw new ArgumentException("Duplicate scene ordinal.");
+            }
+            await Actual(args[0], args[1], service,requested);
+        }
     }
-    static async Task Actual(string path,string scratch,AssetViewportService service)
+    static async Task Actual(string path,string scratch,AssetViewportService service,long[]? requested)
     {
         SQLitePCL.Batteries_V2.Init();
-        using var timeout = new CancellationTokenSource(TimeSpan.FromMinutes(3));
+        bool sweep=requested is not null;
+        using var timeout = new CancellationTokenSource(TimeSpan.FromMinutes(sweep?8:3));
+        using var io=sweep?new SweepIoBudget(timeout,16UL*1024*1024*1024):null;
+        if(sweep)Console.WriteLine("SWEEP limits: max 10 scenes, 8 minutes total, 120 seconds per scene, 2GiB shared CPU budget, 512MiB GPU budget, 64px textures, 256MiB metadata cache, 16GiB process transfer I/O; no prepared scene cache.");
         var token=timeout.Token;
         var archive=await new ArchiveReader().OpenAsync(path,cancellationToken:token);
         if(archive.IndexContentId!="e1a97a33ae8c9e651266dc2370aa5e18b64db697bc83b77f16c84031b62c36a4")throw new Exception("Unexpected archive");
         var budget=new AssetMemoryBudget(2L*1024*1024*1024);
-        using(var source=await NativeContainerLease.OpenMetadataAsync(archive,new(archive.IndexContentId,124576),budget,token,allowLargeData:true))
+        if(!sweep)using(var source=await NativeContainerLease.OpenMetadataAsync(archive,new(archive.IndexContentId,124576),budget,token,allowLargeData:true))
         {
             var frame=source.Directory.Objects.Single(f=>f.NativeType==2217&&f.NativeId==239);
             using var reservation=budget.Reserve(4L*1024*1024,"procedural metadata fixture");
@@ -193,7 +208,7 @@ internal static class Program
                 Console.WriteLine($"PROCTEX {value.Identity.Key} output={value.OutputModeWord:X8} sampler={value.SamplerWord:X8} typed={value.TypedReference.NativeTypeWord}:{value.TypedReference.NativeIdWord} refs={string.Join(',',value.TextureReferences.Select(r=>$"{r.NativeTypeWord}:{r.NativeIdWord}"))} powerlen={value.PowerController.PayloadLengthWord} powerword={value.PowerController.RawValueWord:X8} speedlen={value.SpeedController.PayloadLengthWord} speedword={value.SpeedController.RawValueWord:X8}");
             else Console.WriteLine($"PROCTEX refusal {string.Join(',',result.Diagnostics)}");
         }
-        if(Environment.GetEnvironmentVariable("DEVIANT_COVERAGE_METADATA_ONLY")=="1")
+        if(!sweep&&Environment.GetEnvironmentVariable("DEVIANT_COVERAGE_METADATA_ONLY")=="1")
         {
             foreach(var problem in new (long ordinal,uint id)[]{(112446,75294),(124576,89905),(24321,75865),(106539,60503),(24913,43513),(15014,71714),(15014,76405),(15014,63918),(13161,48746),(13161,48760),(13481,90380),(13481,48678),(13481,90381),(13481,90382),(112829,69058),(15497,75746),(15497,75748),(15497,86983),(15497,86984),(15741,76883)})
             {
@@ -210,7 +225,7 @@ internal static class Program
             }
             return;
         }
-        if(Environment.GetEnvironmentVariable("DEVIANT_SCENE_METADATA_ONLY")=="1")
+        if(!sweep&&Environment.GetEnvironmentVariable("DEVIANT_SCENE_METADATA_ONLY")=="1")
         foreach(var sample in new (long ordinal,uint id)[]{(15341,54843),(112446,75287),(124576,72480),(64909,85289),(124576,89905)})
         {
             using var source=await NativeContainerLease.OpenMetadataAsync(archive,new(archive.IndexContentId,sample.ordinal),budget,token,allowLargeData:true);
@@ -232,20 +247,38 @@ internal static class Program
         await using var scenes=await SceneCatalogSession.OpenAsync(archive,cache,aliases,token:token);
         var models=new NativeModelSession(textures,budget);
         await using var renderer=new SceneRenderSession(archive,models,budget,null);
-        foreach(long ordinal in new long[]{124463,64905})
+        foreach(long ordinal in requested??new long[]{124463,64905})
         {
-            var section=await scenes.LoadAsync(new(archive.IndexContentId,ordinal),token);
+            if(token.IsCancellationRequested)break;
+            using var sceneTimeout=CancellationTokenSource.CreateLinkedTokenSource(token);
+            if(sweep)sceneTimeout.CancelAfter(TimeSpan.FromSeconds(120));
+            var sceneToken=sceneTimeout.Token;
+            var watch=System.Diagnostics.Stopwatch.StartNew();
+            var before=budget.UsedBytes;var readBefore=io?.Transferred??0;var phase="section";
+            try
+            {
+            var section=await scenes.LoadAsync(new(archive.IndexContentId,ordinal),sceneToken);
             var branch=section.Result.Value!.CatalogInstances.First();
             Console.WriteLine($"SCENE {ordinal} {section.Descriptor.Label} {branch.CatalogName}");
-            using var rendered=await renderer.LoadAsync(new(section,branch.Identity,new GeometryBounds(new(-1),new(1)),ordinal==124463?SceneRenderScope.Scene:SceneRenderScope.Branch)
-                {AllowLargeData=true,MaximumPreviewDimension=64},token:token);
+            phase="geometry";
+            using var rendered=await renderer.LoadAsync(new(section,branch.Identity,new GeometryBounds(new(-1),new(1)),sweep||ordinal==124463?SceneRenderScope.Scene:SceneRenderScope.Branch)
+                {AllowLargeData=true,MaximumPreviewDimension=64},token:sceneToken);
             Console.WriteLine($"SCENE {ordinal} meshes={rendered.Meshes.Count} occurrences={rendered.Occurrences.Count} materials={rendered.Materials.Count} issues={rendered.Issues.Count}");
+            if(sweep)
+            {
+                Console.WriteLine($"SWEEP GEOMETRY {ordinal} skipped={rendered.HasSkippedGeometry} included={rendered.Coverage.IncludedOccurrences} parts={rendered.Coverage.RenderedParts} issues={string.Join(',',rendered.Issues.GroupBy(i=>i.Code).Select(g=>$"{g.Key}:{g.Count()}"))}");
+                foreach(var issue in rendered.Issues.Where(i=>i.SkippedGeometryKey is not null).Take(8))
+                    Console.WriteLine($"SWEEP SKIPPED {ordinal} {issue.Identity.Key} {issue.Code} {issue.Message}");
+                phase="retention";await renderer.VerifyResidentAsync(rendered,sceneToken);
+                Console.WriteLine($"SWEEP RESIDENT {ordinal} verified");
+            }
+            phase="materials";
             int unavailable=0, known=0, opaque=0;
             var omittedIds = new HashSet<ResourceIdentity>();
             var seen = new HashSet<ResourceIdentity>();
             foreach(var grouped in rendered.Materials.Values.Where(m=>m.Asset.NativeRenderParameters?.BlendSelector==0&&m.Asset.SurfaceGraph?.Diagnostics.Contains("MaterialOpacityUnsupported")==true).GroupBy(m=>m.Asset.SurfaceGraph!.AlphaCutoff is { } c ? $"{c.Operation}:{c.ValueType}:{string.Join(',',c.Constants??[])}:{string.Join(',',m.Asset.SurfaceGraph.Diagnostics)}" : $"null:{string.Join(',',m.Asset.SurfaceGraph!.Diagnostics)}"))
                 Console.WriteLine($"OPAQUE-CUTOFF {grouped.Count()} {grouped.Key}");
-            if(Environment.GetEnvironmentVariable("DEVIANT_SCENE_METADATA_ONLY")=="1") continue;
+            if(!sweep&&Environment.GetEnvironmentVariable("DEVIANT_SCENE_METADATA_ONLY")=="1") continue;
             foreach(var mesh in rendered.Meshes.Values)
             foreach(var primitive in mesh.Geometry.Primitives)
             {
@@ -253,14 +286,14 @@ internal static class Program
                 var graph=mat.Asset.SurfaceGraph;
                 bool coverage=graph?.Opacity is not null||graph?.AlphaCutoff is not null||graph?.Diagnostics.Any(d=>d is "MaterialOpacityUnsupported" or "MaterialAlphaCutoffUnsupported" or "MaterialRefractionCoverageUnavailable")==true;
                 if(!coverage){opaque++;continue;}
-                using var lease=await Acquire(service,rendered,mat,primitive,true,token:token);
+                using var lease=await Acquire(service,rendered,mat,primitive,true,token:sceneToken);
                 if(Unavailable(lease))
                 {
                     unavailable++; omittedIds.Add(id);
                     if(!Suppressed(lease)) throw new Exception("Opaque invalid material");
-                    Console.WriteLine($"PARTIAL {id.Key} slots={string.Join(',',mat.TexturesBySlot.Keys)} expected={string.Join(',',graph!.TextureSlots)} blend={mat.Asset.NativeRenderParameters?.BlendSelector} diagnostics={string.Join('|',(IReadOnlyList<string>)Get(lease,"Diagnostics"))}");
-                    foreach(var issue in rendered.Issues.Where(x=>x.Identity==id)) Console.WriteLine($"SOURCE ISSUE {issue.Identity.Key} {issue.Code} {issue.Message}");
-                    foreach(var slot in graph!.TextureSlots.Where(s=>!mat.TexturesBySlot.ContainsKey(s)&&s>=0&&s<mat.Asset.References.Count)) Console.WriteLine($"MISSING SLOT {slot} {mat.Asset.References[slot]}");
+                    if(!sweep||unavailable<=20)Console.WriteLine($"PARTIAL {id.Key} slots={string.Join(',',mat.TexturesBySlot.Keys)} expected={string.Join(',',graph!.TextureSlots)} blend={mat.Asset.NativeRenderParameters?.BlendSelector} diagnostics={string.Join('|',(IReadOnlyList<string>)Get(lease,"Diagnostics"))}");
+                    foreach(var issue in rendered.Issues.Where(x=>x.Identity==id).Take(sweep?2:int.MaxValue)) if(!sweep||unavailable<=20)Console.WriteLine($"SOURCE ISSUE {issue.Identity.Key} {issue.Code} {issue.Message}");
+                    foreach(var slot in graph!.TextureSlots.Where(s=>!mat.TexturesBySlot.ContainsKey(s)&&s>=0&&s<mat.Asset.References.Count).Take(sweep?8:int.MaxValue)) if(!sweep||unavailable<=20)Console.WriteLine($"MISSING SLOT {slot} {mat.Asset.References[slot]}");
                 }
                 else known++;
             }
@@ -271,11 +304,59 @@ internal static class Program
                 rendered.Meshes[row.GeometryKey].Geometry.Primitives.All(primitive =>
                     bindings.TryGetValue(primitive.Key,out var materialId)&&omittedIds.Contains(materialId)));
             Console.WriteLine($"SCENE {ordinal} coverage-known={known} coverage-omitted={unavailable} other={opaque} affected-occurrences={affectedOccurrences} fully-omitted-occurrences={fullyOmittedOccurrences} retained-occurrences={rendered.Occurrences.Count} peak={budget.PeakBytes}");
-            foreach(var issue in rendered.Issues.Where(x=>x.Code.Contains("Texture")||x.Identity.MemberPath?.Contains("/2217/")==true))
+            foreach(var issue in rendered.Issues.Where(x=>x.Code.Contains("Texture")||x.Identity.MemberPath?.Contains("/2217/")==true).Take(sweep?12:int.MaxValue))
                 Console.WriteLine($"SOURCE TEXTURE ISSUE {issue.Identity.Key} {issue.Code} {issue.Message}");
             Check(rendered.Meshes.Count>0&&rendered.Occurrences.Count>0,"actual scene retains geometry "+ordinal);
-            if(ordinal==124463) Check(unavailable>0 && unavailable<known,"actual failing section has scoped unavailable coverage while valid materials remain");
-            if(ordinal==64905) Check(unavailable==0,"healthy scene no coverage-dependent omissions");
+            if(!sweep&&ordinal==124463) Check(unavailable>0 && unavailable<known,"actual failing section has scoped unavailable coverage while valid materials remain");
+            if(!sweep&&ordinal==64905) Check(unavailable==0,"healthy scene no coverage-dependent omissions");
+            if(sweep)Console.WriteLine($"SWEEP RESULT {ordinal} status={(rendered.HasSkippedGeometry||unavailable>0?"partial":"complete")} phase=materials");
+            }
+            catch(Exception error) when(sweep)
+            {
+                var code=error is ArchiveException archiveError?archiveError.Code:error.GetType().Name;
+                Console.WriteLine($"SWEEP RESULT {ordinal} status={(error is OperationCanceledException?"bounded-stop":"failed")} phase={phase} code={code} message={error.Message}");
+                if(error.Data["MemoryAdmission"] is {} admission)Console.WriteLine($"SWEEP MEMORY {ordinal} {System.Text.Json.JsonSerializer.Serialize(admission)}");
+            }
+            finally
+            {
+                if(sweep)
+                {
+                    service.ReleaseShaderBytecodeCache();
+                    Console.WriteLine($"SWEEP DRAIN {ordinal} seconds={watch.Elapsed.TotalSeconds:F2} asset-before={before} asset-after={budget.UsedBytes} peak={budget.PeakBytes} process-transfer={(io?.Transferred??0)-readBefore}");
+                }
+            }
         }
+        if(sweep)Console.WriteLine($"SWEEP END cancelled={token.IsCancellationRequested} transfer={io?.Transferred??0} io-cap={io?.ReachedLimit??false}");
+    }
+    // Only our diagnostic process is queried; no target-process access.
+    private sealed class SweepIoBudget:IDisposable
+    {
+        [System.Runtime.InteropServices.StructLayout(System.Runtime.InteropServices.LayoutKind.Sequential)]
+        private struct Counters{public ulong ReadOps,WriteOps,OtherOps,ReadBytes,WriteBytes,OtherBytes;}
+        [System.Runtime.InteropServices.DllImport("kernel32.dll",SetLastError=true)]
+        [return:System.Runtime.InteropServices.MarshalAs(System.Runtime.InteropServices.UnmanagedType.Bool)]
+        private static extern bool GetProcessIoCounters(IntPtr process,out Counters counters);
+        private readonly System.Diagnostics.Process process=System.Diagnostics.Process.GetCurrentProcess();
+        private readonly System.Threading.Timer timer;
+        private readonly ulong baseline,limit;
+        private long transferred;private int reached;
+        public ulong Transferred=>(ulong)Interlocked.Read(ref transferred);
+        public bool ReachedLimit=>Volatile.Read(ref reached)!=0;
+        private ulong Read(){if(!GetProcessIoCounters(process.Handle,out var value))throw new System.ComponentModel.Win32Exception();return checked(value.ReadBytes+value.WriteBytes);}
+        public SweepIoBudget(CancellationTokenSource cancellation,ulong limit)
+        {
+            this.limit=limit;baseline=Read();
+            timer=new System.Threading.Timer(_=>
+            {
+                try
+                {
+                    var current=Read();if(current<baseline)throw new InvalidDataException("I/O counter reset.");
+                    var bytes=current-baseline;Interlocked.Exchange(ref transferred,checked((long)bytes));
+                    if(bytes>=this.limit){Interlocked.Exchange(ref reached,1);cancellation.Cancel();}
+                }
+                catch{Interlocked.Exchange(ref reached,1);try{cancellation.Cancel();}catch(ObjectDisposedException){}}
+            },null,0,250);
+        }
+        public void Dispose(){timer.Dispose();process.Dispose();}
     }
 }

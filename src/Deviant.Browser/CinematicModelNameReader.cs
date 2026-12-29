@@ -98,18 +98,19 @@ public static class CinematicModelNameReader
                     hints is null||!hints.ShapeNamesComplete||hints.OmittedShapeNameCountsByGroup.GetValueOrDefault((int)mesh.GroupIndex)!=0)
                     throw new InvalidDataException("Complete linked head label metadata unavailable.");
                 var labels=hints.ShapeNames.Select(x=>(Text:Utf8.GetString(x.RawBytes.Span),Extent:x.BytesExtent)).ToArray();
-                if(!TryPrefix(labels.Select(x=>x.Text),out var prefix,out bool conflict))
+                if(!TryPair(labels.Select(x=>x.Text),out var prefix,out var suffix,out bool conflict))
                 {
                     if(conflict)throw new InvalidDataException("Ambiguous stored head context.");
                     continue;
                 }
-                var left=labels.Single(x=>x.Text==prefix+".L_EyeLid_BS");var right=labels.Single(x=>x.Text==prefix+".R_EyeLid_BS");
+                var left=labels.Single(x=>x.Text==prefix+".L_EyeLid_BS"+suffix);var right=labels.Single(x=>x.Text==prefix+".R_EyeLid_BS"+suffix);
                 contexts.Add(new(prefix!,frame.Identity,Convert.ToHexString(SHA256.HashData(frame.RawPayload.Span)),mesh.GroupIndex,left.Text,right.Text,left.Extent,right.Extent));
             }
             token.ThrowIfCancellationRequested();
             if(revisions.Capture(source.IndexPath)!=source.IndexStamp||source.Volumes.Where(v=>v.Package==c.Package||v.Package==row.Package).Any(v=>revisions.Capture(v.FilePath)!=v.Stamp))
                 throw new ArchiveException("SourceChanged","Model name source changed.");
-            var result=contexts.Select(x=>x.StoredPrefix).Distinct(StringComparer.Ordinal).Count()==1?contexts[0]:null;
+            // Repeated exact observations across distinct linked LOD frames are permitted; differing raw namespace, prefix or suffix are not.
+            var result=contexts.Select(x=>(x.StoredPrefix,x.LeftLabel,x.RightLabel)).Distinct().Count()==1?contexts[0]:null;
             return new(result,consumed,result is null?"No unique stored bilateral head context.":null);
 
             async Task<NativeObjectFrame> Frame(Entry e,int max)
@@ -133,27 +134,55 @@ public static class CinematicModelNameReader
     }
     public static string? DisplayName(QualifiedHeadContext evidence)
     {
-        const string marker="_CHA_:",suffix="_HEAD_BS";
-        var prefix=evidence.StoredPrefix;
-        if(!prefix.StartsWith(marker,StringComparison.Ordinal)||!prefix.EndsWith(suffix,StringComparison.Ordinal)||
-           !GameplayAssignmentEvidence.ValidateHeadContextLabels([evidence.LeftLabel,evidence.RightLabel],prefix)||
-           ModelCatalogClassification.SuggestCharacterNameCandidate(prefix) is not {} candidate)return null;
-        var native=prefix[marker.Length..^suffix.Length];int separator=native.IndexOf('_');
-        if(separator<=0||separator==native.Length-1||!native[..separator].Equals(candidate.Name,StringComparison.OrdinalIgnoreCase))return null;
-        var variant=native[(separator+1)..];
-        if(variant.Length>128||variant.Any(c=>!(char.IsAsciiLetterOrDigit(c)||c=='_'||c=='-')))return null;
-        return candidate.Name+" "+variant;
+        if(!TryPair([evidence.LeftLabel,evidence.RightLabel],out var prefix,out _,out _)||
+           prefix!=evidence.StoredPrefix||!TryHeadPrefix(prefix!,out var actor,out var variant))return null;
+        return System.Globalization.CultureInfo.InvariantCulture.TextInfo.ToTitleCase(actor.ToLowerInvariant())+" "+variant;
     }
+
+    // Some authored characters serialize the exact same bilateral head-context profile
+    // without the _CHA_: namespace; other observed writers number both eyelid channels BS1.
+    // Retain literal labels and require one identical namespace+prefix+suffix pair.
     public static bool TryPrefix(IEnumerable<string> labels,out string? prefix,out bool conflict)
+        =>TryPair(labels,out prefix,out _,out conflict);
+
+    private static bool TryPair(IEnumerable<string> labels,out string? prefix,out string? suffix,out bool conflict)
     {
         const string left=".L_EyeLid_BS",right=".R_EyeLid_BS";
-        var contexts=labels.Where(n=>n.EndsWith("_HEAD_BS"+left,StringComparison.Ordinal)||n.EndsWith("_HEAD_BS"+right,StringComparison.Ordinal)).Take(3).ToArray();
-        prefix=null;conflict=false;if(contexts.Length==0)return false;
-        var candidate=contexts.SingleOrDefaultSafe(n=>n.StartsWith("_CHA_:",StringComparison.Ordinal)&&n.EndsWith(left,StringComparison.Ordinal));
-        if(candidate is null||!GameplayAssignmentEvidence.ValidateHeadContextLabels(contexts,candidate[..^left.Length])){conflict=true;return false;}
-        prefix=candidate[..^left.Length];return true;
+        var contexts=labels.Where(n=>n.Contains("_HEAD_BS"+left,StringComparison.Ordinal)||
+            n.Contains("_HEAD_BS"+right,StringComparison.Ordinal)).Take(3).ToArray();
+        prefix=null;suffix=null;conflict=false;if(contexts.Length==0)return false;
+        if(contexts.Length!=2||!TryLabel(contexts[0],out var a,out var sa,out bool la)||
+            !TryLabel(contexts[1],out var b,out var sb,out bool lb)||a!=b||sa!=sb||la==lb)
+        {conflict=true;return false;}
+        prefix=a;suffix=sa;return true;
+
+        static bool TryLabel(string label,out string? p,out string? s,out bool isLeft)
+        {
+            int at=label.LastIndexOf("_HEAD_BS"+left,StringComparison.Ordinal);
+            isLeft=at>=0;if(!isLeft)at=label.LastIndexOf("_HEAD_BS"+right,StringComparison.Ordinal);
+            p=null;s=null;if(at<0)return false;
+            int end=at+"_HEAD_BS".Length;
+            var nativePrefix=label[..end];var number=label[(end+(isLeft?left.Length:right.Length))..];
+            if(number is not ("" or "1")||!TryHeadPrefix(nativePrefix,out _,out _))return false;
+            p=nativePrefix;s=number;return true;
+        }
     }
-    private static string? SingleOrDefaultSafe(this IEnumerable<string> values,Func<string,bool> match)
-    {var a=values.Where(match).Take(2).ToArray();return a.Length==1?a[0]:null;}
+
+    private static bool TryHeadPrefix(string prefix,out string actor,out string variant)
+    {
+        const string marker="_CHA_:",tail="_HEAD_BS";
+        actor="";variant="";
+        if(!prefix.EndsWith(tail,StringComparison.Ordinal))return false;
+        var name=prefix[(prefix.StartsWith(marker,StringComparison.Ordinal)?marker.Length:0)..^tail.Length];
+        int split=name.IndexOf('_');
+        if(split is <1 or >64||split==name.Length-1)return false;
+        actor=name[..split];variant=name[(split+1)..];
+        if(!char.IsAsciiLetter(actor[0])||actor.Any(c=>!char.IsAsciiLetterOrDigit(c))||
+           actor.Equals("collidable",StringComparison.OrdinalIgnoreCase)||actor.Equals("collider",StringComparison.OrdinalIgnoreCase)||
+           actor.Equals("collision",StringComparison.OrdinalIgnoreCase)||variant.Length>128||
+           !char.IsAsciiLetterOrDigit(variant[0])||!char.IsAsciiLetterOrDigit(variant[^1])||
+           variant.Any(c=>!(char.IsAsciiLetterOrDigit(c)||c is '_' or '-')))return false;
+        return true;
+    }
     private static uint Word(ReadOnlySpan<byte> b,int at)=>BinaryPrimitives.ReadUInt32LittleEndian(b[at..]);
 }

@@ -173,6 +173,48 @@ internal static class Program
         Check((bool)retryPolicy.Invoke(null, ["SceneVerificationLimit"])! &&
             !(bool)retryPolicy.Invoke(null, ["SceneVerificationHardLimit"])!,
             "absolute verification refusal is not a restart or Continue path");
+        var graphPolicy = typeof(SceneRenderSession).GetMethod("SceneGraphLimitCode", BindingFlags.NonPublic | BindingFlags.Static)!;
+        const long mib = 1048576L;
+        string? Graph(long bytes, long retained, long scratch, long limit, bool approved) =>
+            (string?)graphPolicy.Invoke(null, [bytes, retained, scratch, limit, approved]);
+        Check(Graph(1, 64*mib-1, 0, 64*mib, false) is null &&
+            Graph(1, 64*mib, 0, 64*mib, false) == "SceneGraphLimit",
+            "ordinary graph parsing threshold exact boundary is resumable");
+        Check(Graph(1, 511*mib, mib-1, 64*mib, true) is null &&
+            Graph(1, 511*mib, mib, 64*mib, false) == "SceneGraphHardLimit" &&
+            Graph(1, 511*mib, mib, 64*mib, true) == "SceneGraphHardLimit",
+            "hard graph limit accounts for retained plus scratch and cannot be approved away");
+        var catalogPolicy = typeof(SceneRenderSession).GetMethod("SceneCatalogLimitCode", BindingFlags.NonPublic | BindingFlags.Static)!;
+        string? Catalog(int count, bool approved) => (string?)catalogPolicy.Invoke(null, [count, approved]);
+        Check(Catalog(4096, false) is null && Catalog(4097, false) == "SceneInstanceLimit" &&
+            Catalog(65536, true) is null, "ordinary catalog limit is resumable through exact absolute ceiling");
+        Check(Catalog(65537, false) == "SceneInstanceHardLimit" && Catalog(65537, true) == "SceneInstanceHardLimit",
+            "hard catalog count refuses before and after approval");
+        foreach (var code in new[] { "SceneGraphHardLimit", "SceneInstanceHardLimit", "SceneVerificationHardLimit" })
+        {
+            Check(!(bool)retryPolicy.Invoke(null, [code])!, "hard code excluded from restart workload: " + code);
+            Check(!(bool)mayRestart.Invoke(null, [new Deviant.Core.ArchiveException(code, "fixture hard limit")])!,
+                "hard exception cannot restart: " + code);
+        }
+        foreach (var code in new[] { "SceneGraphLimit", "SceneInstanceLimit" })
+            Check((bool)retryPolicy.Invoke(null, [code])! && (bool)mayRestart.Invoke(null,
+                [new Deviant.Core.ArchiveException(code, "fixture ordinary limit")])!, "ordinary limit eligible for restart " + code);
+        var ordinaryError = new Deviant.Core.ArchiveException("AssetMemoryLimit", "fixture ordinary shared budget");
+        ordinaryError.Data["MemoryAdmission"] = new AssetMemoryAdmission("fixture", 1, 512*mib, 512*mib, new Dictionary<string,long>());
+        Check((bool)mayRestart.Invoke(null, [ordinaryError])!, "ordinary shared asset limit eligible for continuation or restart");
+        var graphMemoryType = typeof(SceneRenderSession).GetNestedType("SceneGraphMemory", BindingFlags.NonPublic)!;
+        using var graphMemory = (IDisposable)Activator.CreateInstance(graphMemoryType, new object?[]
+            { new AssetMemoryBudget(2*gib), 512*mib, null })!;
+        try
+        {
+            graphMemoryType.GetMethod("Grow")!.Invoke(graphMemory, [512*mib+1]);
+            throw new InvalidOperationException("hard graph cap accepted");
+        }
+        catch (TargetInvocationException e) when (e.InnerException is Deviant.Core.ArchiveException graphError && graphError.Code == "SceneGraphHardLimit")
+        {
+            Check(graphError.Message.Contains("512 MiB") && graphError.Message.Contains($"{2048:N0} MiB") &&
+                graphError.Message.Contains("separate from the shared asset memory budget"), "hard graph guidance distinguishes parsing cap and shared 2GiB budget");
+        }
         type.GetField("renderSnapshot", flags)!.SetValue(view, null);
         app.Shutdown();
         Console.WriteLine($"{checks} checks passed");

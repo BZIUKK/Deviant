@@ -13,6 +13,7 @@ namespace Deviant.Browser;
 public sealed class SceneRenderSession : IAsyncDisposable
 {
     public const long MaximumGraphBytes = 64L * 1024 * 1024;
+    public const long MaximumLargeGraphBytes = 512L * 1024 * 1024;
     public const int MaximumCatalogOccurrences = 4096;
     public const int MaximumLargeCatalogOccurrences = 65_536;
     public const long MaximumLargeSourceVerificationBytes = SourceExtentVerifier.MaximumBytes;
@@ -449,8 +450,8 @@ public sealed class SceneRenderSession : IAsyncDisposable
         using var timing = AssetLoadDiagnostics.Measure("SceneLayout", request.Section.Descriptor.Identity.Key);
         ValidateRequest(request);
         var section = request.Section.Result.Value ?? throw new ArchiveException("SceneUnavailable", "The scene section is unavailable.");
-        var graphLimit = boundsOnly ? request.AllowLargeData ? 512L * 1024 * 1024 : 32L * 1024 * 1024
-            : request.AllowLargeData ? 512L * 1024 * 1024
+        var graphLimit = boundsOnly ? request.AllowLargeData ? MaximumLargeGraphBytes : 32L * 1024 * 1024
+            : request.AllowLargeData ? MaximumLargeGraphBytes
             : request.Scope == SceneRenderScope.Scene ? 2 * MaximumGraphBytes : MaximumGraphBytes;
         using var graphMemory = new SceneGraphMemory(budget, graphLimit, continuation);
         TrackGraph(1024 * 1024);
@@ -463,12 +464,13 @@ public sealed class SceneRenderSession : IAsyncDisposable
         var traversedContainers = 0; var catalogInstanceCount = 0;
         async Task CheckCatalogLimitAsync()
         {
-            if (catalogInstanceCount > MaximumLargeCatalogOccurrences)
-                throw new ArchiveException("SceneInstanceLimit", "The scene exceeds the catalog instance limit.");
-            if (catalogInstanceCount <= MaximumCatalogOccurrences || request.AllowLargeData) return;
-            if (continuation is not null && await continuation.AskAsync("The remaining catalog instances exceed the ordinary scene limit.").ConfigureAwait(false)
-                && catalogInstanceCount <= MaximumLargeCatalogOccurrences) return;
-            throw new ArchiveException("SceneInstanceLimit", "The scene exceeds the catalog instance limit.");
+            var code = SceneCatalogLimitCode(catalogInstanceCount, request.AllowLargeData || continuation?.IsApproved == true);
+            if (code is null) return;
+            if (code == "SceneInstanceHardLimit")
+                throw new ArchiveException(code, $"Scene catalog instances exceed the maximum supported count ({MaximumLargeCatalogOccurrences:N0}; encountered {catalogInstanceCount:N0}). This is separate from the asset memory budget. Load a smaller region.");
+            if (continuation is not null && await continuation.AskAsync(
+                $"The remaining catalog instances exceed the ordinary scene count ({MaximumCatalogOccurrences:N0}). Allow up to {MaximumLargeCatalogOccurrences:N0} instances?").ConfigureAwait(false)) return;
+            throw new ArchiveException(code, $"Scene catalog instances exceed the ordinary count ({MaximumCatalogOccurrences:N0}; encountered {catalogInstanceCount:N0}).");
         }
         var pending = new Queue<CatalogWork>();
         var testedOccurrences = 0; var outsideOccurrences = 0;
@@ -739,8 +741,17 @@ public sealed class SceneRenderSession : IAsyncDisposable
         return new(minimum, maximum);
     }
 
+    private static string? SceneCatalogLimitCode(int count, bool approved) => count > MaximumLargeCatalogOccurrences
+        ? "SceneInstanceHardLimit" : !approved && count > MaximumCatalogOccurrences ? "SceneInstanceLimit" : null;
+
+    private static string? SceneGraphLimitCode(long bytes, long retained, long scratch, long limit, bool approved)
+    {
+        if (bytes < 0 || bytes > MaximumLargeGraphBytes - retained - scratch) return "SceneGraphHardLimit";
+        return bytes > (approved ? MaximumLargeGraphBytes : limit) - retained - scratch ? "SceneGraphLimit" : null;
+    }
+
     private static bool IsWorkloadLimit(ArchiveException error) => error.Code is
-        "AssetMemoryLimit" or "SceneGraphLimit" or "SceneInstanceLimit" or
+        "AssetMemoryLimit" or "SceneGraphLimit" or "SceneGraphHardLimit" or "SceneInstanceLimit" or "SceneInstanceHardLimit" or
         "ModelSelectionLimit" or "SceneVerificationLimit" or "NativeContainerLimit" or
         "NativePayloadLimit" or "NativeDirectoryLimit";
     private static void AddHierarchy(SceneHierarchyNode node, IReadOnlyDictionary<ResourceIdentity, SceneHierarchyNode> lookup,
@@ -814,11 +825,12 @@ public sealed class SceneRenderSession : IAsyncDisposable
 
         private void Check(long bytes)
         {
-            long effectiveLimit = continuation?.IsApproved == true ? 512L * 1024 * 1024 : limit;
-            if (bytes >= 0 && bytes <= effectiveLimit - Bytes - scratchBytes) return;
-            if (bytes >= 0 && bytes <= 512L * 1024 * 1024 - Bytes - scratchBytes &&
-                continuation?.TryApprove("The remaining scene graph exceeds the ordinary memory limit.") == true) return;
-            throw new ArchiveException("SceneGraphLimit", "The scene graph exceeds its memory limit.");
+            var code = SceneGraphLimitCode(bytes, Bytes, scratchBytes, limit, continuation?.IsApproved == true);
+            if (code is null) return;
+            if (code == "SceneGraphHardLimit")
+                throw new ArchiveException(code, $"Scene graph parsing exceeds its maximum supported workload ({MaximumLargeGraphBytes / 1048576:N0} MiB; retained and scratch {(Bytes + scratchBytes) / 1048576d:N1} MiB, requested {bytes / 1048576d:N1} MiB). This is separate from the shared asset memory budget ({budget.MaximumBytes / 1048576:N0} MiB). Load a smaller region.");
+            if (continuation?.TryApprove($"The remaining scene graph exceeds the ordinary parsing limit ({limit / 1048576:N0} MiB). Allow up to {MaximumLargeGraphBytes / 1048576:N0} MiB of graph parsing within the asset budget?") == true) return;
+            throw new ArchiveException(code, $"Scene graph parsing exceeds its ordinary workload limit ({limit / 1048576:N0} MiB). This is separate from the shared asset memory budget ({budget.MaximumBytes / 1048576:N0} MiB).");
         }
 
         public void Dispose()
