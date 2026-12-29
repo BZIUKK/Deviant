@@ -24,7 +24,7 @@ public sealed record AssignedGameplayClipRequest(SourceRevision Revision, Gamepl
             Model.Graph.IndexContentId!=Revision.IndexContentId||Clip.IndexContentId!=Revision.IndexContentId||
             Clip.Ordinal!=Selector.ContainerOrdinal||Clip.MemberPath!=Selector.ExactMemberPath)
             throw new InvalidDataException("The selected named clip or model belongs to another archive revision.");
-        var assignments=await GameplayAssignmentEvidence.ReadAsync(snapshot,budget,token).ConfigureAwait(false);
+        var assignments=await GameplayAssignmentEvidence.ReadAsync(snapshot,budget,token,(Model.CatalogId,Model.DatabaseId)).ConfigureAwait(false);
         var model=assignments.Assignments.Where(a=>a.Catalog==Model.Catalog&&a.SourceRig==Model.SourceRig&&
             a.Graph==Model.Graph&&a.Database==Model.Database&&string.Equals(a.GraphSha256,Model.GraphSha256,StringComparison.OrdinalIgnoreCase)).Take(2).ToArray();
         if(model.Length!=1)throw new InvalidDataException("The selected source model's graph assignment is missing or ambiguous.");

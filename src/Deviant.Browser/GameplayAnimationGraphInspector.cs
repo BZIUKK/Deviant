@@ -17,7 +17,7 @@ public sealed record GameplayAnimationGraphInspection(ResourceIdentity Source,Re
 public sealed class GameplayAnimationGraphInspector
 {
     public async Task<GameplayAnimationGraphInspection> ReadAsync(ArchiveSnapshot snapshot,long ordinal,
-        AssetMemoryBudget budget,CancellationToken token=default)
+        AssetMemoryBudget budget,CancellationToken token=default,bool includeTiming=true)
     {
         ArgumentNullException.ThrowIfNull(snapshot);ArgumentNullException.ThrowIfNull(budget);token.ThrowIfCancellationRequested();
         if(ordinal<0||ordinal>=snapshot.Records.Count)throw new ArgumentOutOfRangeException(nameof(ordinal));
@@ -51,7 +51,7 @@ public sealed class GameplayAnimationGraphInspector
                     {
                         value=(frame.Identity,"Verified graph reference",null,null,null);
                         // Timing/track table is optional. Failure does not erase the proven name/clip relationship.
-                        try
+                        if(includeTiming)try
                         {
                             using var scratch=budget.Reserve(checked(frame.RawPayload.Length*48L+65536),"gameplay graph clip summary");
                             var decoded=new NativeAnimationDataReader().Decode(frame,lease.Revision,lease.SourceExtents,AnimationReadProfile.Version14Tables,token);

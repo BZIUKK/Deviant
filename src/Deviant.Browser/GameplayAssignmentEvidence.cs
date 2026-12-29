@@ -23,7 +23,7 @@ public sealed record GameplayAssignmentResult(IReadOnlyList<GameplayAssignedMode
 /// <summary>Only the catalog-source models and graphs captured from same-owner native animation states.
 /// This is observed graph assignment, not exact dynamic rig equivalence or all clip playback.
 /// Revalidate every archived record before showing the pinned evidence.</summary>
-public static class GameplayAssignmentEvidence
+public static partial class GameplayAssignmentEvidence
 {
     public const string IndexSha256="e1a97a33ae8c9e651266dc2370aa5e18b64db697bc83b77f16c84031b62c36a4";
     private sealed record Model(uint CatalogId,long CatalogOrdinal,uint ContainerId,long ContainerOrdinal,
@@ -32,7 +32,7 @@ public static class GameplayAssignmentEvidence
     private sealed record HeadContext(uint CatalogId,string Prefix,string DisplayName,string MeshPath,string MeshSha,int Group,long LeftOffset,long RightOffset,int Length);
     private static readonly HeadContext[] HeadContexts=[
         new(982,"_CHA_:KARA_MAID01_HEAD_BS","Kara MAID01","dc-object/241/2130/201776","FFC8ECAAEF74740927D79EC1B9C9A006AFDF249CEBB84F7C54FFFF63848E2E3E",0,9670506,9670551,37),
-        new(1551,"_CHA_:CONNOR_INT02_HEAD_BS","Connor INT02","dc-object/551/2130/196986","8EC55E9422A7016237F399E78A4BEE5C55A378BED50525BC0DB5B41A40CA9F31",0,14728063,14728109,38)];
+        new(1551,"_CHA_:CONNOR_INT02_HEAD_BS","Connor INT02","dc-object/551/2130/196986","8EC55E9422A7016237F399E78A4BEE5C55A378BED50525BC0DB5B41A40CA9F31",0,14728063,14728109,38),..BulkHeadContexts()];
     private static readonly Model[] Models=[
         new(141,5142,283,5143,28,83,"3E54A2B33FEBDC1A94490666F063DDF998CE0C4CDB49A003FCFFF0D77E80B72C","D6569E189C098ABC004293731F9356EA19EFD018D08662D0A46924C96C26427F"),
         new(300,5728,623,5729,203,71,"4C99821F2B68522E58C7741663A80528A32481ED29D4DECEFF896B569C424EED","B5BF8B5583967FEC83D2FB9665ECC1D8026F227AAB088E6224AC81926E8EC318"),
@@ -40,7 +40,7 @@ public static class GameplayAssignmentEvidence
         new(2043,6954,4397,6955,563,74,"F3E90C2AABA2CAFD1301654C605FC203592EC3AC20AFA371EE7D06FCF8EFBD86","6CF7F2AC195AAFDB2E19757B68354329260FF46D539873093AB5ED1EBB3D1014"),
         new(982,120814,2107,120915,493,242,"2BCA324399707D8B673A6D78A218F0687AE44CA23D5CA575D9FD4DA42954E47D","27953BA583F74B724C21D7720B5910D5FC167905EFED48CA477C85039F93E96A"),
         new(1551,40895,3343,41096,429,552,"ECE96C72E3C12BA011E2E58EDD343D8F7302AFBEEFC4D91A8CCF1522394392BB","1C1CF842344758BE71291CDED87B4A537AE5CF60295821D8DA485AC681F51131"),
-        new(3149,4171,6869,4172,804,14,"2FFAAD1EB9ADA313074BE1831DF91947B1A4DEE3D8BC7FEA2CDEA99550E5964D","CCD501A35916B94D18ED7214AFBB98DFD7E30B85054034EC950B395CFF93007C")];
+        new(3149,4171,6869,4172,804,14,"2FFAAD1EB9ADA313074BE1831DF91947B1A4DEE3D8BC7FEA2CDEA99550E5964D","CCD501A35916B94D18ED7214AFBB98DFD7E30B85054034EC950B395CFF93007C"),..BulkModels()];
     private static readonly Database[] Databases=[
         new(2,9169,2,9171,"C6A71845CBABE4B4118110569E51D40FE98B29647EB2C546F1D01D3C559EF36B","9B9A5C6A82768975F1D47847E4B6A22F18BDDDB1C4A2274FCD78937BA6F6FB72"),
         new(8,33366,7,29098,"B9D53AB9374D3E137A86F2EED297CE3CAA89225832062C3E88D17E3851163EF4","3F6EBC20883404E482CAF4AD22740C57E60FCF0749C6AC8D7A82CA89F3A239D5"),
@@ -49,11 +49,11 @@ public static class GameplayAssignmentEvidence
         new(44,145515,43,145117,"B3D408EAA6B2E2274DCC7548E6E36B613D7FA3AC58CADDECBB18D859B32E0374","59A4FBD600BA02BB8932E1E10CC563FD8E9532C2F1811EA06524A7C9600D3BAA"),
         new(45,158297,44,158299,"794A00AE1760EA17771E4DCB59968D902DBB9E2D18C9118BF2C6D7D0E8BC2784","68A6A37202B25173CB7ACB2B85641AA4035859F1905898C3386423BC78A56C26"),
         new(35,139402,34,139404,"A1F5982D7827D6E7710C3506E8739DF971F8177F3D036328073D6A26E55DD378","EC2DF059A1941AD166DEBAD7AB64F753D192F0C11506CE167F4BFB686AAB4408"),
-        new(63,4297,62,4299,"88BADABF26731AF2E122D097F977A67F2650524A88FE6CEE134B915383D3200F","CDAF62FE7E5675E6B041EE2A9836D3CDFD999AF174031E65D077E81C2769DCF7")];
+        new(63,4297,62,4299,"88BADABF26731AF2E122D097F977A67F2650524A88FE6CEE134B915383D3200F","CDAF62FE7E5675E6B041EE2A9836D3CDFD999AF174031E65D077E81C2769DCF7"),..BulkDatabases()];
     // Independent read-only no-save chapter receipts; multiple source model assignments are intentional.
-    private static readonly (uint CatalogId,uint DatabaseId)[] Observed=[(141,2),(141,8),(300,3),(892,2),(2043,5),(982,44),(982,45),(1551,35),(3149,63)];
+    private static readonly (uint CatalogId,uint DatabaseId)[] Observed=[(141,2),(141,8),(300,3),(892,2),(2043,5),(982,44),(982,45),(1551,35),(3149,63),..BulkObserved()];
 
-    public static async Task<GameplayAssignmentResult> ReadAsync(ArchiveSnapshot source,AssetMemoryBudget budget,CancellationToken token=default)
+    public static async Task<GameplayAssignmentResult> ReadAsync(ArchiveSnapshot source,AssetMemoryBudget budget,CancellationToken token=default,(uint CatalogId,uint DatabaseId)? exactLink=null)
     {
         ArgumentNullException.ThrowIfNull(source);ArgumentNullException.ThrowIfNull(budget);
         if(!string.Equals(source.IndexContentId,IndexSha256,StringComparison.OrdinalIgnoreCase))
@@ -61,7 +61,11 @@ public static class GameplayAssignmentEvidence
         var errors=new List<string>();var validatedModels=new Dictionary<uint,(ResourceIdentity Catalog,ResourceIdentity Rig,GameplayHeadContext? Name)>();
         var validatedDatabases=new Dictionary<uint,(ResourceIdentity Database,ResourceIdentity Graph)>();
         var resolver=new ArchiveResourceResolver(source);
-        foreach(var model in Models)
+        var recordLookup=source.Records.Where(r=>r.Type is 3 or 29 or 4234 or 15000).GroupBy(r=>(r.Type,r.Id)).ToDictionary(g=>g.Key,g=>g.Take(2).ToArray());
+        var models=UniquePinned(Models.Where(m=>exactLink is null||m.CatalogId==exactLink.Value.CatalogId),m=>m.CatalogId,"Catalog",errors);
+        var databases=UniquePinned(Databases.Where(d=>exactLink is null||d.Id==exactLink.Value.DatabaseId),d=>d.Id,"Database",errors);
+        var headContexts=UniquePinned(HeadContexts.Where(n=>exactLink is null||n.CatalogId==exactLink.Value.CatalogId),n=>n.CatalogId,"Stored head context",errors);
+        foreach(var model in models)
         {
             token.ThrowIfCancellationRequested();
             try
@@ -80,7 +84,7 @@ public static class GameplayAssignmentEvidence
                     rig[0].Identity.MemberPath==$"dc-object/{model.Child}/2013/{model.SkeletonId}"&&Hash(rig[0].RawPayload.Span)==model.SkeletonSha,
                     "catalog's sole source rig member changed");
                 GameplayHeadContext? name=null;
-                if(HeadContexts.SingleOrDefault(n=>n.CatalogId==model.CatalogId) is {} context)
+                if(headContexts.SingleOrDefault(n=>n.CatalogId==model.CatalogId) is {} context)
                 {
                     try
                     {
@@ -98,7 +102,7 @@ public static class GameplayAssignmentEvidence
             catch(Exception ex) when(ex is InvalidDataException or ArchiveException or IOException or OverflowException)
             {errors.Add($"Catalog {model.CatalogId}: {ex.Message}");}
         }
-        foreach(var db in Databases)
+        foreach(var db in databases)
         {
             token.ThrowIfCancellationRequested();
             try
@@ -119,19 +123,28 @@ public static class GameplayAssignmentEvidence
             {errors.Add($"Database {db.Id}: {ex.Message}");}
         }
         var result=new List<GameplayAssignedModel>();
-        foreach(var link in Observed)
+        foreach(var link in Observed.Distinct().Where(l=>exactLink is null||l==exactLink.Value))
         {
             if(!validatedModels.TryGetValue(link.CatalogId,out var m)||!validatedDatabases.TryGetValue(link.DatabaseId,out var d))continue;
-            var md=Models.Single(x=>x.CatalogId==link.CatalogId);var db=Databases.Single(x=>x.Id==link.DatabaseId);
+            var md=models.Single(x=>x.CatalogId==link.CatalogId);var db=databases.Single(x=>x.Id==link.DatabaseId);
             result.Add(new(m.Catalog,m.Rig,md.CatalogId,md.SkeletonId,d.Database,db.Id,d.Graph,db.GraphId,db.GraphSha){StoredHeadContext=m.Name});
         }
         return new(result.AsReadOnly(),errors.AsReadOnly());
         ResourceRecord Exact(long ordinal,uint type,uint id)
         {
-            var matches=source.Records.Where(r=>r.Type==type&&r.Id==id).Take(2).ToArray();
+            var matches=recordLookup.GetValueOrDefault((type,id))??Array.Empty<ResourceRecord>();
             Require(matches.Length==1&&matches[0].Ordinal==ordinal&&matches[0].Validity==ResourceValidity.Valid,"missing or ambiguous archive identity");
             return matches[0];
         }
+    }
+    private static T[] UniquePinned<T>(IEnumerable<T> rows,Func<T,uint> key,string kind,List<string> warnings)
+    {
+        var valid=new List<T>();foreach(var group in rows.GroupBy(key))
+        {
+            var values=group.Distinct().Take(2).ToArray();
+            if(values.Length==1)valid.Add(values[0]);else warnings.Add($"{kind} {group.Key}: conflicting pinned evidence; identity omitted.");
+        }
+        return valid.ToArray();
     }
     // A display name is never an identity. Two different source rigs or catalogs must remain separate.
     public static IReadOnlyList<GameplayAssignedModel> DistinctSourceModels(IEnumerable<GameplayAssignedModel> models) =>

@@ -91,4 +91,12 @@ if(args.Length>0){
  Assert(choices.Single(c=>c.Selector.NativeId==3718).Selector==chosen[0].Selector,"exact compatible playback selector equals named graph locator");
  Console.WriteLine($"Graph 29095: {named.Rows.Count} graph uses; TOWALK135R / DEFAULTSLO2_TOWALK135R -> 29096:3718.");
 }
+var identityA=new ResourceIdentity("fixture",11,"dc-object/0/2033/7");
+var identityB=new ResourceIdentity("fixture",12,"dc-object/0/2033/7");
+var sameLabel=new GameplayAnimationGraphLabel("Same",1,0,7,0,0);
+var firstBulkRow=new GameplayAnimationGraphRow(sameLabel,identityA,"Verified",null,null,null);
+var otherBulkRow=firstBulkRow with {ClipIdentity=identityB};
+var graphFixture=new GameplayAnimationGraphInspection(new("fixture",1),new("fixture",11),new("fixture","stamp"),[firstBulkRow,firstBulkRow,firstBulkRow with {ClipIdentity=null}],"hash",0);
+var graphFixture2=graphFixture with {Source=new("fixture",2),Container=new("fixture",12),Rows=[otherBulkRow]};
+Assert(GameplayAnimationBulkIndex.CountUniqueClips([graphFixture,graphFixture2])==2,"bulk deduplicates exact identity, not numeric ID or same stored label across containers");
 Console.WriteLine($"{checks} checks passed.");

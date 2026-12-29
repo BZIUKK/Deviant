@@ -10,11 +10,12 @@
      <ListBox x:Name="AssignmentModels" SelectionMode="Multiple" DisplayMemberPath="Label" SelectionChanged="AssignmentSelectionChanged" MaxHeight="102" AutomationProperties.Name="Verified character source model filter"/>
     </StackPanel>
    </Expander>
-   <WrapPanel><ComboBox x:Name="GraphSelect" Width="230" Margin="0,0,8,0" DisplayMemberPath="Label" SelectionChanged="GraphChanged" AutomationProperties.Name="Gameplay animation graph"/><Button x:Name="LoadGraph" Content="Load clip names" IsEnabled="False" Click="Load_Click" Margin="0,0,8,0"/><Button Content="Cancel" Click="Cancel_Click"/></WrapPanel>
+   <WrapPanel><ComboBox x:Name="GraphSelect" Width="230" Margin="0,0,8,0" DisplayMemberPath="Label" SelectionChanged="GraphChanged" AutomationProperties.Name="Gameplay animation graph"/><Button x:Name="LoadGraph" Content="Load clip names" IsEnabled="False" Click="Load_Click" Margin="0,0,8,0"/><Button x:Name="LoadAllGraphs" Content="Search all clip names" Click="LoadAllGraphs_Click" IsEnabled="False" Margin="0,0,8,0"/><Button x:Name="OpenSelectedGraph" Content="Open selected graph" Click="OpenSelectedGraph_Click" IsEnabled="False" Margin="0,0,8,0"/><Button Content="Cancel" Click="Cancel_Click"/></WrapPanel>
    <TextBlock Text="Filter by graph label, clip ID or source model" Margin="0,10,0,3"/><TextBox x:Name="FilterBox" TextChanged="FilterChanged" AutomationProperties.Name="Filter named gameplay clips"/>
   </StackPanel>
   <StackPanel DockPanel.Dock="Bottom" Margin="0,8,0,0">
    <TextBlock x:Name="GraphStatus" TextWrapping="Wrap"/>
+   <Expander x:Name="BulkDiagnosticsExpander" Header="Unavailable graphs" Visibility="Collapsed" Margin="0,3,0,0"><TextBox x:Name="BulkDiagnostics" IsReadOnly="True" TextWrapping="Wrap" VerticalScrollBarVisibility="Auto" MaxHeight="100"/></Expander>
    <WrapPanel Margin="0,8,0,0">
     <TextBlock Text="Preview / export on source model:" VerticalAlignment="Center" Margin="0,0,8,0"/>
     <ComboBox x:Name="ClipActionModel" MinWidth="230" MaxWidth="380" DisplayMemberPath="ModelLabel" SelectionChanged="ClipActionModelChanged" AutomationProperties.Name="Choose verified source model for selected named clip" Margin="0,0,8,0"/>
@@ -27,13 +28,13 @@
   </StackPanel>
   <DataGrid x:Name="GraphRows" AutoGenerateColumns="False" IsReadOnly="True" CanUserAddRows="False" CanUserSortColumns="True" SelectionMode="Single" SelectionChanged="RowChanged" EnableRowVirtualization="True" ScrollViewer.CanContentScroll="True">
    <DataGrid.Columns>
-    <DataGridTextColumn Header="Stored graph label" Binding="{Binding Name}" Width="2*" MinWidth="150"/>
+    <DataGridTextColumn Header="Graph" Binding="{Binding GraphOrdinal}" Width="80"/><DataGridTextColumn Header="Stored graph label" Binding="{Binding Name}" Width="2*" MinWidth="150"/>
     <DataGridTextColumn Header="Clip ID" Binding="{Binding ClipId}" Width="75"/>
     <DataGridTextColumn Header="Duration (s)" Binding="{Binding DurationSeconds,StringFormat=F3}" Width="95"/>
     <DataGridTextColumn Header="Frames" Binding="{Binding Frames}" Width="68"/>
     <DataGridTextColumn Header="Primary track rows" Binding="{Binding TrackRows}" Width="125"/>
     <DataGridTextColumn Header="Uses in graph" Binding="{Binding Uses}" Width="100"/>
-    <DataGridTextColumn Header="Assigned source models" Binding="{Binding Character}" Width="230"><DataGridTextColumn.ElementStyle><Style TargetType="TextBlock"><Setter Property="TextWrapping" Value="Wrap"/><Setter Property="VerticalAlignment" Value="Center"/></Style></DataGridTextColumn.ElementStyle></DataGridTextColumn>
+    <DataGridTextColumn Header="Assigned source models" Binding="{Binding AssignedModelSummary}" Width="230"><DataGridTextColumn.ElementStyle><Style TargetType="TextBlock"><Setter Property="TextWrapping" Value="Wrap"/><Setter Property="VerticalAlignment" Value="Center"/><Setter Property="ToolTip" Value="{Binding Character}"/></Style></DataGridTextColumn.ElementStyle></DataGridTextColumn>
     <DataGridTextColumn Header="Evidence" Binding="{Binding Status}" Width="180"/>
    </DataGrid.Columns>
   </DataGrid>

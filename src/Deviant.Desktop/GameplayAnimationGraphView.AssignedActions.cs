@@ -50,6 +50,7 @@ public partial class GameplayAnimationGraphView
     private AssignedGameplayClipRequest? BuildAssignedRequest(out string reason)
     {
         reason="Select a named graph clip.";
+        if(bulkMode){reason="Open the selected graph to load timing and enable exact preview/export.";return null;}
         if(inspection is not {} graph||GraphRows.SelectedItem is not Row row||!rows.Any(r=>ReferenceEquals(r,row)))return null;
         if(!AssignedGameplayClipRequest.CanAttemptPlayback(row.Evidence)||row.Evidence.ClipIdentity is not {} clip||row.Evidence.Selector is not {} selector)
         {reason="This clip has missing, ambiguous or unsupported timing/track evidence.";return null;}

@@ -26,11 +26,12 @@ def require(condition, reason):
         raise Unqualified(reason)
 
 class Census:
-    def __init__(self, reader, base, deadline, database_only=False, owner_limit=None, bucket_start=0, database_registry=False, active_state=False, owner_id=None, catalog_lineage=False):
+    def __init__(self, reader, base, deadline, database_only=False, owner_limit=None, bucket_start=0, database_registry=False, active_state=False, owner_id=None, catalog_lineage=False, bucket_count=None):
         self.reader, self.base, self.deadline = reader, base, deadline
         self.database_only = database_only
         self.owner_limit = owner_limit
         self.bucket_start = bucket_start
+        self.bucket_count = bucket_count
         self.database_registry = database_registry
         self.active_state = active_state
         self.owner_id = owner_id
@@ -237,7 +238,9 @@ class Census:
         seen, ids, rows = set(), set(), []
         states = set()
         require(0 <= self.bucket_start < count, "bucket start outside descriptor")
-        buckets = range(self.bucket_start,count) if self.owner_id is None else [(self.owner_id & 0x7fffffff) % count]
+        stop = count if self.bucket_count is None else self.bucket_start + self.bucket_count
+        require(self.bucket_start < stop <= count, "bucket partition outside descriptor")
+        buckets = range(self.bucket_start,stop) if self.owner_id is None else [(self.owner_id & 0x7fffffff) % count]
         for bucket in buckets:
             for h in self.chain(4006, bucket, seen, ids):
                 if self.owner_id is not None and h["id"] != self.owner_id:
@@ -274,25 +277,31 @@ class Census:
         require(self.owner_id is None or len(rows)==1, "missing or ambiguous exact owner ID")
         return rows
 
-def qualify(reader, base, database_only=False, owner_limit=None, bucket_start=0, database_registry=False, active_state=False, owner_id=None, catalog_lineage=False):
+def qualify(reader, base, database_only=False, owner_limit=None, bucket_start=0, database_registry=False, active_state=False, owner_id=None, catalog_lineage=False, bucket_count=None):
     require(sum((database_only, database_registry, active_state)) <= 1, "capture modes are mutually exclusive")
     require(not catalog_lineage or (active_state and owner_id is not None), "catalog lineage requires exact owner ID and active state")
+    require(bucket_count is None or (isinstance(bucket_count, int) and 1 <= bucket_count <= MAX_BUCKETS and owner_limit is None and owner_id is None and not database_registry),
+            "complete bucket partition cannot be mixed with owner limit, exact owner or database registry")
     deadline = time.monotonic() + 5
-    a, b = Census(reader, base, deadline, database_only, owner_limit, bucket_start, database_registry, active_state, owner_id, catalog_lineage), Census(reader, base, deadline, database_only, owner_limit, bucket_start, database_registry, active_state, owner_id, catalog_lineage)
+    a, b = Census(reader, base, deadline, database_only, owner_limit, bucket_start, database_registry, active_state, owner_id, catalog_lineage, bucket_count), Census(reader, base, deadline, database_only, owner_limit, bucket_start, database_registry, active_state, owner_id, catalog_lineage, bucket_count)
     rows = a.run()
     other = b.run()
     if rows != other or a.trace != b.trace:
         first = next(((hex(x[0]),len(x[1]),hex(y[0]),len(y[1])) for x,y in zip(a.trace,b.trace) if x!=y),None)
         raise Unqualified(f"mutating or inconsistent snapshots (rowsMatch={rows==other}, traceLengths={len(a.trace)}/{len(b.trace)}, firstDiff={first})")
+    typ = 4234 if database_registry else 4006
+    buckets, count = a.descriptors[typ]
+    # Fingerprint the exact descriptor bucket table address/count and every head, not a claim of scene-wide atomicity.
+    topology = hashlib.sha256(struct.pack("<QI", buckets, count) + struct.pack("<" + "Q" * count, *a.bucket_heads[typ])).hexdigest()
     return {"qualification": "two matching bounded holder snapshots only",
             "characterModelVerified": False, "archiveLineageVerified": False,
-            "playbackVerified": False, "rows": rows, "ownerLimit": owner_limit, "bucketStart": bucket_start, "databaseRegistryOnly": database_registry, "activeStateOnly": active_state, "ownerId": owner_id, "catalogLineage": catalog_lineage, "readsPerSnapshot": len(a.trace)}
+            "playbackVerified": False, "rows": rows, "ownerLimit": owner_limit, "bucketStart": bucket_start, "bucketCount": bucket_count, "registryBucketCount": count, "registryTopologySha256": topology, "databaseRegistryOnly": database_registry, "activeStateOnly": active_state, "ownerId": owner_id, "catalogLineage": catalog_lineage, "readsPerSnapshot": len(a.trace)}
 
 def file_sha(path):
     with path.open("rb") as stream:
         return hashlib.file_digest(stream, "sha256").hexdigest()
 
-def live(pid, root, database_only=False, owner_limit=None, bucket_start=0, database_registry=False, active_state=False, owner_id=None, catalog_lineage=False):
+def live(pid, root, database_only=False, owner_limit=None, bucket_start=0, database_registry=False, active_state=False, owner_id=None, catalog_lineage=False, bucket_count=None):
     """Explicit existing PID only; no automatic target discovery or launch."""
     import ctypes as c
     from ctypes import wintypes as w
@@ -329,6 +338,11 @@ def live(pid, root, database_only=False, owner_limit=None, bucket_start=0, datab
     handle = openp(0x1000 | 0x400 | 0x10, False, pid)
     require(handle, "process query/read access denied")
     try:
+        creation, exit_time, kernel, user = w.FILETIME(), w.FILETIME(), w.FILETIME(), w.FILETIME()
+        times = bind("GetProcessTimes", w.BOOL, w.HANDLE, *([c.POINTER(w.FILETIME)] * 4))
+        require(times(handle, c.byref(creation), c.byref(exit_time), c.byref(kernel), c.byref(user)), "process creation time unavailable")
+        start_time = (creation.dwHighDateTime << 32) | creation.dwLowDateTime
+        require(start_time > 0, "invalid process creation time")
         buf, size = c.create_unicode_buffer(32768), w.DWORD(32768)
         require(image(handle, 0, buf, c.byref(size)), "process image path unavailable")
         require(Path(buf.value).resolve(strict=True) == exe.resolve(strict=True), "foreign process path")
@@ -393,9 +407,9 @@ def live(pid, root, database_only=False, owner_limit=None, bucket_start=0, datab
                 expected = bytes.fromhex(hexbytes)
                 require(read(base + va - BASE, len(expected)) == expected, "foreign mapped native code")
         verify_mapped()
-        result = qualify(read, base, database_only, owner_limit, bucket_start, database_registry, active_state, owner_id, catalog_lineage)
+        result = qualify(read, base, database_only, owner_limit, bucket_start, database_registry, active_state, owner_id, catalog_lineage, bucket_count)
         verify_mapped()
-        result.update({"executableSha256": EXE_SHA, "indexSha256": INDEX_SHA, "moduleBase": base, "pid": pid})
+        result.update({"executableSha256": EXE_SHA, "indexSha256": INDEX_SHA, "moduleBase": base, "pid": pid, "processStartTimeFileTime": start_time})
         require(file_sha(exe) == EXE_SHA and file_sha(root / "BigFile_PC.idx") == INDEX_SHA,
                 "disk sources changed during capture")
         return result
@@ -410,6 +424,7 @@ if __name__ == "__main__":
     parser.add_argument("--database-only", action="store_true")
     parser.add_argument("--owner-limit", type=int, choices=range(1,65))
     parser.add_argument("--bucket-start", type=int, default=0)
+    parser.add_argument("--bucket-count", type=int, choices=range(1,MAX_BUCKETS+1), help="Complete disjoint CHARACTER bucket range, without owner truncation.")
     parser.add_argument("--database-registry", action="store_true")
     parser.add_argument("--active-state", action="store_true")
     parser.add_argument("--owner-id", type=int)
@@ -417,6 +432,6 @@ if __name__ == "__main__":
     args = parser.parse_args()
     try:
         require(args.pid > 0, "invalid PID")
-        print(json.dumps(live(args.pid, args.game_root, args.database_only, args.owner_limit, args.bucket_start, args.database_registry, args.active_state, args.owner_id, args.catalog_lineage), indent=2))
+        print(json.dumps(live(args.pid, args.game_root, args.database_only, args.owner_limit, args.bucket_start, args.database_registry, args.active_state, args.owner_id, args.catalog_lineage, args.bucket_count), indent=2))
     except (Unqualified, OSError) as e:
         parser.exit(1, f"Unqualified: {e}\n")
