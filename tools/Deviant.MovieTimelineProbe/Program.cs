@@ -152,6 +152,36 @@ var malformedContext=Raw(Trailer(nested:Nested([nestedValue,Container(0x88,0x0A6
 Check(malformedContext.Key==raw.Key&&Context(malformedContext).Status==MovieAliasTargetContextStatus.Unavailable,"malformed optional Context preserves ObjectId");
 Check(Raw(Trailer(nested:Nested([ShortInteger(0x090BADA4,123456,4)]))).Key==123456,"native valid 32-bit ObjectId accepted");
 Check(Raw(Trailer(nested:Nested([ShortInteger(0x090BADA4,-1234,2)]))).Key==0xFFFFFFFFFFFFFB2E,"native signed 16-bit ObjectId sign extended");
+byte[] ItemTrailer(byte[][] context,bool fallback=true,bool direct=false,bool duplicateObject=false,bool duplicateCatalog=false,bool foreignGuid=false,bool addition=false)
+{
+    const ulong objectGuid=0x123456789ABCDEF0,aliasGuid=0xEEFFEEDD00000001;
+    byte[] Target(uint marker)
+    {
+        var fields=new List<byte[]>{Number(0x0069ED58,0x050DC364),Number(0x04F8E898,marker),Number(0x090BADA4,foreignGuid?0x876543219ABCDEF0:objectGuid)};
+        fields.AddRange(context);return Obj(fields.ToArray());
+    }
+    byte[] Cat()=>Obj(Number(0x0069ED58,0x000106C5),Number(0x04F8E898,0x098A8317),Number(0x0005C065,3),Number(0x000004F4,1598));
+    var catFields=new List<byte[]>{Cat()};if(duplicateCatalog)catFields.Add(Cat());if(addition)catFields.Add(Obj(Number(0x0069ED58,0x99887766),Number(0x04F8E898,123)));
+    var component=Array(0x076023F3,Obj(Number(0x04F8E898,0x08DE9AD5),Array(0x08FD4173,catFields.ToArray())));
+    var obj=Alias(456,objectGuid,"Stored fixture item",addition,component);
+    var targets=new List<byte[]>();if(direct)targets.Add(Target(0x08E0A244));if(fallback)targets.Add(Target(0x0DDDAA74));
+    var alias=Alias(789,aliasGuid,"Unrelated label - Alias",addition,Array(0x076023F3,Obj(Number(0x04F8E898,0x093609D3),Array(0x08FD4173,targets.ToArray()))));
+    var nodes=new List<byte[]>{Alias(0,789,"Aliases"),Alias(0,456,"Objects"),alias,obj};
+    if(duplicateObject)nodes.Add(obj);
+    var qd=Obj(nodes.ToArray());using var m=new MemoryStream();using var w=new BinaryWriter(m);w.Write((ushort)0);w.Write((uint)qd.Length);w.Write(qd);w.Write(new byte[3]);return m.ToArray();
+}
+IReadOnlyList<MovieStoredObjectTarget> Items(byte[] trailer)=>MovieAliasEvidenceReader.ReadTrailer(trailer,rid,rev,100,[new("movie.dat",0,trailer.Length+100)],includeStoredObjects:true).StoredObjectTargets;
+var storedFallback=Items(ItemTrailer([String(0x0A65ACB4,"")])).Single();
+Check(storedFallback is {Kind:MovieStoredObjectTargetKind.Fallback,ObjectGuid:0x123456789ABCDEF0,StoredObjectLabel:"Stored fixture item",CatalogId:1598,AliasKey:0xEEFFEEDD00000001,Context.Identifier:0},"exact fallback item target with independent stored object label");
+Check(Items(ItemTrailer([String(0x0A65ACB4,"")],fallback:false,direct:true)).Single().Kind==MovieStoredObjectTargetKind.Direct,"explicit direct target remains separate");
+Check(Items(ItemTrailer([Number(0x0A65ACB4,0)],direct:true)).Select(i=>i.Kind).ToHashSet().SetEquals(new[]{MovieStoredObjectTargetKind.Direct,MovieStoredObjectTargetKind.Fallback}),"direct and fallback stored assertions coexist without runtime selection");
+Check(Items(ItemTrailer([],direct:true)).Count==0,"absent context does not become local zero");
+Check(Items(ItemTrailer([String(0x0A65ACB4,"RemoteScene")])).Count==0,"foreign context does not resolve same GUID");
+Check(Items(ItemTrailer([String(0x0A65ACB4,""),Number(0x0A65ACB4,0)])).Count==0,"duplicate context rejects even equal values");
+Check(Items(ItemTrailer([String(0x0A65ACB4,"")],duplicateObject:true)).Count==0,"duplicate object GUID rejects source identity");
+Check(Items(ItemTrailer([String(0x0A65ACB4,"")],duplicateCatalog:true)).Count==0,"duplicate catalog attributes reject source identity");
+Check(Items(ItemTrailer([String(0x0A65ACB4,"")],foreignGuid:true)).Count==0,"matching low32 GUID never resolves foreign upper bits");
+Check(Items(ItemTrailer([String(0x0A65ACB4,"")],addition:true)).Single().CatalogId==1598,"unfamiliar additive props and fields preserve exact stored item relation");
 Console.WriteLine($"Synthetic gates {passed}");
 if(args.Length==0)return;
 using var census=JsonDocument.Parse(File.ReadAllText(Path.Combine(args[0],"archive.json")));

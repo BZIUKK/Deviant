@@ -19,7 +19,7 @@ public partial class MovieActorRoleView
         public long ScriptOrdinal=>Evidence.Script.Ordinal;
         public int ActionOffset=>Evidence.ActionStart;
         public string RelativeTo=>Evidence.RelativeRole?.StoredName??(Evidence.Keys.Secondary==0?"None":"Unknown");
-        public string Character=>"Unresolved";
+        public string Character=>Evidence.StoredItems.Count==0?"Unresolved":string.Join("; ",Evidence.StoredItems.Select(i=>$"{i.Target.StoredObjectLabel} · catalog {i.Target.CatalogId} ({i.Target.Kind})"));
         public string EvidenceLabel=>(Evidence.ClipFrame.Qualified?"Exact framed clip":"Clip frame unresolved")+
             (Starts.Any(s=>s.UniqueInPriorDependencyScope)?"; observed start (scope match)":"")+
             (Starts.Any(s=>!s.UniqueInPriorDependencyScope)?"; ambiguous start candidate":"");
@@ -77,7 +77,7 @@ public partial class MovieActorRoleView
     }
     public void SelectBulkEvidence(int filter)
     {
-        if(filter is <0 or >6)throw new ArgumentOutOfRangeException(nameof(filter));
+        if(filter is <0 or >9)throw new ArgumentOutOfRangeException(nameof(filter));
         BulkEvidenceFilter.SelectedIndex=filter;
     }
     public void SelectBulkSort(int sort,bool descending=false)
@@ -94,14 +94,14 @@ public partial class MovieActorRoleView
             index.EnsureCurrent(source);
             var prior=(RoleRows.SelectedItem as BulkRow)?.Evidence;var term=Filter.Trim();
             bool TextMatch(CinematicActionReference r)=>term.Length==0||(r.StoredActionName?.Contains(term,StringComparison.OrdinalIgnoreCase)??false)||
-                r.RoleName.Contains(term,StringComparison.OrdinalIgnoreCase)||(r.RelativeRole?.StoredName.Contains(term,StringComparison.OrdinalIgnoreCase)??false)||
+                r.RoleName.Contains(term,StringComparison.OrdinalIgnoreCase)||r.StoredItems.Any(i=>i.Target.StoredObjectLabel.Contains(term,StringComparison.OrdinalIgnoreCase)||i.Target.CatalogId.ToString(CultureInfo.InvariantCulture).Contains(term,StringComparison.OrdinalIgnoreCase))||(r.RelativeRole?.StoredName.Contains(term,StringComparison.OrdinalIgnoreCase)??false)||
                 (r.ParentRole?.StoredName.Contains(term,StringComparison.OrdinalIgnoreCase)??false)||r.RawClip.Id.ToString(CultureInfo.InvariantCulture).Contains(term,StringComparison.OrdinalIgnoreCase)||
                 (r.Clip?.Ordinal.ToString(CultureInfo.InvariantCulture).Contains(term,StringComparison.OrdinalIgnoreCase)??false)||
                 r.Script.Ordinal.ToString(CultureInfo.InvariantCulture).Contains(term,StringComparison.OrdinalIgnoreCase);
             bool EvidenceMatch(CinematicActionReference r)=>BulkEvidenceFilter.SelectedIndex switch{
                 1=>r.PrimaryRole is not null,2=>r.PrimaryRole is null,3=>r.ClipFrame.Qualified,4=>!r.ClipFrame.Qualified,
                 5=>index.ObservedStarts(r).Any(s=>s.UniqueInPriorDependencyScope),
-                6=>index.ObservedStarts(r).Any(s=>!s.UniqueInPriorDependencyScope),_=>true};
+                6=>index.ObservedStarts(r).Any(s=>!s.UniqueInPriorDependencyScope),7=>r.StoredItems.Count>0,8=>r.StoredItems.Any(i=>i.Target.Kind==Deviant.Formats.Narrative.MovieStoredObjectTargetKind.Fallback),9=>r.StoredItems.Any(i=>i.Target.Kind==Deviant.Formats.Narrative.MovieStoredObjectTargetKind.Direct),_=>true};
             var filtered=index.Rows.Where(r=>TextMatch(r)&&EvidenceMatch(r));
             var desc=BulkDescending.IsChecked==true;
             IOrderedEnumerable<CinematicActionReference> sorted=BulkSort.SelectedIndex switch
@@ -137,7 +137,7 @@ public partial class MovieActorRoleView
         BulkPageLabel.Text=$"Page {page+1:N0}/{pages:N0}";BulkPrevious.IsEnabled=page>0;BulkNext.IsEnabled=page+1<pages;
         RoleStatus.Text=$"{matches.Length:N0} matching actions; {index.Rows.Count:N0} complete frames across {index.QualifiedScripts:N0}/{index.VisitedScripts:N0} visited scripts ({index.Scope.Candidates.Count:N0} candidates). "+
             $"{index.KnownRoleRows:N0} named role rows, {index.FramedClipRows:N0} exact framed references to {index.DistinctExactClips:N0} distinct archive clips; "+
-            $"{index.RejectedActions:N0} rejected frame candidates, {index.VisitedScripts-index.QualifiedScripts:N0} scripts without qualified actions. Character / prop models unresolved."+
+            $"{index.RejectedActions:N0} rejected frame candidates, {index.VisitedScripts-index.QualifiedScripts:N0} scripts without qualified actions. {index.StoredItemLinks:N0} stored item/catalog links across {index.StoredItemCatalogs:N0} catalog IDs; runtime model selection unresolved."+
             (index.LimitDiagnostic is {} limit?" Partial index: "+limit:"")+(matches.Length==0?" No matching qualified action in this scope.":"");
         UpdateButtons();
     }
@@ -156,8 +156,16 @@ public partial class MovieActorRoleView
             $"Typed clip {a.RawClip.Type}:{a.RawClip.Id}; exact archive {a.Clip?.Ordinal.ToString()??"Unknown"}; {a.ClipFrame.Diagnostic}\n"+
             (a.AuxiliaryGraph is {} graph?$"Exact auxiliary graph reference archive {graph.Ordinal}; not assignment of every graph clip.\n":"")+
             (row.Starts.Count>0?string.Join("\n",row.Starts.Select(s=>$"Native action initialization observation {s.ObservationOrdinal}: "+(s.UniqueInPriorDependencyScope?"one source extent in prior dependency scope":"one of "+s.CandidateCount+" repeated candidate extents; exact played extent unresolved")))+"\n":"No independent observed action-start evidence.\n")+
-            "No actual character/prop model, source rig, per-frame playback, or rendered deformation claim.";
+            (a.StoredItems.Count==0?"No actual character/prop model, source rig, per-frame playback, or rendered deformation claim.":string.Join("\n\n",a.StoredItems.Select(ItemProvenance)));
     }
+    private static string ItemProvenance(CinematicStoredItemLink i)=>
+        $"Stored {i.Target.Kind} object target (not observed runtime selection): {i.Target.StoredObjectLabel}\n"+
+        $"Object Guid 0x{i.Target.ObjectGuid:X16}, stored byte {i.Target.ObjectGuidOffset}; alias ObjectId byte {i.Target.AliasTargetOffset}; explicit {i.Target.Context.Status} Context 0, byte {i.Target.Context.ValueOffset}.\n"+
+        $"Typed Catalog 3:{i.Target.CatalogId}, bytes {i.Target.CatalogTypeOffset}/{i.Target.CatalogIdOffset}, archive {i.Model.Catalog.Ordinal}; SHA-256 {i.Model.CatalogSha256??"unknown"}.\n"+
+        $"Container archive {i.Model.Container?.Ordinal.ToString()??"unknown"}, catalog entry {i.Model.CatalogEntry?.ToString()??"unknown"}; standalone NODE {i.Model.NodeCount?.ToString()??"unknown"}, SKELETON {i.Model.SkeletonCount?.ToString()??"unknown"}, NODEAR {i.Model.NodeArrayCount?.ToString()??"unknown"}, mesh data {i.Model.MeshDataCount?.ToString()??"unknown"}. {i.Model.Diagnostic}\n"+
+        $"Track table count {i.Tracks.TrackCount?.ToString()??"unknown"}; {i.Tracks.Diagnostic}\n"+
+        (i.MatchingTrackNodes.Count>0?"Exact nonroot track-key / NODE Word172+176 correspondence: "+string.Join(", ",i.MatchingTrackNodes.Select(n=>$"{n.Identity.MemberPath} 0x{n.Word172:X8}"))+"; not runtime application proof.\n":"")+
+        i.PlaybackDiagnostic;
     private async void IndexAll_Click(object sender,RoutedEventArgs e)=>await LoadBulkAsync();
     private void BulkFilterChanged(object sender,RoutedEventArgs e){if(!updating&&bulkMode)RefreshBulk();}
     private void BulkPrevious_Click(object sender,RoutedEventArgs e)=>ChangeBulkPage(page-1);

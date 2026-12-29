@@ -20,6 +20,7 @@ public sealed record MovieAliasEntry(ulong Key,string StoredName,long ValueOffse
 public sealed record MovieAliasResolution(ulong Key,MovieAliasResolutionStatus Status,IReadOnlyList<MovieAliasEntry> Candidates);
 public sealed record MovieAliasEvidence(bool Qualified,string Diagnostic,IReadOnlyList<MovieAliasEntry> Entries)
 {
+    public IReadOnlyList<MovieStoredObjectTarget> StoredObjectTargets {get;init;}=[];
     public MovieAliasResolution Resolve(ulong key)
     {
         if(key==0)return new(key,MovieAliasResolutionStatus.NotApplicable,[]);
@@ -42,7 +43,7 @@ public static class MovieAliasEvidenceReader
     private const ulong AliasComponentHash=0x093609D3,GameObjectAttributeHash=0x050DC364,AliasTargetHash=0x08E0A244;
     public static MovieAliasEvidence ReadTrailer(ReadOnlyMemory<byte> trailer,ResourceIdentity identity,SourceRevision revision,
         long offset,IReadOnlyList<SourceExtent> sources,CancellationToken token=default,
-        int maximumTrailerBytes=MovieTimelineReader.MaximumInputBytes,QdPropertyValueReadOptions? options=null)
+        int maximumTrailerBytes=MovieTimelineReader.MaximumInputBytes,QdPropertyValueReadOptions? options=null,bool includeStoredObjects=false)
     {
         token.ThrowIfCancellationRequested();
         MovieAliasEvidence Unavailable(string detail)=>new(false,detail,[]);
@@ -55,7 +56,8 @@ public static class MovieAliasEvidenceReader
         var value=new QdPropertyValueReader().Read(trailer.Slice(6,(int)n),identity,revision,new(identity,checked(offset+6),n),sources,
             options,cancellationToken:token);
         if(value.Value is not {} qd)return Unavailable("Editor alias property data was not decoded: "+string.Join("; ",value.Diagnostics));
-        return FromProperties(qd,token);
+        var aliases=FromProperties(qd,token);
+        return includeStoredObjects?aliases with{StoredObjectTargets=MovieStoredObjectEvidenceReader.Read(qd,aliases,token)}:aliases;
     }
     public static MovieAliasEvidence FromProperties(QdPropertyValueDocument doc,CancellationToken token=default)
     {

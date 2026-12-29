@@ -11,26 +11,43 @@ public sealed partial class FbxGeometryExporter
     private const long AnimationTicksPerSecond = 46_186_158_000;
     private sealed record FbxAnimationCurve(long Id, string Channel, long[] Times, float[] Values);
     private sealed record FbxAnimationChannels(long Id, long JointId, string Property, FbxAnimationCurve[] Curves);
-    private sealed record FbxAnimationPlan(long StackId, long LayerId, FbxAnimationExportInput Source,
+    private sealed record AnimationSource(ResourceIdentity Identity,SourceRevision Revision,string Name,ResourceIdentity TargetIdentity,bool Rigid,double DurationSeconds,IReadOnlyList<FbxNodeAnimationTrack> Tracks,Func<CancellationToken,Task> ValidateSourceRevision);
+    private sealed record FbxAnimationPlan(long StackId, long LayerId, AnimationSource Source,
         long Stop, List<FbxAnimationChannels> Channels);
 
-    private static long EstimateAnimationPlanningBytes(FbxAnimationExportInput? animation,
-        FbxSkeletonExportInput? skeleton, FbxGeometryExportOptions options, CancellationToken token)
+    private static AnimationSource? ResolveAnimationSource(FbxModelExportInput input)
     {
-        if (animation is null) return 0;
+        if(input.RigidAnimation is {} rigid)
+        {
+            if(input.Animation is not null||input.Skeleton is not null||input.Geometry.Value?.Primitives.Any(p=>p.Skin is not null)==true||
+                rigid.GeometryIdentity!=input.Geometry.Identity||rigid.GeometryRevision!=input.Geometry.Revision||
+                rigid.Revision!=input.Geometry.Revision||rigid.Identity.IndexContentId!=rigid.Revision.IndexContentId)
+                throw AnimationError("AnimationIdentityMismatch","Rigid clips require exact geometry hierarchy identity and matching revision, without skeleton or skins.");
+            return new(rigid.Identity,rigid.Revision,rigid.Name,rigid.GeometryIdentity,true,rigid.DurationSeconds,rigid.Tracks,rigid.ValidateSourceRevision);
+        }
+        if(input.Animation is not {} clip)return null;
+        if(input.Skeleton is not {} skeleton||clip.SkeletonIdentity!=skeleton.Identity||clip.SkeletonRevision!=skeleton.Revision||
+            clip.Identity.IndexContentId!=clip.Revision.IndexContentId||clip.Revision!=skeleton.Revision)
+            throw AnimationError("AnimationIdentityMismatch","Clip and skeleton require matching source revisions and a qualified skeleton identity.");
+        ArgumentNullException.ThrowIfNull(clip.Tracks);
+        return new(clip.Identity,clip.Revision,clip.Name,clip.SkeletonIdentity,false,clip.DurationSeconds,
+            clip.Tracks.Select(track=>new FbxNodeAnimationTrack(track.JointKey,track.Keys)).ToArray(),clip.ValidateSourceRevision);
+    }
+
+    private static long EstimateAnimationPlanningBytes(FbxModelExportInput input,FbxGeometryExportOptions options,CancellationToken token)
+    {
+        var animation=ResolveAnimationSource(input);
+        if(animation is null)return 0;
         ArgumentNullException.ThrowIfNull(animation.Identity);
         ArgumentNullException.ThrowIfNull(animation.Revision);
         ArgumentNullException.ThrowIfNull(animation.Tracks);
         ArgumentNullException.ThrowIfNull(animation.ValidateSourceRevision);
-        if (skeleton is null || animation.SkeletonIdentity != skeleton.Identity || animation.SkeletonRevision != skeleton.Revision ||
-            animation.Identity.IndexContentId != animation.Revision.IndexContentId ||
-            animation.Revision != skeleton.Revision)
-            throw AnimationError("AnimationIdentityMismatch", "Clip and skeleton require matching source revisions and a qualified skeleton identity.");
+        int targetCount=animation.Rigid?input.Geometry.Value!.Nodes.Count:input.Skeleton!.Joints.Count;
         if (string.IsNullOrWhiteSpace(animation.Name) || animation.Name.Any(char.IsControl) || Encoding.UTF8.GetByteCount(animation.Name) > 1024)
             throw AnimationError("AnimationNameInvalid", "Clip names require printable text within 1024 UTF-8 bytes.");
         var stop = AnimationTime(animation.DurationSeconds);
-        if (stop <= 0 || animation.Tracks.Count == 0 || animation.Tracks.Count > skeleton.Joints.Count)
-            throw AnimationError("AnimationTracksInvalid", "Animation requires a positive duration and bounded joint tracks.");
+        if (stop <= 0 || animation.Tracks.Count == 0 || animation.Tracks.Count > targetCount)
+            throw AnimationError("AnimationTracksInvalid", "Animation requires a positive duration and bounded transform tracks.");
         long keys = 0;
         foreach (var track in animation.Tracks)
         {
@@ -45,15 +62,24 @@ public sealed partial class FbxGeometryExporter
         return checked(keys * 256L + animation.Tracks.Count * 16_384L + 8192);
     }
 
-    private static FbxPlan AddAnimationPlan(FbxPlan plan, FbxAnimationExportInput? animation,
-        FbxSkeletonExportInput? skeleton, GeometryAsset asset, CancellationToken token)
+    private static FbxPlan AddAnimationPlan(FbxPlan plan,FbxModelExportInput input,GeometryAsset asset,CancellationToken token)
     {
-        if (animation is null) return plan;
-        var limbs = plan.Models.Where(model => model.Type == "LimbNode").ToArray();
-        var joints = skeleton!.Joints;
-        if (limbs.Length != joints.Count) throw AnimationError("AnimationTracksInvalid", "Exported joint targets are incomplete.");
-        var ids = new Dictionary<string, long>(StringComparer.Ordinal);
-        for (var i = 0; i < joints.Count; i++) ids.Add(joints[i].Key, limbs[i].Id);
+        var animation=ResolveAnimationSource(input);
+        if(animation is null)return plan;
+        var ids=new Dictionary<string,long>(StringComparer.Ordinal);
+        if(animation.Rigid)
+        {
+            foreach(var node in plan.Models.Where(model=>model.SourceNode is not null))
+                ids.Add(node.SourceNode!.Key,node.Id);
+            if(ids.Count!=asset.Nodes.Count)throw AnimationError("AnimationTracksInvalid","Exported rigid node targets are incomplete.");
+        }
+        else
+        {
+            var limbs=plan.Models.Where(model=>model.Type=="LimbNode").ToArray();
+            var joints=input.Skeleton!.Joints;
+            if(limbs.Length!=joints.Count)throw AnimationError("AnimationTracksInvalid","Exported joint targets are incomplete.");
+            for(int i=0;i<joints.Count;i++)ids.Add(joints[i].Key,limbs[i].Id);
+        }
         var seen = new HashSet<string>(StringComparer.Ordinal);
         var nextId = plan.NextId;
         var stackId = nextId++; var layerId = nextId++;
@@ -62,9 +88,9 @@ public sealed partial class FbxGeometryExporter
         foreach (var track in animation.Tracks)
         {
             token.ThrowIfCancellationRequested();
-            if (string.IsNullOrWhiteSpace(track.JointKey) || !seen.Add(track.JointKey) || !ids.TryGetValue(track.JointKey, out var jointId))
-                throw AnimationError("AnimationJointInvalid", "Each animated joint must occur once and exist in the qualified skeleton.");
-            if (track.Keys.Count < 2) throw AnimationError("AnimationTimeInvalid", "Joint tracks require first and last samples.");
+            if (string.IsNullOrWhiteSpace(track.NodeKey) || !seen.Add(track.NodeKey) || !ids.TryGetValue(track.NodeKey, out var jointId))
+                throw AnimationError("AnimationJointInvalid", "Each animated transform must occur once and exist in the qualified hierarchy.");
+            if (track.Keys.Count < 2) throw AnimationError("AnimationTimeInvalid", "Transform tracks require first and last samples.");
             var times = new long[track.Keys.Count];
             var values = Enumerable.Range(0, 9).Select(_ => new float[track.Keys.Count]).ToArray();
             double previousSeconds = -1;
@@ -76,11 +102,11 @@ public sealed partial class FbxGeometryExporter
                 var time = AnimationTime(key.TimeSeconds);
                 if (key.TimeSeconds <= previousSeconds || key.TimeSeconds > animation.DurationSeconds ||
                     (i > 0 && time <= times[i - 1]))
-                    throw AnimationError("AnimationTimeInvalid", "Joint times must increase strictly within the clip and remain distinct in FBX ticks.");
+                    throw AnimationError("AnimationTimeInvalid", "Transform times must increase strictly within the clip and remain distinct in FBX ticks.");
                 previousSeconds = key.TimeSeconds;
                 times[i] = time;
                 ArgumentNullException.ThrowIfNull(key.LocalTransform);
-                var trs = ConvertTransform(key.LocalTransform, asset.Coordinates, track.JointKey);
+                var trs = ConvertTransform(key.LocalTransform, asset.Coordinates, track.NodeKey);
                 var rotation = trs.EulerDegrees;
                 if (i > 0)
                 {
@@ -95,7 +121,7 @@ public sealed partial class FbxGeometryExporter
                 values[6][i] = trs.Scale.X; values[7][i] = trs.Scale.Y; values[8][i] = trs.Scale.Z;
             }
             if (track.Keys[0].TimeSeconds != 0 || track.Keys[^1].TimeSeconds != animation.DurationSeconds)
-                throw AnimationError("AnimationTimeInvalid", "Every sampled joint track must cover exactly zero through the declared duration.");
+                throw AnimationError("AnimationTimeInvalid", "Every sampled transform track must cover exactly zero through the declared duration.");
             string[] properties = ["Lcl Translation", "Lcl Rotation", "Lcl Scaling"];
             string[] axis = ["X", "Y", "Z"];
             for (var group = 0; group < 3; group++)
@@ -149,7 +175,7 @@ public sealed partial class FbxGeometryExporter
             FbxBinary7400Property.String($"{animation.Source.Name}\0\u0001AnimStack"), FbxBinary7400Property.String("")],
             [new("Properties70", children: [PTime("LocalStart", 0), PTime("LocalStop", animation.Stop), PTime("ReferenceStart", 0), PTime("ReferenceStop", animation.Stop),
                 PString("DeviantAnimationIdentity", IdentityText(animation.Source.Identity)), PString("DeviantAnimationRevision", RevisionText(animation.Source.Revision)),
-                PString("DeviantAnimationSkeleton", IdentityText(animation.Source.SkeletonIdentity))])]);
+                PString(animation.Source.Rigid?"DeviantAnimationHierarchy":"DeviantAnimationSkeleton", IdentityText(animation.Source.TargetIdentity))])]);
         yield return new("AnimationLayer", [FbxBinary7400Property.Int64(animation.LayerId), FbxBinary7400Property.String("BaseLayer\0\u0001AnimLayer"), FbxBinary7400Property.String("")],
             [new("Properties70", children: [PDouble("Weight", "Number", "", 100), PInt("BlendMode", "enum", "", 1)])]);
         foreach (var channels in animation.Channels)
@@ -211,7 +237,7 @@ public sealed partial class FbxGeometryExporter
         foreach (var property in new[] { "LocalStop", "ReferenceStop" }) WriteScalarProperty(writer, property, "KTime", "Time", animation.Stop.ToString(CultureInfo.InvariantCulture));
         WriteProperty(writer, "DeviantAnimationIdentity", "KString", "", IdentityText(animation.Source.Identity));
         WriteProperty(writer, "DeviantAnimationRevision", "KString", "", RevisionText(animation.Source.Revision));
-        WriteProperty(writer, "DeviantAnimationSkeleton", "KString", "", IdentityText(animation.Source.SkeletonIdentity));
+        WriteProperty(writer, animation.Source.Rigid?"DeviantAnimationHierarchy":"DeviantAnimationSkeleton", "KString", "", IdentityText(animation.Source.TargetIdentity));
         writer.WriteLine("} }");
         writer.WriteLine($"\tAnimationLayer: {animation.LayerId}, \"AnimLayer::BaseLayer\", \"\" {{ Properties70: {{");
         WriteScalarProperty(writer, "Weight", "Number", "", "100"); WriteScalarProperty(writer, "BlendMode", "enum", "", "1"); writer.WriteLine("} }");

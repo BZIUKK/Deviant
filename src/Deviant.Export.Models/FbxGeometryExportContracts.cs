@@ -118,6 +118,7 @@ public sealed record FbxModelExportInput(DecodeResult<GeometryAsset> Geometry, F
     public IReadOnlyDictionary<string, FbxMaterialExportInput> MaterialsBySubmesh { get; init; } =
         new Dictionary<string, FbxMaterialExportInput>();
     public FbxAnimationExportInput? Animation { get; init; }
+    public FbxRigidAnimationExportInput? RigidAnimation { get; init; }
     /// <summary>Optional worker-thread phase progress. A zero total means the extent is unknown.</summary>
     public Action<string, int, int>? ReportProgress { get; init; }
 }
@@ -155,6 +156,11 @@ public sealed record FbxAnimationExportInput(ResourceIdentity Identity, SourceRe
     ResourceIdentity SkeletonIdentity, SourceRevision SkeletonRevision, double DurationSeconds,
     IReadOnlyList<FbxJointAnimationTrack> Tracks, Func<CancellationToken, Task> ValidateSourceRevision);
 
+/// <summary>Animation for exact ordinary geometry hierarchy nodes, without skeleton or skin binding.</summary>
+public sealed record FbxNodeAnimationTrack(string NodeKey,IReadOnlyList<FbxJointAnimationKey> Keys);
+public sealed record FbxRigidAnimationExportInput(ResourceIdentity Identity,SourceRevision Revision,string Name,
+    ResourceIdentity GeometryIdentity,SourceRevision GeometryRevision,double DurationSeconds,
+    IReadOnlyList<FbxNodeAnimationTrack> Tracks,Func<CancellationToken,Task> ValidateSourceRevision);
 public sealed record FbxGeometryExportOptions(bool Overwrite = false, int MaximumTriangles = 5_000_000,
     int MaximumNodes = 1_000_000, int MaximumVertices = 20_000_000,
     int MaximumSubmeshes = 1_000_000, int MaximumMaterials = 4096,

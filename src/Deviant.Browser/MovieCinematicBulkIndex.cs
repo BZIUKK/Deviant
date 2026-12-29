@@ -19,12 +19,13 @@ public sealed record CinematicActionReference(ResourceIdentity Script,string Scr
 {
     public string RoleName=>PrimaryRole?.StoredName??"Unknown role";
     public bool CharacterModelIdentityVerified=>false;
+    public IReadOnlyList<CinematicStoredItemLink> StoredItems {get;init;}=[];
 }
 
 /// <summary>Opt-in candidate census over exact type4288 dependency roots. Each stored action is independently
-/// framed and resolved against its own outer COM_CONT and exact index identity. No clip body, rig, or
+/// framed and resolved against its own outer COM_CONT and exact index identity. Only exact stored item links read bounded catalog/track metadata; no eager rig, geometry, or
 /// actual playback claim. One bounded script snapshot at a time; only compact metadata survives.</summary>
-public sealed class MovieCinematicBulkIndex : IDisposable
+public sealed partial class MovieCinematicBulkIndex : IDisposable
 {
     public const int MaximumScripts=8192,MaximumActions=200_000,MaximumActionsPerScript=20_000,MaximumTypedClipIds=100_000;
     public const long MaximumScriptBytes=512L*1024*1024,MaximumClipHeaderBytes=32L*1024*1024,MaximumRetainedBytes=128L*1024*1024;
@@ -105,8 +106,9 @@ public sealed class MovieCinematicBulkIndex : IDisposable
         {
             using var session=ArchiveSourceSession.Acquire(source,(size,category)=>budget.Reserve(size,category));
             using var lookupMemory=budget.Reserve(16L*1024*1024,"cinematic typed target lookup");
-            var lookup=source.Records.Where(r=>r.Type is 2033 or 15000).GroupBy(r=>(r.Type,r.Id)).ToDictionary(g=>g.Key,g=>g.Take(2).ToArray());
+            var lookup=source.Records.Where(r=>r.Type is 3 or 29 or 2033 or 15000).GroupBy(r=>(r.Type,r.Id)).ToDictionary(g=>g.Key,g=>g.Take(2).ToArray());
             var clipFrames=new Dictionary<long,CinematicClipFrame>();
+            var itemCatalogs=new Dictionary<long,CinematicStoredCatalogSource>();var itemTracks=new Dictionary<long,CinematicItemTrackMetadata>();
             var resolver=new ArchiveResourceResolver(source);var timeline=new MovieTimelineReader();
             foreach(var ordinal in scope.Candidates)
             {
@@ -128,8 +130,8 @@ public sealed class MovieCinematicBulkIndex : IDisposable
                     var scriptHash=Hash(bytes);var sourceExtent=new SourceExtent(r.VolumeName,r.Offset,r.StoredSize,scriptHash);
                     var alias=MovieAliasEvidenceReader.ReadTrailer(bytes.AsMemory(trailer.Value),id,index.Revision,trailer.Value,[sourceExtent],token,
                         MovieTimelineReader.MaximumBulkInputBytes,new(MaximumPayloadBytes:MovieTimelineReader.MaximumBulkInputBytes,MaximumNodes:200_000,
-                        MaximumEdges:500_000,MaximumRetainedBytes:AliasRetainedBytes));
-                    var aliases=alias.Entries.ToLookup(a=>a.Key);
+                        MaximumEdges:500_000,MaximumRetainedBytes:AliasRetainedBytes),includeStoredObjects:table.Keys.Any(k=>k.Item1==3));
+                    var aliases=alias.Entries.ToLookup(a=>a.Key);var objectTargets=alias.StoredObjectTargets.ToLookup(t=>t.AliasKey);
                     var trailerHash=Hash(bytes.AsSpan(trailer.Value));
                     var found=FindActions(timeline,bytes,bodyStart,trailer.Value,token,out int candidates,out int rejected);
                     index.ActionCandidates+=candidates;index.RejectedActions+=rejected;
@@ -150,10 +152,30 @@ public sealed class MovieCinematicBulkIndex : IDisposable
                         var graph=action.MotionGraphSource is {} pair?Resolve(pair,15000,table,lookup):null;
                         if(graph is not null)index.packages.Add(graph.Package);
                         var primary=ResolveAlias(keys.Primary);var relative=ResolveAlias(keys.Secondary);var parent=ResolveAlias(keys.ParentEntity);
+                        List<CinematicStoredItemLink>? items=null;
+                        if(frame.Qualified&&clipRecord is not null&&primary.Status==MovieAliasResolutionStatus.Unique)
+                        {
+                            foreach(var target in objectTargets[keys.Primary])
+                            {
+                                var catalog=Resolve(new MovieTypedReference(3,target.CatalogId),3,table,lookup);
+                                if(catalog is null)continue;
+                                if(!itemCatalogs.TryGetValue(catalog.Ordinal,out var model))
+                                {
+                                    model=await index.ReadStoredCatalogAsync(resolver,catalog,lookup,budget,token).ConfigureAwait(false);
+                                    itemCatalogs.Add(catalog.Ordinal,model);
+                                }
+                                if(!itemTracks.TryGetValue(clipRecord.Ordinal,out var tracks))
+                                {
+                                    tracks=await index.ReadItemTracksAsync(resolver,clipRecord,budget,token).ConfigureAwait(false);
+                                    itemTracks.Add(clipRecord.Ordinal,tracks);
+                                }
+                                (items??=[]).Add(new(target,model,tracks,CinematicStoredItemLink.MatchStandaloneNodes(model,tracks)));
+                            }
+                        }
                         compact.Add(new(id,scriptHash,action.StartOffset,action.EndOffset,Hash(action.EncodedAction.Span),action.StoredScriptName,keys,raw,clip,frame,
-                            primary.Status,primary.Entry,relative.Entry,parent.Entry,graph is null?null:new(source.IndexContentId,graph.Ordinal),trailer,trailerHash));
+                            primary.Status,primary.Entry,relative.Entry,parent.Entry,graph is null?null:new(source.IndexContentId,graph.Ordinal),trailer,trailerHash){StoredItems=items?.AsReadOnly()??(IReadOnlyList<CinematicStoredItemLink>)Array.Empty<CinematicStoredItemLink>()});
                     }
-                    long retained=checked(1024L+compact.Sum(a=>512L+TextBytes(a.StoredActionName)+TextBytes(a.PrimaryRole?.StoredName)+TextBytes(a.RelativeRole?.StoredName)+TextBytes(a.ParentRole?.StoredName)+TextBytes(a.PrimaryRole?.NestedKey.Context.StoredText)));
+                    long retained=checked(1024L+compact.Sum(a=>512L+TextBytes(a.StoredActionName)+TextBytes(a.PrimaryRole?.StoredName)+TextBytes(a.RelativeRole?.StoredName)+TextBytes(a.ParentRole?.StoredName)+TextBytes(a.PrimaryRole?.NestedKey.Context.StoredText)+a.StoredItems.Sum(i=>1024L+TextBytes(i.Target.StoredObjectLabel)+i.Model.Nodes.Count*160L+i.Tracks.Keys.Count*8L)));
                     if(retained>MaximumRetainedBytes-index.RetainedBytes){index.LimitDiagnostic="Retained cinematic metadata bound reached.";break;}
                     var keep=budget.Reserve(retained,"compact cinematic action metadata");
                     try{index.rows.AddRange(compact);index.held.Add(keep);index.RetainedBytes+=retained;}

@@ -135,7 +135,7 @@ public sealed partial class FbxGeometryExporter
         var allMaterialInputs = materialInputs.Concat(input.MaterialsBySubmesh.Values).ToArray();
         ValidateMaterialInputBounds(allMaterialInputs, options, asset.Primitives);
         var skinBytes = EstimateSkinPlanningBytes(input.Skeleton, options, cancellationToken);
-        var animationBytes = EstimateAnimationPlanningBytes(input.Animation, input.Skeleton, options, cancellationToken);
+        var animationBytes = EstimateAnimationPlanningBytes(input, options, cancellationToken);
         using var reservation = input.ReserveMemory(checked(EstimatePlanningBytes(asset, allMaterialInputs, options.MediaPackaging) + skinBytes + animationBytes),
             options.MediaPackaging == FbxMediaPackaging.Embedded ? "FBX binary document and writer buffer" : "FBX export plan and writer buffer");
         cancellationToken.ThrowIfCancellationRequested();
@@ -173,10 +173,10 @@ public sealed partial class FbxGeometryExporter
         plan = AddSkinPlan(plan, input.Skeleton, asset, cancellationToken);
         if (input.Skeleton is { } skeleton)
             await skeleton.ValidateSourceRevision(cancellationToken).ConfigureAwait(false);
-        if (EstimateAnimationPlanningBytes(input.Animation, input.Skeleton, options, cancellationToken) > animationBytes)
+        if (EstimateAnimationPlanningBytes(input, options, cancellationToken) > animationBytes)
             throw AnimationError("AnimationKeyLimit", "Animation inputs grew beyond their reserved planning memory.");
-        plan = AddAnimationPlan(plan, input.Animation, input.Skeleton, asset, cancellationToken);
-        if (input.Animation is { } animation)
+        plan = AddAnimationPlan(plan, input, asset, cancellationToken);
+        if (ResolveAnimationSource(input) is { } animation)
             await animation.ValidateSourceRevision(cancellationToken).ConfigureAwait(false);
         ValidateMaterialUvSets(plan);
         var output = Path.GetFullPath(destination);
@@ -235,7 +235,7 @@ public sealed partial class FbxGeometryExporter
             await ValidateSourceRevisionsAsync(plan, mediaPlan, cancellationToken).ConfigureAwait(false);
             if (input.Skeleton is { } validateSkeleton)
                 await validateSkeleton.ValidateSourceRevision(cancellationToken).ConfigureAwait(false);
-            if (input.Animation is { } validateAnimation)
+            if (ResolveAnimationSource(input) is { } validateAnimation)
                 await validateAnimation.ValidateSourceRevision(cancellationToken).ConfigureAwait(false);
             OutputSafety.ValidateFilePath(output, sourceRoot);
             var hash = await HashFileAsync(temporary, cancellationToken, ByteProgress(input, "Verifying FBX")).ConfigureAwait(false);
@@ -245,7 +245,7 @@ public sealed partial class FbxGeometryExporter
                 await validateBeforeCommit(cancellationToken).ConfigureAwait(false);
             if (input.Skeleton is { } validateSkeletonBeforeCommit)
                 await validateSkeletonBeforeCommit.ValidateSourceRevision(cancellationToken).ConfigureAwait(false);
-            if (input.Animation is { } validateAnimationBeforeCommit)
+            if (ResolveAnimationSource(input) is { } validateAnimationBeforeCommit)
                 await validateAnimationBeforeCommit.ValidateSourceRevision(cancellationToken).ConfigureAwait(false);
             cancellationToken.ThrowIfCancellationRequested();
             OutputSafety.ValidateFilePath(output, sourceRoot);

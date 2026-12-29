@@ -21,7 +21,7 @@ public partial class MovieActorRoleView : UserControl
     public string Filter{get=>RoleFilter.Text;set=>RoleFilter.Text=value;}
     public string StatusText=>RoleStatus.Text;
     public ResourceIdentity? SelectedClipIdentity=>RoleRows.SelectedItem switch {Row r=>r.Evidence.Clip,BulkRow b=>b.Evidence.Clip,_=>null};
-    public bool IsProcessing=>cancellation is not null||active.Any(t=>!t.IsCompleted);
+    public bool IsProcessing=>itemWindowProcessing||cancellation is not null||active.Any(t=>!t.IsCompleted);
     public void Bind(ArchiveSnapshot? source,AssetMemoryBudget? memory=null)
     {
         Cancel();ClearRows();bulkIndex?.Dispose();bulkIndex=null;snapshot=source;budget=source is null?null:memory??new AssetMemoryBudget();selectedRawClip=null;scopeClip=null;updating=true;
@@ -29,7 +29,7 @@ public partial class MovieActorRoleView : UserControl
         finally{updating=false;}UpdateButtons();RoleStatus.Text=source is null?"Open an archive first.":"Index all cinematic action candidates, select a top-level archive clip, or enter explicit script ordinals. No lookup runs at startup.";
     }
     public void SetSelectedClip(ResourceIdentity? clip){selectedRawClip=clip;UpdateButtons();}
-    private void UpdateButtons(){if(IndexAll is not null)IndexAll.IsEnabled=snapshot is not null&&cancellation is null;FindSelected.IsEnabled=snapshot is not null&&selectedRawClip is not null&&cancellation is null;ReadScripts.IsEnabled=snapshot is not null&&cancellation is null;OpenClip.IsEnabled=SelectedClipIdentity is not null&&OpenClipProvider is not null;}
+    private void UpdateButtons(){if(IndexAll is not null)IndexAll.IsEnabled=snapshot is not null&&cancellation is null;FindSelected.IsEnabled=snapshot is not null&&selectedRawClip is not null&&cancellation is null;ReadScripts.IsEnabled=snapshot is not null&&cancellation is null;OpenClip.IsEnabled=SelectedClipIdentity is not null&&OpenClipProvider is not null;UpdateStoredItemButton();}
     public Task LoadScriptsAsync(IReadOnlyList<long> ordinals,CancellationToken token=default)=>LoadAsync(ordinals,null,token);
     public Task LoadSelectedClipAsync(CancellationToken token=default)=>selectedRawClip is {} clip?LoadAsync(null,clip,token):Task.CompletedTask;
     private async Task LoadAsync(IReadOnlyList<long>? ordinals,ResourceIdentity? clip,CancellationToken token)
@@ -84,7 +84,7 @@ public partial class MovieActorRoleView : UserControl
     private void RowChanged(object sender,SelectionChangedEventArgs e)
     {
         if(RoleProvenance is null||OpenClip is null)return;
-        if(RoleRows.SelectedItem is BulkRow b){ShowBulkProvenance(b);UpdateButtons();return;}
+        UpdateStoredItemChoices();if(RoleRows.SelectedItem is BulkRow b){ShowBulkProvenance(b);UpdateButtons();return;}
         if(RoleRows.SelectedItem is not Row r){RoleProvenance.Text="";UpdateButtons();return;}
         var x=r.Evidence;var context=x.NestedTarget.Context;RoleProvenance.Text=$"Script archive {x.Role.Script.Ordinal}, Entity alias key 0x{x.Role.AliasKey:X16}\nAction [{x.ActionStart}, {x.ActionEnd}), SHA-256 {x.ActionSha256}\nExact clip archive {x.Clip.Ordinal}, native type2033:{x.ClipNativeId}\nRelativeTo alias key 0x{x.RelativeToKey:X16}\n"+
             (x.NestedTarget.Key is {} id?$"Alias target ObjectId 0x{id:X16}; Context {context.Status} / {(context.Identifier is {} value?$"0x{value:X16}":"unknown")}\n":"Alias target unresolved.\n")+

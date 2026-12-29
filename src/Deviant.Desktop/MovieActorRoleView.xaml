@@ -2,15 +2,15 @@
  <DockPanel Margin="10">
   <StackPanel DockPanel.Dock="Top" Margin="0,0,0,10">
    <TextBlock Text="Script role evidence" FontWeight="SemiBold" FontSize="18"/>
-   <TextBlock Text="Stored movie action names and script roles, not original clip filenames or verified character/prop models. RelativeTo and ParentEntity remain separate. Unknown does not mean unused." TextWrapping="Wrap" Margin="0,4,0,8"/>
+   <TextBlock Text="Stored movie action names and script roles, not original clip filenames or observed character/prop models. Exact stored item catalog references are separately labeled. RelativeTo and ParentEntity remain separate. Unknown does not mean unused." TextWrapping="Wrap" Margin="0,4,0,8"/>
    <WrapPanel><Button x:Name="IndexAll" Content="Index all cinematic actions" IsEnabled="False" Click="IndexAll_Click" Margin="0,0,8,0"/><Button x:Name="FindSelected" Content="Find roles for selected archive clip" IsEnabled="False" Click="FindSelected_Click"/><Button Content="Cancel" Click="Cancel_Click" Margin="8,0"/><CheckBox x:Name="OtherUses" Content="Show other clips in found scripts" Margin="6,0" VerticalAlignment="Center" IsEnabled="False" Checked="OtherUses_Changed" Unchecked="OtherUses_Changed"/></WrapPanel>
    <TextBlock Text="Or enter a bounded list of script archive ordinals (comma-separated)" Margin="0,10,0,4"/><WrapPanel><TextBox x:Name="ScriptOrdinals" Width="360" AutomationProperties.Name="Explicit script ordinals"/><Button x:Name="ReadScripts" Content="Read script roles" Click="ReadScripts_Click" Margin="8,0" IsEnabled="False"/></WrapPanel>
-   <TextBlock Text="Search stored action name, script role, clip native ID or archive ordinal" Margin="0,10,0,3"/><TextBox x:Name="RoleFilter" TextChanged="FilterChanged" AutomationProperties.Name="Filter script role evidence"/>
+   <TextBlock Text="Search stored action name, script role, item label, catalog or clip ID / ordinal" Margin="0,10,0,3"/><TextBox x:Name="RoleFilter" TextChanged="FilterChanged" AutomationProperties.Name="Filter script role evidence"/>
    <WrapPanel x:Name="BulkControls" Visibility="Collapsed" Margin="0,6,0,0">
     <TextBlock Text="Evidence:" VerticalAlignment="Center" Margin="0,0,5,0"/>
     <ComboBox x:Name="BulkEvidenceFilter" Width="190" SelectedIndex="0" SelectionChanged="BulkFilterChanged" AutomationProperties.Name="Cinematic evidence filter">
      <ComboBoxItem Content="All complete actions"/><ComboBoxItem Content="Named script roles"/><ComboBoxItem Content="Unknown script roles"/>
-     <ComboBoxItem Content="Framed exact clips"/><ComboBoxItem Content="Unresolved clip frames"/><ComboBoxItem Content="Observed source matches"/><ComboBoxItem Content="Ambiguous start candidates"/>
+     <ComboBoxItem Content="Framed exact clips"/><ComboBoxItem Content="Unresolved clip frames"/><ComboBoxItem Content="Observed source matches"/><ComboBoxItem Content="Ambiguous start candidates"/><ComboBoxItem Content="Stored item/catalog links"/><ComboBoxItem Content="Stored fallback targets"/><ComboBoxItem Content="Stored direct targets"/>
     </ComboBox>
     <TextBlock Text="Sort:" VerticalAlignment="Center" Margin="10,0,5,0"/>
     <ComboBox x:Name="BulkSort" Width="150" SelectedIndex="0" SelectionChanged="BulkFilterChanged" AutomationProperties.Name="Sort all cinematic results">
@@ -20,7 +20,7 @@
    </WrapPanel>
   </StackPanel>
   <StackPanel DockPanel.Dock="Bottom" Margin="0,8,0,0">
-   <TextBlock x:Name="RoleStatus" TextWrapping="Wrap"/><WrapPanel Margin="0,6,0,0"><Button x:Name="OpenClip" Content="Open exact clip record" IsEnabled="False" Click="OpenClip_Click"/>
+   <TextBlock x:Name="RoleStatus" TextWrapping="Wrap"/><WrapPanel Margin="0,6,0,0"><Button x:Name="OpenClip" Content="Open exact clip record" IsEnabled="False" Click="OpenClip_Click"/><ComboBox x:Name="StoredItemChoice" Width="245" Visibility="Collapsed" DisplayMemberPath="Label" SelectionChanged="StoredItemChoice_Changed" Margin="8,0,0,0" AutomationProperties.Name="Stored item source target"/><Button x:Name="PreviewStoredItem" Content="Validate &amp; preview item" Visibility="Collapsed" IsEnabled="False" Click="PreviewStoredItem_Click" Margin="8,0,0,0"/>
     <WrapPanel x:Name="BulkPages" Visibility="Collapsed" Margin="8,0,0,0">
      <Button x:Name="BulkPrevious" Content="Previous" Click="BulkPrevious_Click"/><TextBlock x:Name="BulkPageLabel" VerticalAlignment="Center" Margin="8,0"/><Button x:Name="BulkNext" Content="Next" Click="BulkNext_Click"/>
     </WrapPanel></WrapPanel>
@@ -35,7 +35,7 @@
     <DataGridTextColumn Header="Script ordinal" Binding="{Binding ScriptOrdinal}" Width="100"/>
     <DataGridTextColumn Header="Action byte" Binding="{Binding ActionOffset}" Width="100"/>
     <DataGridTextColumn Header="RelativeTo role" Binding="{Binding RelativeTo}" Width="180"/>
-    <DataGridTextColumn Header="Character / prop model" Binding="{Binding Character}" Width="130"/>
+    <DataGridTextColumn Header="Stored item / catalog" Binding="{Binding Character}" Width="130"/>
     <DataGridTextColumn x:Name="CinematicEvidenceColumn" Header="Clip / runtime evidence" Binding="{Binding EvidenceLabel}" Width="190" Visibility="Collapsed"/>
    </DataGrid.Columns>
   </DataGrid>

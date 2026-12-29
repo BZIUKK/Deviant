@@ -2,6 +2,11 @@ using Deviant.Archives;
 using Deviant.Assets;
 using Deviant.Browser;
 using Deviant.Formats.Narrative;
+if(args.Length>=2&&args[1]=="--rigid-broom")
+{
+    await RigidItemProbe.Run(args[0],args.Length>2?args[2]:null);
+    return;
+}
 if(args.Length>=2&&args[1]=="--bulk")
 {
     var source=await new ArchiveReader().OpenAsync(args[0]);var budget=new AssetMemoryBudget(2L*1024*1024*1024);

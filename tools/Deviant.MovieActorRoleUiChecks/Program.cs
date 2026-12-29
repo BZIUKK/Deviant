@@ -62,6 +62,82 @@ class Program
    var pdata=((TextBox)roles.FindName("RoleProvenance")).Text;
    if(!pdata.Contains("not original clip filename")||!pdata.Contains("ParentEntity")||!pdata.Contains(gun.Evidence.ActionSha256)||gun.Evidence.CharacterModelIdentityVerified||!pdata.Contains("No actual character/prop model"))throw new Exception("Exact full alias/action provenance and unknown prop model distinction missing.");
    await roles.OpenSelectedClipAsync();if(view.SelectedIdentity!=new ResourceIdentity(snapshot.IndexContentId,9188)||view.CurrentDocument?.Value is null)throw new Exception("Bulk exact clip navigation failed.");
+   roles.Filter="";roles.SelectBulkEvidence(7);
+   if(roles.BulkMatchingCount<115)throw new Exception("Stored item/catalog relationships are not available in cinematic browser.");
+   roles.Filter="Broom";
+   if(!roles.VisibleBulkRows.Any(r=>r.ScriptOrdinal==129357&&r.ClipOrdinal==33627&&r.Character.Contains("Broom")))throw new Exception("Exact stored Broom action and catalog are not exposed.");
+   var stored=cinematic.Rows.SelectMany(r=>r.StoredItems.Select(i=>(Row:r,Item:i))).ToArray();
+   var catalogs=stored.GroupBy(x=>x.Item.Model.Catalog.Ordinal).Select(g=>g.First().Item.Model).ToArray();
+   Console.WriteLine($"STORED item links {stored.Length}, unique catalogs {catalogs.Length}, exact clips {stored.Select(x=>x.Row.Clip).Distinct().Count()}, distinct scripts {stored.Select(x=>x.Row.Script).Distinct().Count()}, item clip bytes {cinematic.ItemClipBytesRead}, source metadata {catalogs.Count(m=>m.MetadataQualified)}/{catalogs.Length}.");
+   foreach(var m in catalogs)Console.WriteLine($"CATALOG {m.Catalog.Ordinal}: container {m.Container?.Ordinal}, node {m.NodeCount}, skeleton {m.SkeletonCount}, nodearray {m.NodeArrayCount}, mesh {m.MeshDataCount}, {m.Diagnostic}");
+   Console.WriteLine($"ITEM TRACKS {stored.Count(x=>x.Item.Tracks.TrackCount is not null)} links with tables, {stored.Count(x=>x.Item.MatchingTrackNodes.Count>0)} links with unique nonroot node word correspondence.");
+   if(stored.Length!=115||catalogs.Length!=15||catalogs.Any(m=>!m.MetadataQualified||m.SkeletonCount!=0||m.NodeArrayCount!=0||m.MeshDataCount<=0)||stored.Any(x=>x.Item.PlaybackQualified)||stored.Any(x=>!x.Row.ClipFrame.Qualified)||stored.Count(x=>x.Item.MatchingTrackNodes.Count>0)!=73||stored.Select(x=>x.Row.Clip).Distinct().Count()!=74||stored.Select(x=>x.Row.Script).Distinct().Count()!=58)throw new Exception("Stored relation lost or promoted to unsupported playback.");
+   var broom=stored.Single(x=>x.Row.Script.Ordinal==129357&&x.Row.ActionStart==731);
+   if(broom.Item.Target.CatalogId!=1598||broom.Item.Target.ObjectGuid!=0xEA0DF6290D717B7E||broom.Row.Clip?.Ordinal!=33627||broom.Item.Target.Kind!=Deviant.Formats.Narrative.MovieStoredObjectTargetKind.Fallback||
+      broom.Item.Model.Container?.Ordinal!=33237||broom.Item.Model.NodeCount!=5||broom.Item.Model.SkeletonCount!=0||broom.Item.Tracks.TrackCount!=2||broom.Item.MatchingTrackNodes.Single().Identity.MemberPath!="dc-object/14/2002/316619")
+    throw new Exception("Exact real Broom catalog, standalone model and 2-track clip correspondence changed.");
+   foreach(var label in new[]{"Bowl","localBall","Apple1","Apple2","Apple3"})
+   {
+    roles.Filter=label;if(!roles.VisibleBulkRows.Any(r=>r.Evidence.StoredItems.Any(i=>i.Target.StoredObjectLabel==label)))throw new Exception("Exact item search missed "+label);
+   }
+   roles.Filter="Broom";grid.SelectedItem=roles.VisibleBulkRows.First(r=>r.ScriptOrdinal==129357&&r.ActionOffset==731);
+   if(!((TextBox)roles.FindName("RoleProvenance")).Text.Contains("not observed runtime selection")||!((TextBox)roles.FindName("RoleProvenance")).Text.Contains("Standalone object hierarchy"))throw new Exception("Stored vs runtime/model playback distinction absent");
+   var previewButton=(Button)roles.FindName("PreviewStoredItem");
+   if(!previewButton.IsEnabled)throw new Exception("Validated candidate Broom not actionable.");
+   long retainedBeforeItem=budget.UsedBytes;
+   using(var cancelled=new CancellationTokenSource())
+   {
+    cancelled.Cancel();try{using var no=await roles.OpenSelectedRigidItemAsync(cancelled.Token);throw new Exception("Rigid selection cancellation ignored.");}catch(OperationCanceledException){}
+   }
+   if(roles.IsProcessing||!previewButton.IsEnabled)throw new Exception("Cancelled rigid item retained processing or disabled valid selection.");
+   var rigid=await roles.OpenSelectedRigidItemAsync();
+   using(var preview=new RigidItemPreviewWindow(rigid))
+   {
+    if(preview.MeshCount==0||preview.CurrentWorld.Count!=5||Math.Abs(preview.CurrentWorld[0].M41-126.11271)>0.0001)
+        throw new Exception("Actual hidden rigid window did not show source root pose.");
+    var first=preview.CurrentWorld[0];preview.SetTime(rigid.Duration/2);var mid=preview.CurrentWorld[0];
+    if(first==mid||Math.Abs(mid.M41-126.29595)>0.02)throw new Exception("Actual rigid preview scrub did not update source transform.");
+    static IEnumerable<DependencyObject> Children(DependencyObject root)
+    {
+        yield return root;
+        foreach(var child in LogicalTreeHelper.GetChildren(root).OfType<DependencyObject>())
+            foreach(var nested in Children(child))yield return nested;
+    }
+    var playButton=Children(preview).OfType<Button>().Single(x=>Equals(x.Content,"Play"));
+    preview.SetTime(0);playButton.RaiseEvent(new RoutedEventArgs(Button.ClickEvent));
+    await Task.Delay(220);if(preview.Position<=0||!Equals(playButton.Content,"Pause"))throw new Exception("Rigid timer playback did not advance.");
+    playButton.RaiseEvent(new RoutedEventArgs(Button.ClickEvent));var stopped=preview.Position;
+    await Task.Delay(120);if(preview.Position!=stopped)throw new Exception("Pause did not stop rigid timer.");
+    var uiExport=Path.Combine(Path.GetTempPath(),"DeviantRigidBroomUi-"+Guid.NewGuid().ToString("N")+".fbx");
+    try
+    {
+        using(var cancelExport=new CancellationTokenSource())
+        {
+            cancelExport.Cancel();if(await preview.ExportToAsync(uiExport,cancelExport.Token)||File.Exists(uiExport)||preview.IsProcessing)
+                throw new Exception("Cancelled rigid FBX produced a file or retained processing.");
+        }
+        var busy=new List<bool>();preview.ProcessingChanged+=(_,_)=>busy.Add(preview.IsProcessing);
+        if(!await preview.ExportToAsync(uiExport)||new FileInfo(uiExport).Length<1000||preview.IsProcessing||!busy.SequenceEqual(new[]{true,false}))
+            throw new Exception("Actual window FBX export or processing lifecycle failed.");
+    }
+    finally{if(File.Exists(uiExport))File.Delete(uiExport);}
+    preview.SetTime(rigid.Duration/2);
+    if(args.Length>2&&preview.Content is FrameworkElement client)
+    {
+        client.Measure(new Size(1000,650));client.Arrange(new Rect(0,0,1000,650));client.UpdateLayout();
+        await dispatcher.InvokeAsync(()=>{},DispatcherPriority.Render);
+        var image=new RenderTargetBitmap(1000,650,96,96,PixelFormats.Pbgra32);image.Render(client);
+        var encoder=new PngBitmapEncoder();encoder.Frames.Add(BitmapFrame.Create(image));using var file=File.Create(args[2]);encoder.Save(file);
+    }
+   }
+   if(budget.UsedBytes!=retainedBeforeItem||roles.IsProcessing)throw new Exception("Rigid item preview leaked memory or workspace busy state.");
+   var unsupported=stored.First(x=>!NativeRigidItemAnimationSession.CanAttempt(x.Item)).Row;
+   roles.Filter=unsupported.StoredActionName??unsupported.RawClip.Id.ToString();grid.SelectedItem=roles.VisibleBulkRows.First(r=>ReferenceEquals(r.Evidence,unsupported));
+   if(previewButton.IsEnabled)throw new Exception("Unsupported rigid track correspondence became actionable.");
+   roles.Filter="Broom";grid.SelectedItem=roles.VisibleBulkRows.First(r=>r.ScriptOrdinal==129357&&r.ActionOffset==731);
+   await roles.OpenSelectedClipAsync();if(view.SelectedIdentity!=new ResourceIdentity(snapshot.IndexContentId,33627)||view.CurrentDocument?.Value is null)throw new Exception("Exact Broom clip navigation failed.");
+   roles.Filter="";roles.SelectBulkEvidence(8);if(roles.VisibleBulkRows.Any(r=>!r.Evidence.StoredItems.Any(i=>i.Target.Kind==Deviant.Formats.Narrative.MovieStoredObjectTargetKind.Fallback)))throw new Exception("Fallback filter mixed categories.");
+   roles.SelectBulkEvidence(9);if(roles.VisibleBulkRows.Any(r=>!r.Evidence.StoredItems.Any(i=>i.Target.Kind==Deviant.Formats.Narrative.MovieStoredObjectTargetKind.Direct)))throw new Exception("Direct filter mixed categories.");
    roles.Filter="";roles.SelectBulkEvidence(2);if(roles.BulkMatchingCount!=66||roles.VisibleBulkRows.Any(r=>r.Evidence.PrimaryRole is not null))throw new Exception("Unknown role filter hid unresolved actions.");
    roles.SelectBulkEvidence(4);if(roles.BulkMatchingCount!=6||roles.VisibleBulkRows.Any(r=>r.Evidence.ClipFrame.Qualified))throw new Exception("Unknown clip framing filter hid unresolved actions.");
    var observations=cinematic.Rows.SelectMany(r=>cinematic.ObservedStarts(r)).ToArray();
@@ -79,7 +155,7 @@ class Program
    await roles.LoadScriptsAsync([9187]);if(roles.IsBulkMode||roles.VisibleRows.Count!=2||roles.CurrentCinematicIndex!=cinematic)throw new Exception("Existing scoped inspector lost when switching from cinematic index.");
    await roles.LoadBulkAsync();if(!ReferenceEquals(roles.CurrentCinematicIndex,cinematic)||!roles.IsBulkMode||roles.BulkMatchingCount!=149553)throw new Exception("Same archive revision bulk cache not reused.");
    await view.ClearAsync();if(roles.VisibleRows.Count!=0||roles.VisibleBulkRows.Count!=0||roles.CurrentCinematicIndex is not null||budget.UsedBytes!=0)throw new Exception("Workspace clear retained role data or budget.");await view.DisposeAsync();
-   Console.WriteLine("25 actual hidden WPF script-role/cinematic index checks passed.");exit=0;
+   Console.WriteLine("Actual hidden WPF script-role/cinematic/rigid-item checks passed.");exit=0;
   }catch(Exception ex){Console.Error.WriteLine(ex);}finally{app.Shutdown(exit);}});app.Run();Environment.ExitCode=exit;
  }
 }

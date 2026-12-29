@@ -1,0 +1,238 @@
+using System.Numerics;
+using System.Security.Cryptography;
+using Deviant.Assets;
+using Deviant.Core;
+using Deviant.Export.Models;
+using Deviant.Formats.Animation;
+using Deviant.Formats.Containers;
+using Deviant.Formats.Models;
+using Deviant.Formats.Narrative;
+using Deviant.Formats.Scenes;
+
+namespace Deviant.Browser;
+
+/// <summary>Isolated source-space rigid object animation. No scene RelativeTo transform, live performer or synthetic skeleton.</summary>
+public sealed partial class NativeRigidItemAnimationSession : IDisposable
+{
+    private readonly ArchiveSnapshot source;
+    private readonly CinematicActionReference action;
+    private readonly CinematicStoredItemLink item;
+    private readonly NativeContainerLease container;
+    private readonly AnimationWideSamples samples;
+    private readonly IReadOnlyList<NodeBinding> nodes;
+    private readonly IReadOnlyDictionary<string,int> primitiveNodes;
+    private readonly List<IDisposable> owned;
+    private bool disposed;
+    private sealed record NodeBinding(ResourceIdentity Identity,string Key,int? Parent,Matrix4x4 RestLocal,int? Track);
+    private NativeRigidItemAnimationSession(ArchiveSnapshot source,CinematicActionReference action,CinematicStoredItemLink item,
+        NativeContainerLease container,AnimationWideSamples samples,IReadOnlyList<NodeBinding> nodes,
+        GeometryAsset geometry,IReadOnlyDictionary<string,int> primitiveNodes,List<IDisposable> owned,AssetMemoryBudget budget)
+    {
+        this.source=source;this.action=action;this.item=item;this.container=container;this.samples=samples;this.nodes=nodes;
+        Geometry=geometry;this.primitiveNodes=primitiveNodes;this.owned=owned;MemoryBudget=budget;
+    }
+    public GeometryAsset Geometry{get;}
+    public SourceRevision Revision=>container.Revision;
+    public ResourceIdentity Catalog=>item.Model.Catalog;
+    public ResourceIdentity Clip=>action.Clip!;
+    public double Duration=>samples.Timing.Duration;
+    public AssetMemoryBudget MemoryBudget{get;}
+    public string StoredLabel=>item.Target.StoredObjectLabel;
+    public string ClipName=>action.StoredActionName??$"Archive clip {action.RawClip.Id}";
+    public IReadOnlyList<ResourceIdentity> NodeIdentities=>nodes.Select(n=>n.Identity).ToArray();
+
+    public static bool CanAttempt(CinematicStoredItemLink link)=>
+        link.Model is {MetadataQualified:true,SkeletonCount:0,NodeArrayCount:0,MeshDataCount:>0}&&
+        link.Tracks.TrackCount is >1&&link.Tracks.Keys.Contains(0u)&&link.MatchingTrackNodes.Count==link.Tracks.Keys.Count(k=>k!=0);
+
+    public static async Task<NativeRigidItemAnimationSession> OpenAsync(ArchiveSnapshot source,MovieCinematicBulkIndex index,
+        CinematicActionReference action,CinematicStoredItemLink item,AssetMemoryBudget budget,CancellationToken token=default)
+    {
+        token.ThrowIfCancellationRequested();index.EnsureCurrent(source);
+        if(!index.Rows.Any(r=>ReferenceEquals(r,action))||!action.StoredItems.Any(i=>ReferenceEquals(i,item))||
+            !action.ClipFrame.Qualified||action.Clip is null||!CanAttempt(item)||item.Model.Container is null)
+            throw new InvalidDataException("No exact supported stored item and inline clip candidate selected.");
+        var resolver=new ArchiveResourceResolver(source);var owned=new List<IDisposable>();
+        T Own<T>(T x) where T:IDisposable{owned.Add(x);return x;}
+        try
+        {
+            await ValidateRowAsync(source,resolver,action.Script,action.ScriptSha256,MovieTimelineReader.MaximumBulkInputBytes,budget,token).ConfigureAwait(false);
+            await ValidateRowAsync(source,resolver,item.Model.Catalog,item.Model.CatalogSha256!,9260,budget,token).ConfigureAwait(false);
+            var model=Own(await NativeContainerLease.OpenMetadataAsync(source,item.Model.Container,budget,token).ConfigureAwait(false));
+            var directory=model.Directory;
+            if(directory.Objects.Any(f=>f.NativeType is 2013 or 2138))throw new InvalidDataException("Rigid catalog contains a skeleton/node array.");
+            var parsed=new List<SceneNodeRecord>();
+            foreach(var frame in directory.Objects.Where(f=>f.NativeType==2002))
+            {
+                var prior=item.Model.Nodes.SingleOrDefault(n=>n.Identity==frame.Identity);
+                if(prior is null||prior.Sha256!=Hash(frame.RawPayload.Span))throw new InvalidDataException("Stored item NODE provenance changed.");
+                var node=new NodeRecordReader().Read(frame,model.Revision,model.SourceExtents,token:token).Value??throw new InvalidDataException("Standalone NODE frame unavailable.");
+                parsed.Add(node);
+            }
+            if(parsed.Count!=item.Model.Nodes.Count||parsed.Count is <2 or >4096)throw new InvalidDataException("Stored item node scope changed.");
+            var hierarchy=new SceneHierarchyBuilder().Build(directory,parsed,new(4096,256),token);
+            if(hierarchy.Roots.Count!=1||hierarchy.Diagnostics.Count!=0||hierarchy.Nodes.Any(n=>n.TransformStatus!=SceneTransformStatus.Available))
+                throw new InvalidDataException("Rigid source hierarchy must be a single complete finite root and exact child/sibling tree.");
+            var root=hierarchy.Roots.Single();
+            var byNode=hierarchy.Nodes.ToDictionary(n=>n.Identity);
+            var native=new NativeReferenceResolver(directory);
+            var entities=new List<(NativeObjectFrame Frame,SceneEntityRecord Entity,ResourceIdentity Node)>();
+            foreach(var frame in directory.Objects.Where(f=>f.NativeType is 2009 or 2048 or 2049 or 2050 or 2064 or 2178))
+            {
+                token.ThrowIfCancellationRequested();
+                if(!new SceneEntityReader().TryRead(frame,out var entity,out var diagnostic,token)||entity?.Node is null)
+                    throw new InvalidDataException(diagnostic??"Rigid source entity node unavailable.");
+                var resolved=native.Resolve(entity.Node);
+                if(resolved.Status!=ReferenceStatus.Unique||resolved.Candidates.Count!=1||!byNode.ContainsKey(resolved.Candidates[0]))
+                    throw new InvalidDataException("Rigid source entity node is missing or ambiguous.");
+                entities.Add((frame,entity,resolved.Candidates[0]));
+            }
+            // SCRIPT_OBJECT initializer 0x140897E80 requires the unique eligible entity whose NODE has no parent.
+            if(entities.Count(e=>e.Node==root)!=1)throw new InvalidDataException("Rigid source root entity unavailable or ambiguous.");
+            var clipRow=source.FindRecord(action.Clip.Ordinal)!;
+            if(clipRow.Type!=2033||clipRow.Id!=action.RawClip.Id||clipRow.StoredSize is <48 or >8*1024*1024||item.Tracks.ClipSha256 is null)
+                throw new InvalidDataException("Unsupported inline animation source.");
+            AnimationWideSamples clip;
+            using(var scratch=budget.Reserve(checked(clipRow.StoredSize*16+2*1024*1024),"rigid inline clip metadata"))
+            {
+                var bytes=await resolver.ReadAsync(action.Clip,0,(int)clipRow.StoredSize,token).ConfigureAwait(false);
+                if(Hash(bytes)!=item.Tracks.ClipSha256)throw new InvalidDataException("Exact rigid clip digest changed.");
+                var result=new AnimationDataReader().Decode(bytes,action.Clip,model.Revision,
+                    new(clipRow.VolumeName,clipRow.Offset,clipRow.StoredSize,item.Tracks.ClipSha256),AnimationReadProfile.Version14Blocks,token);
+                var document=result.Value??throw new InvalidDataException("Inline animation frame unavailable.");
+                var layout=document.Version14Layout??throw new InvalidDataException("Inline v14 animation layout unavailable.");
+                var descriptor=AnimationVersion14Streams.ReadDescriptor(document,token);
+                if(layout.PostTableRemainderResourceOffset is not long offset||layout.PostTableRemainderLength is not long length||
+                    length!=(long)descriptor.Sizing.AlignedSourceByteLength||offset<0||length<0||offset+length!=bytes.Length)
+                    throw new InvalidDataException("Inline animation stream does not match exact native sizing and EOF.");
+                clip=Own(AnimationWideSamples.Read(document,bytes.AsMemory((int)offset,(int)length),budget.Reserve,token));
+            }
+            if(clip.Tracks.Any(t=>(t.Flags&0x40)!=0)||!clip.Tracks.Select(t=>t.Key).SequenceEqual(item.Tracks.Keys))
+                throw new InvalidDataException("Relative track composition or different track table is not qualified for this rigid profile.");
+            var keys=clip.Tracks.Select((t,i)=>(t.Key,i)).ToDictionary(t=>t.Key,t=>t.i);
+            if(!keys.ContainsKey(0))throw new InvalidDataException("Rigid owner-motion track missing.");
+            var bindings=new List<NodeBinding>();var ordinals=new Dictionary<ResourceIdentity,int>();
+            var assigned=new HashSet<int>();
+            Add(root,null);
+            void Add(ResourceIdentity id,int? parent)
+            {
+                token.ThrowIfCancellationRequested();var n=byNode[id];
+                if(!SceneTransformMath.TryRead(n.LocalTransform!,out var local)||!ordinals.TryAdd(id,bindings.Count))
+                    throw new InvalidDataException("Rigid hierarchy transform unavailable.");
+                int? track=null;
+                if(parent is null)track=keys[0];
+                else if(n.Record.Word172!=0&&keys.TryGetValue(n.Record.Word172,out int i))
+                {
+                    if(n.Record.Word176!=n.Record.Word172||
+                        byNode.Values.Count(z=>z.Identity!=root&&z.Record.Word172==n.Record.Word172)!=1)
+                        throw new InvalidDataException("Animated rigid node key is ambiguous.");
+                    track=i;
+                }
+                if(track is int t&&!assigned.Add(t))throw new InvalidDataException("Rigid track assigned twice.");
+                int ordinal=bindings.Count;bindings.Add(new(id,"node-"+n.Record.NativeId,parent,local,track));
+                foreach(var child in n.Children)Add(child,ordinal);
+            }
+            if(bindings.Count!=parsed.Count||assigned.Count!=clip.Tracks.Count)
+                throw new InvalidDataException("Not every rigid animation track resolves in the exact source hierarchy.");
+            var primitives=new List<MeshPrimitive>();var nodePrimitives=new Dictionary<int,List<string>>();
+            var primitiveNodes=new Dictionary<string,int>(StringComparer.Ordinal);CoordinateProfile? coordinates=null;
+            foreach(var e in entities.Where(e=>e.Frame.NativeType==2009))
+            {
+                token.ThrowIfCancellationRequested();
+                if(!new NativeMeshEntityReader().TryRead(e.Frame,e.Entity,out var mesh,out var diag,token)||mesh is null||mesh.Lods.Count!=1)
+                    throw new InvalidDataException(diag??"Rigid preview currently requires an explicitly unique mesh LOD.");
+                var resolved=native.Resolve(mesh.Lods[0].MeshData);
+                if(resolved.Status!=ReferenceStatus.Unique||resolved.Candidates.Count!=1)
+                    throw new InvalidDataException("Rigid mesh data reference ambiguous.");
+                var frame=directory.Objects.Single(f=>f.Identity==resolved.Candidates[0]);
+                if(!new NativeMeshDataReader().TryRead(frame,out var metadata,out diag,token)||metadata is null||mesh.GroupIndex>=metadata.Groups.Count)
+                    throw new InvalidDataException(diag??"Rigid mesh group unavailable.");
+                var group=metadata.Groups[(int)mesh.GroupIndex];
+                long estimate=checked(group.Parts.Sum(p=>p.VertexCount*160L+p.IndexCount*16L+4096L)+65536);
+                if(group.Parts.Sum(p=>(long)p.VertexCount)>250000||primitives.Sum(p=>(long)p.Positions.Count)+group.Parts.Sum(p=>(long)p.VertexCount)>500000)
+                    throw new InvalidDataException("Rigid preview vertex limit reached.");
+                Own(budget.Reserve(estimate,"rigid item mesh geometry"));
+                using var gpu=await NativeGpuReader.ReadAsync(model,frame.Identity,token).ConfigureAwait(false);
+                var data=gpu.Decoded.Value??throw new InvalidDataException("Rigid mesh GPU buffer unavailable.");
+                var geometry=new NativeMeshGeometryDecoder().Decode(metadata,data.DecodedPrefix,(int)mesh.GroupIndex,token,new(frame.Identity,0,data.ActualDecodedLength));
+                if(geometry.Primitives.Any(p=>p.Skin is not null))throw new InvalidDataException("Unexpected skin on rigid item.");
+                if(coordinates is not null&&coordinates!=geometry.Coordinates)throw new InvalidDataException("Rigid mesh coordinate profiles disagree.");
+                coordinates=geometry.Coordinates;
+                int node=ordinals[e.Node];if(!nodePrimitives.TryGetValue(node,out var parts))nodePrimitives.Add(node,parts=[]);
+                foreach(var p in geometry.Primitives)
+                {
+                    string key=$"entity-{e.Frame.NativeId}/{p.Key}";
+                    var projected=p with{Key=key,Submeshes=p.Submeshes.Select(s=>s with{Key=$"{key}/{s.Key}"}).ToArray()};
+                    primitives.Add(projected);parts.Add(key);primitiveNodes.Add(key,node);
+                }
+            }
+            if(coordinates is null||primitives.Count==0)throw new InvalidDataException("No supported actual rigid item meshes.");
+            var geometryNodes=bindings.Select((n,i)=>new GeometryNode(n.Key,n.Parent is int p?bindings[p].Key:null,
+                new(IdentifierNamespace.Native,byNode[n.Identity].Record.NativeId.ToString(System.Globalization.CultureInfo.InvariantCulture),n.Identity,2002),
+                nodePrimitives.TryGetValue(i,out var keysForNode)?keysForNode:[],SceneTransformMath.ToSource(n.RestLocal))).ToArray();
+            var asset=new GeometryAsset(coordinates,geometryNodes,primitives,new Dictionary<string,string>{{"RigidAnimationSpace","Isolated source-space; cinematic relative actor transform unresolved"}});
+            if(!GeometryValidator.Validate(asset,token).IsValid)throw new InvalidDataException("Rigid source geometry invalid.");
+            model.EnsureUnchanged();index.EnsureCurrent(source);token.ThrowIfCancellationRequested();
+            return new(source,action,item,model,clip,bindings,asset,primitiveNodes,owned,budget);
+        }
+        catch{for(int i=owned.Count-1;i>=0;i--)owned[i].Dispose();throw;}
+    }
+
+    public Matrix4x4[] LocalPose(double seconds,CancellationToken token=default)
+    {
+        ObjectDisposedException.ThrowIf(disposed,this);token.ThrowIfCancellationRequested();
+        if(!double.IsFinite(seconds)||seconds<0||seconds>Duration)throw new ArgumentOutOfRangeException(nameof(seconds));
+        var result=new Matrix4x4[nodes.Count];
+        for(int i=0;i<nodes.Count;i++)
+        {
+            var node=nodes[i];
+            if(node.Track is int track)
+            {
+                var v=samples.Sample((float)seconds,track);var q=new Quaternion(v.Rotation.X,v.Rotation.Y,v.Rotation.Z,v.Rotation.W);
+                result[i]=Matrix4x4.CreateScale(v.Scale.X,v.Scale.Y,v.Scale.Z)*Matrix4x4.CreateFromQuaternion(q)*
+                    Matrix4x4.CreateTranslation(v.Translation.X,v.Translation.Y,v.Translation.Z);
+            }
+            else result[i]=node.RestLocal;
+            if(!Finite(result[i]))throw new InvalidDataException("Rigid animation local transform nonfinite.");
+        }
+        return result;
+    }
+    public Matrix4x4[] WorldPose(double seconds,CancellationToken token=default)
+    {
+        var matrices=LocalPose(seconds,token);
+        for(int i=0;i<nodes.Count;i++)
+        {
+            token.ThrowIfCancellationRequested();
+            if(nodes[i].Parent is int p)matrices[i]*=matrices[p];
+            if(!Finite(matrices[i]))throw new InvalidDataException("Rigid animation world transform nonfinite.");
+        }
+        return matrices;
+    }
+    public Matrix4x4 PrimitiveWorld(string key,IReadOnlyList<Matrix4x4> world)=>world[primitiveNodes[key]];
+    public async Task ValidateSourceAsync(CancellationToken token=default)
+    {
+        ObjectDisposedException.ThrowIf(disposed,this);container.EnsureUnchanged();
+        var resolver=new ArchiveResourceResolver(source);
+        await ValidateRowAsync(source,resolver,action.Script,action.ScriptSha256,MovieTimelineReader.MaximumBulkInputBytes,MemoryBudget,token).ConfigureAwait(false);
+        await ValidateRowAsync(source,resolver,Catalog,item.Model.CatalogSha256!,9260,MemoryBudget,token).ConfigureAwait(false);
+        await ValidateRowAsync(source,resolver,Clip,item.Tracks.ClipSha256!,8*1024*1024,MemoryBudget,token).ConfigureAwait(false);
+        container.EnsureUnchanged();
+    }
+    private static async Task ValidateRowAsync(ArchiveSnapshot source,ArchiveResourceResolver resolver,ResourceIdentity identity,
+        string hash,int limit,AssetMemoryBudget budget,CancellationToken token)
+    {
+        var row=source.FindRecord(identity.Ordinal);
+        if(row is null||row.Validity!=ResourceValidity.Valid||row.StoredSize<=0||row.StoredSize>limit||identity.MemberPath is not null||
+            identity.IndexContentId!=source.IndexContentId)throw new InvalidDataException("Rigid source identity out of bounds.");
+        using var reserve=budget.Reserve(row.StoredSize+65536,"rigid source provenance");
+        var bytes=await resolver.ReadAsync(identity,0,(int)row.StoredSize,token).ConfigureAwait(false);
+        if(Hash(bytes)!=hash)throw new InvalidDataException("Rigid source digest changed.");
+    }
+    private static string Hash(ReadOnlySpan<byte> bytes)=>Convert.ToHexString(SHA256.HashData(bytes)).ToLowerInvariant();
+    private static bool Finite(Matrix4x4 v)=>SceneTransformMath.ToSource(v).Elements.All(float.IsFinite);
+    public void Dispose()
+    {
+        if(disposed)return;disposed=true;
+        for(int i=owned.Count-1;i>=0;i--)owned[i].Dispose();owned.Clear();
+    }
+}

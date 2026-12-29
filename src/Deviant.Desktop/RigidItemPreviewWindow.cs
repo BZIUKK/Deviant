@@ -1,0 +1,162 @@
+using System.Diagnostics;
+using System.IO;
+using System.Numerics;
+using System.Windows;
+using System.Windows.Controls;
+using System.Windows.Media;
+using System.Windows.Media.Media3D;
+using System.Windows.Threading;
+using Deviant.Assets;
+using Deviant.Browser;
+using Deviant.Export.Models;
+using Microsoft.Win32;
+
+namespace Deviant.Desktop;
+
+/// <summary>Dedicated ordinary-node rigid preview. Only the camera moves to frame the absolute source coordinates.</summary>
+public sealed class RigidItemPreviewWindow : Window,IDisposable
+{
+    private readonly NativeRigidItemAnimationSession session;
+    private readonly List<(string Key,GeometryModel3D Model)> models=[];
+    private readonly DispatcherTimer timer=new(){Interval=TimeSpan.FromMilliseconds(1000d/30)};
+    private readonly Stopwatch watch=new();
+    private readonly Slider time;
+    private readonly Button play,export,cancel;
+    private readonly CheckBox loop;
+    private readonly TextBlock status;
+    private readonly PerspectiveCamera camera;
+    private readonly AssetMemoryBudget.Reservation renderMemory;
+    private CancellationTokenSource? exportCancellation;
+    private bool disposed,closeAfterExport,updating;
+    private double startTime;
+    public IReadOnlyList<Matrix4x4> CurrentWorld{get;private set;}=[];
+    public int MeshCount=>models.Count;
+    public bool IsProcessing=>exportCancellation is not null;
+    public event EventHandler? ProcessingChanged;
+    public double Position=>time.Value;
+    public RigidItemPreviewWindow(NativeRigidItemAnimationSession source)
+    {
+        session=source??throw new ArgumentNullException(nameof(source));
+        Title=$"Rigid item animation — {source.StoredLabel}";Width=1050;Height=690;MinWidth=680;MinHeight=460;
+        WindowStartupLocation=WindowStartupLocation.CenterOwner;ThemePalette.ApplyWindow(this);
+        var panel=new DockPanel{Margin=new Thickness(12)};panel.SetResourceReference(Panel.BackgroundProperty,"WindowBackground");Content=panel;
+        var head=new StackPanel{Margin=new Thickness(0,0,0,12)};DockPanel.SetDock(head,Dock.Top);panel.Children.Add(head);
+        head.Children.Add(new TextBlock{Text=source.StoredLabel,FontSize=20,FontWeight=FontWeights.SemiBold});
+        head.Children.Add(new TextBlock{Text=source.ClipName,TextWrapping=TextWrapping.Wrap});
+        head.Children.Add(new TextBlock{Text="Isolated source-space motion; cinematic RelativeTo placement is unresolved. Geometry-only preview and animated FBX (ordinary mesh nodes, no character skeleton or material textures).",TextWrapping=TextWrapping.Wrap,Margin=new Thickness(0,5,0,0)});
+        var footer=new StackPanel{Margin=new Thickness(0,8,0,0)};DockPanel.SetDock(footer,Dock.Bottom);panel.Children.Add(footer);
+        time=new Slider{Minimum=0,Maximum=source.Duration,Value=0,Margin=new Thickness(0,4,0,5)};time.ValueChanged+=(_,_)=>{if(!updating){Pause();SetTime(time.Value);}};footer.Children.Add(time);
+        var buttons=new WrapPanel();footer.Children.Add(buttons);
+        play=new Button{Content="Play",MinWidth=80,Margin=new Thickness(0,0,6,0)};play.Click+=(_,_)=>{if(timer.IsEnabled)Pause();else Start();};buttons.Children.Add(play);
+        loop=new CheckBox{Content="Loop",IsChecked=true,VerticalAlignment=VerticalAlignment.Center,Margin=new Thickness(4,0,14,0)};buttons.Children.Add(loop);
+        export=new Button{Content="Export animated FBX",Margin=new Thickness(0,0,6,0)};export.Click+=Export_Click;buttons.Children.Add(export);
+        cancel=new Button{Content="Cancel export",IsEnabled=false};cancel.Click+=(_,_)=>exportCancellation?.Cancel();buttons.Children.Add(cancel);
+        status=new TextBlock{TextWrapping=TextWrapping.Wrap,Margin=new Thickness(0,7,0,0)};footer.Children.Add(status);
+        var surface=new Border{BorderThickness=new Thickness(1),CornerRadius=new CornerRadius(3)};
+        surface.SetResourceReference(Border.BorderBrushProperty,"ControlBorder");surface.SetResourceReference(Border.BackgroundProperty,"WindowBackground");
+        panel.Children.Add(surface);
+        var view=new Viewport3D();surface.Child=view;camera=new PerspectiveCamera{FieldOfView=38};view.Camera=camera;
+        var group=new Model3DGroup();group.Children.Add(new AmbientLight(Color.FromRgb(124,124,124)));
+        group.Children.Add(new DirectionalLight(Color.FromRgb(245,245,245),new Vector3D(-1,-2,-1)));
+        group.Children.Add(new DirectionalLight(Color.FromRgb(100,140,185),new Vector3D(1,0,1)));
+        renderMemory=source.MemoryBudget.Reserve(checked(source.Geometry.Primitives.Sum(p=>p.Positions.Count*72L+p.Indices.Count*8L)+65536),"rigid WPF mesh data");
+        try
+        {
+            var mat=new DiffuseMaterial(new SolidColorBrush(Color.FromRgb(155,185,205)));
+            foreach(var part in source.Geometry.Primitives)
+            {
+                var mesh=new MeshGeometry3D
+                {
+                    Positions=new Point3DCollection(part.Positions.Select(v=>new Point3D(v.X,v.Y,v.Z))),
+                    TriangleIndices=new Int32Collection(part.Indices.Select(v=>checked((int)v)))
+                };
+                if(part.Normals is {} normals)mesh.Normals=new Vector3DCollection(normals.Select(v=>new Vector3D(v.X,v.Y,v.Z)));
+                mesh.Freeze();var model=new GeometryModel3D(mesh,mat){BackMaterial=mat};group.Children.Add(model);models.Add((part.Key,model));
+            }
+            view.Children.Add(new ModelVisual3D{Content=group});
+            FitCamera();SetTime(0);
+        }
+        catch{renderMemory.Dispose();throw;}
+        timer.Tick+=(_,_)=>{
+            double next=startTime+watch.Elapsed.TotalSeconds;
+            if(next>=session.Duration)
+            {
+                if(loop.IsChecked==true){next%=session.Duration;startTime=next;watch.Restart();}
+                else{next=session.Duration;Pause();}
+            }
+            SetTime(next);
+        };
+        Closed+=(_,_)=>Dispose();
+        Closing+=(_,e)=>{if(exportCancellation is not null){e.Cancel=true;closeAfterExport=true;exportCancellation.Cancel();}};
+    }
+
+    public void SetTime(double seconds)
+    {
+        ObjectDisposedException.ThrowIf(disposed,this);Dispatcher.VerifyAccess();
+        var world=session.WorldPose(Math.Clamp(seconds,0,session.Duration));CurrentWorld=world;
+        foreach(var p in models)
+        {
+            var m=session.PrimitiveWorld(p.Key,world);
+            p.Model.Transform=new MatrixTransform3D(new Matrix3D(m.M11,m.M12,m.M13,m.M14,m.M21,m.M22,m.M23,m.M24,
+                m.M31,m.M32,m.M33,m.M34,m.M41,m.M42,m.M43,m.M44));
+        }
+        updating=true;try{time.Value=Math.Clamp(seconds,0,session.Duration);}finally{updating=false;}
+        status.Text=$"{time.Value:F2} / {session.Duration:F2} s • {models.Count} mesh primitives • native root ({world[0].M41:F3}, {world[0].M42:F3}, {world[0].M43:F3})";
+    }
+    private void FitCamera()
+    {
+        var min=new Vector3(float.PositiveInfinity);var max=new Vector3(float.NegativeInfinity);
+        for(int i=0;i<=8;i++)
+        {
+            var world=session.WorldPose(session.Duration*i/8d);
+            foreach(var part in session.Geometry.Primitives)
+            {
+                var m=session.PrimitiveWorld(part.Key,world);
+                foreach(var point in part.Positions)
+                {var p=Vector3.Transform(point,m);min=Vector3.Min(min,p);max=Vector3.Max(max,p);}
+            }
+        }
+        var center=(min+max)/2;double d=Math.Max(.1,(max-min).Length());
+        var c=new Point3D(center.X,center.Y,center.Z);var offset=new Vector3D(d*.95,d*.36,d*1.9);
+        camera.Position=c+offset;camera.LookDirection=-offset;camera.UpDirection=new Vector3D(0,1,0);
+        camera.NearPlaneDistance=Math.Max(.001,d*.01);camera.FarPlaneDistance=Math.Max(10,d*12);
+    }
+    private void Start()
+    {
+        if(time.Value>=session.Duration)SetTime(0);
+        startTime=time.Value;watch.Restart();timer.Start();play.Content="Pause";
+    }
+    private void Pause(){timer.Stop();watch.Stop();play.Content="Play";}
+    private async void Export_Click(object sender,RoutedEventArgs e)
+    {
+        if(exportCancellation is not null)return;
+        var name=string.Concat(session.StoredLabel.Select(c=>Path.GetInvalidFileNameChars().Contains(c)?'_':c));
+        var dialog=new SaveFileDialog{Filter="FBX model (*.fbx)|*.fbx",FileName=name+"-animated.fbx",AddExtension=true,DefaultExt=".fbx",OverwritePrompt=true};
+        if(dialog.ShowDialog(this)!=true)return;
+        await ExportToAsync(dialog.FileName);
+    }
+    public async Task<bool> ExportToAsync(string path,CancellationToken token=default)
+    {
+        ObjectDisposedException.ThrowIf(disposed,this);Dispatcher.VerifyAccess();
+        if(exportCancellation is not null)return false;
+        Pause();var own=exportCancellation=CancellationTokenSource.CreateLinkedTokenSource(token);ProcessingChanged?.Invoke(this,EventArgs.Empty);export.IsEnabled=false;cancel.IsEnabled=true;play.IsEnabled=false;time.IsEnabled=false;
+        status.Text="Exporting exact ordinary-node animation…";
+        try
+        {
+            await Task.Run(()=>session.ExportFbxAsync(path,new(Overwrite:true,MediaPackaging:FbxMediaPackaging.Embedded),token:own.Token),own.Token);
+            status.Text="Animated geometry FBX saved. Source transforms preserved; full scene placement and textures not exported.";return true;
+        }
+        catch(OperationCanceledException){status.Text="Export cancelled; no partial FBX published.";return false;}
+        catch(Exception error){status.Text="Export unavailable: "+error.Message;return false;}
+        finally
+        {
+            exportCancellation=null;ProcessingChanged?.Invoke(this,EventArgs.Empty);own.Dispose();export.IsEnabled=true;cancel.IsEnabled=false;play.IsEnabled=true;time.IsEnabled=true;
+            if(closeAfterExport)Close();
+        }
+    }
+    public void Dispose()
+    {
+        if(disposed)return;if(exportCancellation is not null){exportCancellation.Cancel();return;}
+        disposed=true;Pause();renderMemory.Dispose();session.Dispose();
+    }
+}
