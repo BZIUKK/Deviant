@@ -10,9 +10,10 @@
     <TextBlock Text="Evidence:" VerticalAlignment="Center" Margin="0,0,5,0"/>
     <ComboBox x:Name="BulkEvidenceFilter" Width="190" SelectedIndex="0" SelectionChanged="BulkFilterChanged" AutomationProperties.Name="Cinematic evidence filter">
      <ComboBoxItem Content="All complete actions"/><ComboBoxItem Content="Named script roles"/><ComboBoxItem Content="Unknown script roles"/>
-     <ComboBoxItem Content="Framed exact clips"/><ComboBoxItem Content="Unresolved clip frames"/><ComboBoxItem Content="Observed source matches"/><ComboBoxItem Content="Ambiguous start candidates"/><ComboBoxItem Content="Stored item/catalog links"/><ComboBoxItem Content="Stored fallback targets"/><ComboBoxItem Content="Stored direct targets"/><ComboBoxItem Content="Authored character catalogs"/><ComboBoxItem Content="Unique registry declarations"/>
+     <ComboBoxItem Content="Framed exact clips"/><ComboBoxItem Content="Unresolved clip frames"/><ComboBoxItem Content="Observed source matches"/><ComboBoxItem Content="Ambiguous start candidates"/><ComboBoxItem Content="Stored item/catalog links"/><ComboBoxItem Content="Stored fallback targets"/><ComboBoxItem Content="Stored direct targets"/><ComboBoxItem Content="Authored character catalogs"/><ComboBoxItem Content="Unique registry declarations"/><ComboBoxItem Content="Primary key matches"/><ComboBoxItem Content="Missing / ambiguous rig keys"/><ComboBoxItem Content="Unknown key metadata"/>
     </ComboBox>
     <Button x:Name="IndexRegistryRoles" Content="Resolve stored character catalogs" IsEnabled="False" Click="IndexRegistryRoles_Click" Margin="8,0,0,0"/>
+    <Button x:Name="IndexRigCompatibility" Content="Check associated rig keys" IsEnabled="False" Click="IndexRigCompatibility_Click" Margin="8,0,0,0"/>
     <TextBlock Text="Sort:" VerticalAlignment="Center" Margin="10,0,5,0"/>
     <ComboBox x:Name="BulkSort" Width="150" SelectedIndex="0" SelectionChanged="BulkFilterChanged" AutomationProperties.Name="Sort all cinematic results">
      <ComboBoxItem Content="Script order"/><ComboBoxItem Content="Stored action name"/><ComboBoxItem Content="Script role"/><ComboBoxItem Content="Clip ID"/>
@@ -38,6 +39,7 @@
     <DataGridTextColumn Header="RelativeTo role" Binding="{Binding RelativeTo}" Width="180"/>
     <DataGridTextColumn Header="Stored item / catalog" Binding="{Binding Character}" Width="130"/>
     <DataGridTextColumn x:Name="RegistryRoleColumn" Header="Stored registry / character catalog" Binding="{Binding RegistryLabel}" Width="240" Visibility="Collapsed"/>
+    <DataGridTextColumn x:Name="RigKeyColumn" Header="Primary key compatibility" Binding="{Binding RigKeyLabel}" Width="180" Visibility="Collapsed"/>
     <DataGridTextColumn x:Name="CinematicEvidenceColumn" Header="Clip / runtime evidence" Binding="{Binding EvidenceLabel}" Width="190" Visibility="Collapsed"/>
    </DataGrid.Columns>
   </DataGrid>

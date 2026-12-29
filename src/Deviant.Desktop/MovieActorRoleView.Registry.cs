@@ -28,8 +28,8 @@ public partial class MovieActorRoleView
         catch(Exception error){if(current==generation)RoleStatus.Text=$"Stored character catalog resolution unavailable: {error.Message}";}
         finally{candidate?.Dispose();active.Remove(work);if(current==generation){cancellation=null;UpdateButtons();}own.Dispose();}
     }
-    private void ReleaseRegistryRoles(){registryRoleIndex?.Dispose();registryRoleIndex=null;}
-    private void UpdateRegistryRoleButton(){if(IndexRegistryRoles is not null)IndexRegistryRoles.IsEnabled=bulkMode&&bulkIndex is not null&&snapshot is not null&&cancellation is null&&registryRoleIndex is null;}
+    private void ReleaseRegistryRoles(){ReleaseRigCompatibility();registryRoleIndex?.Dispose();registryRoleIndex=null;}
+    private void UpdateRegistryRoleButton(){if(IndexRegistryRoles is not null)IndexRegistryRoles.IsEnabled=bulkMode&&bulkIndex is not null&&snapshot is not null&&cancellation is null&&registryRoleIndex is null;UpdateRigCompatibilityButton();}
     private static bool RegistryMatches(CinematicRegistryRoleEvidence? r,string term)
     {
         if(r is null||term.Length==0)return false;
