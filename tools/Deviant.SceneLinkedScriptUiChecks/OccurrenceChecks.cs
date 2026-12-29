@@ -7,6 +7,9 @@ using Deviant.Core;
 using System.Reflection;
 using Deviant.Formats.Containers;
 using Deviant.Formats.Scenes;
+using Deviant.Formats.Narrative;
+using System.Buffers.Binary;
+using System.Text;
 
 internal static class OccurrenceChecks
 {
@@ -71,9 +74,9 @@ internal static class OccurrenceChecks
         object New(bool complete=true)=>Activator.CreateInstance(type,flags,null,[Id(0),rev,complete],null)!;
         var accept=type.GetMethod("Accept",flags)!;var finish=type.GetMethod("Finish",flags)!;
         SettledSceneCatalogEvidence Finish(object capture)=>(SettledSceneCatalogEvidence)finish.Invoke(capture,null)!;
-        ResourceIdentity Add(object capture,long owner,int entityId,int catalogRow,int catalogId,int companionRow,IReadOnlyList<ResourceIdentity> ancestors,Matrix4x4 local,Matrix4x4 world,bool valid=true)
+        ResourceIdentity Add(object capture,long owner,int entityId,int catalogRow,int catalogId,int companionRow,IReadOnlyList<ResourceIdentity> ancestors,Matrix4x4 local,Matrix4x4 world,bool valid=true,string? member=null)
         {
-            var instanceId=Id(owner,$"entity{entityId}");var node=Id(owner,$"node{entityId}");var extent=new DecodedExtent(Id(owner),0,8);
+            var instanceId=Id(owner,member??$"entity{entityId}");var node=Id(owner,$"node{entityId}");var extent=new DecodedExtent(Id(owner),0,8);
             var entity=new SceneEntityRecord(instanceId,2207,(uint)entityId,new(IdentifierNamespace.Native,entityId.ToString(),instanceId,2002),[],0,0,4,0,extent,new Dictionary<string,DecodedExtent>());
             var reference=new ResourceReference(IdentifierNamespace.Native,catalogId.ToString(),instanceId,3);
             var instance=new SceneCatalogInstance(instanceId,entity,"same name","same catalog label",reference,new Dictionary<string,DecodedExtent>{{"Catalog",extent}});
@@ -95,6 +98,66 @@ internal static class OccurrenceChecks
         check(Finish(capped) is {Capped:true,ScopeComplete:false,Candidates.Count:128},"optional capture cap keeps qualified prefix and unknown remainder");
         var branch=New(false);Add(branch,0,1,1,10,2,[],rootWorld,rootWorld);
         check(Finish(branch) is {ScopeComplete:false,Unresolved:0,Candidates.Count:1},"settled branch evidence never claims complete scene");
+        // A known authored path should survive unrelated catalog/terminal volume. The
+        // same unfiltered control intentionally exhausts both ordinary capture limits.
+        var groupId=Id(7);var gExtent=new DecodedExtent(groupId,30,8);
+        var localContext=new MovieAliasTargetContextEvidence(MovieAliasTargetContextStatus.Numeric,0,ValueOffset:30);
+        var mesh=new GameObjectRegistryObject(groupId,123,1,null,"root",gExtent,new(10,gExtent,gExtent),null);
+        var child=new GameObjectRegistryObject(groupId,123,2,null,"child",gExtent,null,null)
+        {AuthoredPathStatus=GameObjectAuthoredPathStatus.Qualified,AuthoredPath=new(1,localContext,gExtent,gExtent,
+            [new(11,2064,99,gExtent,gExtent,gExtent),new(12,2207,3,gExtent,gExtent,gExtent),new(13,2207,1,gExtent,gExtent,gExtent)])};
+        var group=new GameObjectRegistryGroup(groupId,rev,123,new("fixture",0,100,new string('a',64)),null,null,[mesh,child],true,[]);
+        var manifestRoot=new GameObjectSceneRoot(10,Id(1),Id(0),new("fixture",100,20,new string('a',64)),new("fixture.dep",20,20,new string('b',64)),new string('c',64));
+        var alias=new MovieAliasEntry(1,"child",1){NestedKey=new(MovieAliasNestedKeyStatus.Unique,2,1){Context=localContext}};
+        var link=new SceneScriptGameObjectLink(Id(8),rev,new string('a',64),0,new string('b',64),alias,GameObjectRegistryStatus.Unique,child,group,null,mesh,manifestRoot);
+        var targetManifest=SceneAuthoredCaptureManifest.Create([link],Id(0),rev)!;
+        object Target(SourceRevision current)=>Activator.CreateInstance(type,flags,null,[Id(0),current,true,targetManifest],null)!;
+        var targeted=Target(rev);
+        for(int i=0;i<130;i++)Add(targeted,0,100+i,1,10,2,[],rootWorld,rootWorld,member:$"dc-object/{100+i}/2207/{100+i}");
+        var ta=Add(targeted,0,1,1,10,2,[],rootWorld,rootWorld,member:"dc-object/1/2207/1");
+        var tb=Add(targeted,2,3,3,11,4,[ta],childLocal,childLocal*rootWorld,member:"dc-object/3/2207/3");
+        check(Finish(targeted) is {TargetedOnly:true,Capped:false,ScopeComplete:false,Candidates.Count:2},
+            "targeted filter bypasses 130 unrelated catalog occurrences before existing cap");
+        var duplicate=Target(rev);
+        Add(duplicate,0,1,1,10,2,[],rootWorld,rootWorld,member:"dc-object/1/2207/1");
+        Add(duplicate,0,1,1,10,2,[],rootWorld,rootWorld,member:"dc-object/400/2207/1");
+        check(Finish(duplicate) is {TargetedOnly:true,Candidates.Count:2},"targeted filter keeps distinct matching native ID occurrences for downstream ambiguity");
+        check(!Finish(Target(rev with{PhysicalSourceStamp="stale"})).TargetedOnly,"stale manifest ignored; normal capture fallback");
+
+        var genericTerminal=New();
+        var ga=Add(genericTerminal,0,1,1,10,2,[],rootWorld,rootWorld,member:"dc-object/1/2207/1");
+        var gb=Add(genericTerminal,2,3,3,11,4,[ga],childLocal,childLocal*rootWorld,member:"dc-object/3/2207/3");
+        void U32(byte[] bytes,int offset,uint value)=>BinaryPrimitives.WriteUInt32LittleEndian(bytes.AsSpan(offset),value);
+        void Tag(byte[] bytes,int offset,string tag)=>Encoding.ASCII.GetBytes(tag).CopyTo(bytes,offset);
+        var nodeBytes=new byte[196];U32(nodeBytes,0,1);Tag(nodeBytes,4,"NODE    ");U32(nodeBytes,12,5);
+        var words=SceneTransformMath.ToSource(Matrix4x4.Identity).Elements;
+        for(int j=0;j<16;j++){BinaryPrimitives.WriteSingleLittleEndian(nodeBytes.AsSpan(32+j*4),words[15-j]);BinaryPrimitives.WriteSingleLittleEndian(nodeBytes.AsSpan(96+j*4),words[15-j]);}
+        NativeObjectFrame Frame(int index,uint nativeType,uint nativeId,byte[] bytes,uint classes)=>new(Id(4,$"dc-object/{index}/{nativeType}/{nativeId}"),
+            index,nativeType,nativeId,new(Id(4),index*8,8),new(Id(4),100+index*300,13),new(Id(4),113+index*300,bytes.Length),[],bytes,0,0,0,classes);
+        var nodeFrame=Frame(0,2002,88,nodeBytes,1);
+        var files=new List<NativeObjectFrame>{nodeFrame};
+        for(int i=0;i<258;i++)
+        {
+            var bytes=new byte[94];U32(bytes,0,4);Tag(bytes,4,"COM_CONT");U32(bytes,12,6);Tag(bytes,20,"LOADCONT");U32(bytes,28,2);
+            Tag(bytes,32,"ENTITY  ");U32(bytes,40,7);U32(bytes,44,2002);U32(bytes,48,88);Tag(bytes,81,"TRANSFOR");U32(bytes,89,2);
+            files.Add(Frame(i+1,2064,i==257?99u:(uint)(1000+i),bytes,4));
+        }
+        var directory=new NativeObjectDirectoryDocument(Id(4),rev,new(Id(4),0,16),new(Id(4),100,100000),[],default,files.AsReadOnly(),null,default);
+        IReadOnlyList<SourceExtent> terminalExtents=[new("fixture",400,100,new string('d',64))];
+        var nodeRecord=new NodeRecordReader().Read(nodeFrame,rev,terminalExtents).Value!;
+        var graph=new SceneHierarchyBuilder().Build(directory,[nodeRecord]);
+        var nodeMap=graph.Nodes.ToDictionary(n=>n.Identity);
+        var resolver=new NativeReferenceResolver(directory);
+        var terminalAccept=type.GetMethod("AcceptTerminal",flags)!;
+        foreach(var frame in files.Skip(1))
+        {
+            terminalAccept.Invoke(targeted,[directory,frame,resolver,nodeMap,new[]{ta,tb},childLocal*rootWorld,terminalExtents,CancellationToken.None]);
+            terminalAccept.Invoke(genericTerminal,[directory,frame,resolver,nodeMap,new[]{ga,gb},childLocal*rootWorld,terminalExtents,CancellationToken.None]);
+        }
+        check(Finish(genericTerminal) is {TargetedOnly:false,AuthoredTerminalsCapped:true,AuthoredTerminals.Count:256},
+            "ordinary unfiltered terminal capture still uses old hard cap");
+        check(Finish(targeted) is {TargetedOnly:true,Capped:false,AuthoredTerminalsCapped:false,AuthoredTerminals.Count:1} targetResult&&
+            targetResult.AuthoredTerminals[0].NativeId==99,"targeted terminal retained after 257 unrelated transforms, no expanded admission");
         using var model=new RenderAssetSnapshot(rev,new Dictionary<string,RenderMesh>(),[],new Dictionary<ResourceIdentity,RenderMaterial>(),new(Vector3.Zero,Vector3.One),[],[],new(0,0,0,0,0,0),[],new AssetMemoryBudget());
         check(model.CatalogOccurrenceEvidence is null,"legacy, model, provisional and cached snapshots have no inferred catalog evidence");
     }

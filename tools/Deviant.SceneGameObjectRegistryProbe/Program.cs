@@ -182,6 +182,34 @@ var unsupportedGroup=projectionGroup with{Objects=[censusRoot,unsupportedChild]}
 Check(Census([CensusLink(unsupportedGroup,unsupportedChild)],captured) is {AuthoredTargets:1,UnsupportedTargets:1,VerifiedTargets:0},"unsupported exact authored type stays unverified");
 try{SceneStoredTargetCensusReader.Analyze([linkA],scene,rev,captured,[physical],token:new CancellationToken(true));throw new InvalidOperationException("census cancellation ignored");}
 catch(OperationCanceledException){Check(true,"pre-cancelled bulk census publishes no result");}
+var manifest=SceneAuthoredCaptureManifest.Create([linkA,repeatedAlias,foreignContext,rootLink],scene,rev)!;
+Check(manifest is {PrefixCount:2,TerminalCount:1,Partial:false}&&manifest.IncludesPrefix([first])&&
+    manifest.IncludesPrefix([first,second])&&manifest.IncludesTerminal([first,second],2064,12095),
+    "retained exact aliases deduplicate one typed capture manifest, shared prefixes");
+Check(!manifest.IncludesPrefix([new("fixture",20,"dc-object/2/2009/34333")])&&
+    !manifest.IncludesPrefix([new("fixture",20,"dc-object/2/2207/34334")])&&
+    !manifest.IncludesTerminal([first],2064,12095)&&!manifest.IncludesTerminal([first,second],2009,12095),
+    "capture manifest checks exact typed full prefix and terminal");
+var duplicateFirst=first with{MemberPath="dc-object/99/2207/34333"};
+Check(manifest.IncludesPrefix([duplicateFirst])&&manifest.IncludesTerminal([duplicateFirst,second],2064,12095),
+    "manifest filter preserves duplicate typed occurrences rather than selecting one");
+Check(!manifest.MatchesSource(scene,rev with{PhysicalSourceStamp="stale"})&&
+    !manifest.MatchesSource(new("fixture",21),rev)&&!manifest.IncludesPrefix([first with{IndexContentId="foreign"}]),
+    "manifest exact scene/source scope");
+Check(SceneAuthoredCaptureManifest.Create([foreignContext],scene,rev) is null&&
+    SceneAuthoredCaptureManifest.Create([linkA],new("fixture",21),rev) is null&&
+    SceneAuthoredCaptureManifest.Create([linkA],scene,rev with{PhysicalSourceStamp="stale"}) is null,
+    "no current qualified declaration yields no targeted preference");
+Check(SceneAuthoredCaptureManifest.Create([linkA],scene,rev,maximumPrefixes:1) is null,"manifest cannot retain incomplete ancestor chain");
+var extraChild=censusChild with{Guid=0x123456789abcdef0,AuthoredPath=censusChild.AuthoredPath! with{
+    Entries=[censusChild.AuthoredPath!.Entries[0] with{Id=12096},..censusChild.AuthoredPath.Entries.Skip(1)]}};
+var extraGroup=projectionGroup with{Objects=[censusRoot,censusChild,extraChild]};
+var limitedManifest=SceneAuthoredCaptureManifest.Create([CensusLink(extraGroup,censusChild),CensusLink(extraGroup,extraChild,2)],scene,rev,maximumTerminals:1)!;
+Check(limitedManifest is {PrefixCount:2,TerminalCount:1,Partial:true}&&limitedManifest.IncludesTerminal([first,second],2064,12095)&&
+    !limitedManifest.IncludesTerminal([first,second],2064,12096),"bounded manifest explicitly omits excess exact target without guessing");
+try{SceneAuthoredCaptureManifest.Create([linkA],scene,rev,new CancellationToken(true));throw new InvalidOperationException("manifest cancel ignored");}
+catch(OperationCanceledException){Check(true,"manifest precancellation publishes no preference");}
+Check(Census([linkA],captured with{TargetedOnly=true,ManifestPartial=true}).ManifestPartial,"bulk target census reports partial capture separately");
 var actor=Parse(Group(Entity(rootGuid,Catalog(component:0x02DCBF62),true))).Objects.Single();
 Check(actor.CharacterCatalog?.CatalogId==42&&actor.Catalog is null,"native GC_CHARACTER exact typed catalog distinct from scene GC_MESH");
 Check(Parse(Group(Entity(rootGuid,Catalog(duplicate:true,component:0x02DCBF62)))).Objects.Single().CharacterCatalog is null,"ambiguous character catalog rejected");

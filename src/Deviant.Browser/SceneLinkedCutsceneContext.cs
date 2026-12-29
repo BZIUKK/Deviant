@@ -23,25 +23,33 @@ public sealed record SceneLinkedCutsceneContext(ResourceIdentity SceneOwner,Sour
     public SceneLinkedCutsceneContext WithResident(ArchiveSnapshot snapshot,RenderAssetSnapshot? resident)
     {
         var context=this with{InspectedCatalogPlacements=null,FullCatalogScope=false};
-        if(new SourceRevision(snapshot.IndexContentId,snapshot.PhysicalSourceStamp)!=Revision||resident?.CatalogOccurrenceEvidence is not {} evidence||resident.Revision!=Revision||
-            evidence.Revision!=Revision||evidence.SceneOwner!=SceneOwner||resident.IncompletePreviewReason is not null||
+        if(resident?.CatalogOccurrenceEvidence is not {} evidence||evidence.TargetedOnly||
+            !HasCurrentEvidence(snapshot,resident,SceneOwner,Revision))return context;
+        return context with{InspectedCatalogPlacements=evidence.Candidates.Count,FullCatalogScope=evidence.ScopeComplete};
+    }
+
+    /// <summary>Reliable current resident evidence required by both exact target inspection
+    /// and the generic catalog summary. A targeted subset never becomes a generic scene count.</summary>
+    internal static bool HasCurrentEvidence(ArchiveSnapshot snapshot,RenderAssetSnapshot? resident,ResourceIdentity sceneOwner,SourceRevision revision)
+    {
+        if(new SourceRevision(snapshot.IndexContentId,snapshot.PhysicalSourceStamp)!=revision||resident?.CatalogOccurrenceEvidence is not {} evidence||resident.Revision!=revision||
+            evidence.Revision!=revision||evidence.SceneOwner!=sceneOwner||resident.IncompletePreviewReason is not null||
             evidence.Candidates.Count==0||evidence.Candidates.Count>128||
-            evidence.Candidates.Any(c=>c.SceneOwner!=SceneOwner||c.Revision!=Revision||!resident.SourceExtents.Contains(c.CatalogTableExtent)))return context;
+            evidence.Candidates.Any(c=>c.SceneOwner!=sceneOwner||c.Revision!=revision||!resident.SourceExtents.Contains(c.CatalogTableExtent)))return false;
         // Only reliable current metadata stamps; no resource reads, reload, or archive traversal.
-        // If a stamp cannot qualify, omit the optional count; scene-link identity still stands.
         try
         {
             var provider=new FileRevisionProvider();
-            if(!snapshot.IndexStamp.Reliable||provider.Capture(snapshot.IndexPath)!=snapshot.IndexStamp)return context;
+            if(!snapshot.IndexStamp.Reliable||provider.Capture(snapshot.IndexPath)!=snapshot.IndexStamp)return false;
             foreach(var relative in resident.SourceExtents.Select(e=>e.RelativeSource).Distinct(StringComparer.OrdinalIgnoreCase))
             {
                 var volumes=snapshot.Volumes.Where(v=>StringComparer.OrdinalIgnoreCase.Equals(v.RelativeName,relative)).Take(2).ToArray();
-                if(volumes.Length!=1||!volumes[0].Stamp.Reliable||provider.Capture(volumes[0].FilePath)!=volumes[0].Stamp)return context;
+                if(volumes.Length!=1||!volumes[0].Stamp.Reliable||provider.Capture(volumes[0].FilePath)!=volumes[0].Stamp)return false;
             }
-            return context with{InspectedCatalogPlacements=evidence.Candidates.Count,FullCatalogScope=evidence.ScopeComplete};
+            return true;
         }
-        catch(IOException){return context;}
-        catch(UnauthorizedAccessException){return context;}
+        catch(IOException){return false;}
+        catch(UnauthorizedAccessException){return false;}
     }
     private static string FriendlyName(string? name)
     {

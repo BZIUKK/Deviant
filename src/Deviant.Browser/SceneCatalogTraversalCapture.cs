@@ -13,6 +13,8 @@ public sealed record SettledSceneCatalogEvidence(ResourceIdentity SceneOwner,Sou
 {
     public IReadOnlyList<SceneAuthoredTerminalEvidence> AuthoredTerminals {get;init;}=[];
     public bool AuthoredTerminalsCapped {get;init;}
+    public bool TargetedOnly {get;init;}
+    public bool ManifestPartial {get;init;}
     public SceneCatalogOccurrenceMatches Find(uint catalogId,ResourceIdentity catalog)=>
         SceneCatalogOccurrenceLedger.Match(SceneOwner,Revision,catalogId,catalog,Candidates,ScopeComplete);
 }
@@ -20,11 +22,13 @@ public sealed record SettledSceneCatalogEvidence(ResourceIdentity SceneOwner,Sou
 /// <summary>Bounded capture of existing traversal receipts. Its compact rows share the already
 /// charged per-catalog graph reservation, paths and immutable source extents (no extra I/O or
 /// optional admission). The normal traversal remains authoritative and never depends on capture.</summary>
-internal sealed class SceneCatalogTraversalCapture(ResourceIdentity scene,SourceRevision revision,bool fullScope)
+internal sealed class SceneCatalogTraversalCapture(ResourceIdentity scene,SourceRevision revision,bool fullScope,SceneAuthoredCaptureManifest? manifest)
 {
+    internal SceneCatalogTraversalCapture(ResourceIdentity scene,SourceRevision revision,bool fullScope):this(scene,revision,fullScope,null){}
     internal const int MaximumCapture=128,MaximumTerminalCapture=256;
     // At most 256 compact rows, budgeted inside the existing 1 MiB graph bootstrap;
     // paths and physical extents are existing traversal arrays, not copied payloads.
+    private readonly SceneAuthoredCaptureManifest? target=manifest?.MatchesSource(scene,revision)==true?manifest:null;
     private readonly List<SceneAuthoredTerminalEvidence> terminals=[];
     private bool terminalsCapped;
     private readonly List<SceneCatalogOccurrence> rows=[];
@@ -36,6 +40,7 @@ internal sealed class SceneCatalogTraversalCapture(ResourceIdentity scene,Source
         Matrix4x4 world,Matrix4x4? containerWorld,IReadOnlyList<ResourceIdentity> path,ResourceIdentity catalog,ResourceIdentity companion,
         AssetRelationship? relationship,SourceExtent? table,string? verifiedTableSha=null)
     {
+        if(target is not null&&!target.IncludesPrefix(path))return;
         if(capped)return;
         if(rows.Count>=MaximumCapture){capped=true;return;}
         if(snapshot.IndexContentId!=revision.IndexContentId||snapshot.PhysicalSourceStamp!=revision.PhysicalSourceStamp||nodeExtent is null||nodeExtent.Container.Ordinal!=node.Ordinal||containerWorld is not {} local||relationship is null||!relationship.Evidence.Verified||relationship.Source!=node||
@@ -71,6 +76,7 @@ internal sealed class SceneCatalogTraversalCapture(ResourceIdentity scene,Source
         IReadOnlyDictionary<ResourceIdentity,SceneHierarchyNode> nodes,IReadOnlyList<ResourceIdentity> path,Matrix4x4 ownerWorld,
         IReadOnlyList<SourceExtent> extents,CancellationToken token)
     {
+        if(target is not null&&!target.IncludesTerminal(path,frame.NativeType,frame.NativeId))return;
         if(capped||terminalsCapped)return;
         if(terminals.Count>=MaximumTerminalCapture){terminalsCapped=true;return;}
         if(directory.Revision!=revision||path.Count is <1 or >SceneCatalogOccurrenceLedger.MaximumDepth||
@@ -80,6 +86,6 @@ internal sealed class SceneCatalogTraversalCapture(ResourceIdentity scene,Source
         if(result.Evidence is {} exact)terminals.Add(exact);
     }
     private static string Key(IEnumerable<ResourceIdentity> path)=>string.Concat(path.Select(p=>$"{p.Key.Length}:{p.Key}"));
-    internal SettledSceneCatalogEvidence Finish()=>new(scene,revision,Array.AsReadOnly(rows.ToArray()),fullScope&&!capped&&unresolved==0,unresolved,capped)
-        {AuthoredTerminals=Array.AsReadOnly(terminals.ToArray()),AuthoredTerminalsCapped=terminalsCapped};
+    internal SettledSceneCatalogEvidence Finish()=>new(scene,revision,Array.AsReadOnly(rows.ToArray()),target is null&&fullScope&&!capped&&unresolved==0,unresolved,capped)
+        {AuthoredTerminals=Array.AsReadOnly(terminals.ToArray()),AuthoredTerminalsCapped=terminalsCapped,TargetedOnly=target is not null,ManifestPartial=target?.Partial==true};
 }

@@ -9,7 +9,7 @@ namespace Deviant.Browser;
 /// A missing current scene witness is explicitly unknown; partial totals cover only checked references.</summary>
 public sealed record SceneStoredTargetCensus(int ReferenceCount,int CheckedReferences,int DistinctDeclarations,
     int AuthoredTargets,int NoAuthoredPath,int Malformed,int Ambiguous,int UnqualifiedReferences,
-    int? VerifiedTargets,int UnsupportedTargets,bool Partial,string? Notice=null)
+    int? VerifiedTargets,int UnsupportedTargets,bool Partial,string? Notice=null,bool ManifestPartial=false)
 {
     public string DisplayText
     {
@@ -24,6 +24,7 @@ public sealed record SceneStoredTargetCensus(int ReferenceCount,int CheckedRefer
                 (Malformed+Ambiguous>0?$" {Malformed+Ambiguous:N0} malformed or ambiguous declarations.":"")+
                 (UnsupportedTargets>0?$" {UnsupportedTargets:N0} unsupported authored targets.":"");
             return $"{ReferenceCount:N0} stored script references. {AuthoredTargets:N0} distinct known authored targets{scope}."+verified+uncertain+
+                (ManifestPartial?" Authored capture manifest partial.":"")+
                 " Select a script to find its cutscenes. Runtime activation and actor placement unverified.";
         }
     }
@@ -52,7 +53,7 @@ public static class SceneStoredTargetCensusReader
         {
             using var scratch=budget.Reserve(checked(64L*1024+Math.Min(links.Count,MaximumTargets)*1024L),"stored script target census scratch");
             bool Current()=>resident?.CatalogOccurrenceEvidence is {} evidence&&!evidence.Capped&&!evidence.AuthoredTerminalsCapped&&
-                new SceneLinkedCutsceneContext(scene.SourceContainer,scene.Revision,"Selected scene").WithResident(snapshot,resident).InspectedCatalogPlacements is not null;
+                SceneLinkedCutsceneContext.HasCurrentEvidence(snapshot,resident,scene.SourceContainer,scene.Revision);
             var current=Current();
             var result=Analyze(links,scene.SourceContainer,scene.Revision,current?resident!.CatalogOccurrenceEvidence:null,
                 current?resident!.SourceExtents:null,token:token);
@@ -118,9 +119,26 @@ public static class SceneStoredTargetCensusReader
         }
         token.ThrowIfCancellationRequested();
         return new(links.Count,checkedReferences,distinct,authored,absent,malformed,ambiguous,unqualified,
-            observed?verified:null,unsupported,checkedReferences!=links.Count||distinct!=candidates.Count);
+            observed?verified:null,unsupported,checkedReferences!=links.Count||distinct!=candidates.Count,ManifestPartial:observed&&evidence!.ManifestPartial);
     }
 
+    internal static bool TryAuthoredCapturePath(SceneScriptGameObjectLink link,ResourceIdentity scene,SourceRevision revision,
+        out GameObjectAuthoredPath? authored)
+    {
+        authored=null;
+        if(!TryKey(link,scene,revision,out _)||link.Group is not {Complete:true} group||link.RootDeclaration is not {} mesh||
+            !group.Objects.Contains(mesh)||link.Declaration is not {AuthoredPathStatus:GameObjectAuthoredPathStatus.Qualified,AuthoredPath:{} path}||
+            path.Context.Identifier!=0||path.Context.ValueOffset is null||
+            !(path.Context.Status==MovieAliasTargetContextStatus.Numeric||path.Context.Status==MovieAliasTargetContextStatus.Text&&path.Context.StoredText=="")||
+            path.Entries.Count is <2 or >GameObjectRegistryReader.MaximumAuthoredPathEntries||
+            path.Entries[0].Type!=2064||path.Entries[0].Id==0||path.Entries.Skip(1).Any(e=>e.Type!=2207||e.Id==0)||
+            path.Entries.Select(e=>e.Guid).Distinct().Count()!=path.Entries.Count||
+            path.MeshGuidExtent.Length!=8||!WithinGroup(path.MeshGuidExtent)||!WithinGroup(path.ArrayExtent)||
+            path.Entries.Any(e=>e.Guid==0||e.GuidExtent.Length!=8||e.TypeExtent.Length is not(1 or 2 or 4 or 8)||
+                e.IdExtent.Length is not(1 or 2 or 4 or 8)||!WithinGroup(e.GuidExtent)||!WithinGroup(e.TypeExtent)||!WithinGroup(e.IdExtent)))return false;
+        authored=path;return true;
+        bool WithinGroup(DecodedExtent extent)=>extent.Container==group.Identity&&extent.Offset>=27&&extent.Length>0&&extent.Offset<=group.Source.Length-extent.Length;
+    }
     private static bool TryKey(SceneScriptGameObjectLink link,ResourceIdentity scene,SourceRevision revision,out Key? key)
     {
         key=null;

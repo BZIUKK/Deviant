@@ -13,33 +13,62 @@ using Deviant.Formats.Scenes;
 internal static class AuthoredPathChecks
 {
     const BindingFlags Private=BindingFlags.Instance|BindingFlags.NonPublic;
-    internal static async Task RunAsync(ArchiveSnapshot snapshot,AssetMemoryBudget budget,SettledSceneCatalogEvidence evidence,SceneLoadedSection section,RenderAssetSnapshot resident,
+    internal sealed record Prepared(GameObjectRegistryGroup Group,SceneGameObjectRegistryIndex Registry,GameObjectSceneRoot Root,
+        SceneScriptGameObjectLink Link,SceneAuthoredCaptureManifest Manifest,IDisposable Reservation):IDisposable
+    {
+        public void Dispose(){Registry.Dispose();Reservation.Dispose();}
+    }
+    internal static async Task<Prepared> PrepareAsync(ArchiveSnapshot snapshot,AssetMemoryBudget budget,SceneLoadedSection section,
         CancellationToken token,Action<bool,string> check)
     {
         const ulong childGuid=0x3083530B5E2BA5C6,rootGuid=0x674236051278EB15;
-        long before=budget.UsedBytes;
-        var id=new ResourceIdentity(snapshot.IndexContentId,516);
-        var row=snapshot.RequireRecord(516);
+        var rev=section.Result.Revision;
+        var id=new ResourceIdentity(snapshot.IndexContentId,516);var row=snapshot.RequireRecord(516);
         check(row.Type==19000&&row.Id==6828,"exact admitted authored group");
         var resolver=new ArchiveResourceResolver(snapshot);
+        GameObjectRegistryGroup group;
         using(var scratch=budget.Reserve(row.StoredSize*2+GameObjectRegistryReader.MaximumGroupDecodeBytes,"authored path fixture decode"))
-        using(var registry=(SceneGameObjectRegistryIndex)Activator.CreateInstance(typeof(SceneGameObjectRegistryIndex),Private,null,[snapshot,budget],null)!)
         {
             var raw=await resolver.ReadAsync(id,0,checked((int)row.StoredSize),token);
-            var group=GameObjectRegistryReader.ReadGroup(raw,id,evidence.Revision,row.Id,new(row.VolumeName,row.Offset,row.StoredSize),token);
-            var child=group.Objects.Single(o=>o.Guid==childGuid);
-            check(group.Source.PayloadSha256=="6110aebdcaf0ba1363de1f5501bc5f006ab370d05c32fe75a561d425b31f149e"&&
-                child.AuthoredPath is {MeshGuid:rootGuid,Entries.Count:3} path&&child.AuthoredPathStatus==GameObjectAuthoredPathStatus.Qualified&&
-                path.Entries.Select(e=>(e.Type,e.Id)).SequenceEqual(new (uint,uint)[]{(2064,12095),(2207,34332),(2207,34333)}),
-                "actual complete authored uppercase path in exact group");
-            // The production root resolver is deliberately restricted to the previously qualified native 2667.
-            // It checks the dependency sidecar and exact root COM_CONT table via normal source admission.
+            group=GameObjectRegistryReader.ReadGroup(raw,id,rev,row.Id,new(row.VolumeName,row.Offset,row.StoredSize),token);
+        }
+        var child=group.Objects.Single(o=>o.Guid==childGuid);
+        check(group.Source.PayloadSha256=="6110aebdcaf0ba1363de1f5501bc5f006ab370d05c32fe75a561d425b31f149e"&&
+            child.AuthoredPath is {MeshGuid:rootGuid,Entries.Count:3} path&&child.AuthoredPathStatus==GameObjectAuthoredPathStatus.Qualified&&
+            path.Entries.Select(e=>(e.Type,e.Id)).SequenceEqual(new (uint,uint)[]{(2064,12095),(2207,34332),(2207,34333)}),
+            "actual complete authored uppercase path in exact group");
+        var retained=budget.Reserve(checked(64L*1024+group.Objects.Count*1024L),"retained authored fixture");
+        var registry=(SceneGameObjectRegistryIndex)Activator.CreateInstance(typeof(SceneGameObjectRegistryIndex),Private,null,[snapshot,budget],null)!;
+        try
+        {
+            // The production root resolver is restricted to the same already qualified native 2667.
             var bind=typeof(SceneGameObjectRegistryIndex).GetMethod("BindSceneRootsAsync",Private)!;
             await (Task)bind.Invoke(registry,[new HashSet<uint>{2667},resolver,token])!;
             var roots=(Dictionary<uint,GameObjectSceneRoot>)typeof(SceneGameObjectRegistryIndex).GetField("sceneRoots",Private)!.GetValue(registry)!;
             var root=roots.Single().Value;
             check(root.Catalog.Ordinal==64904&&root.Scene.Ordinal==64905&&root.CatalogId==2667,"actual independently verified exact registry mesh root");
             registry.EnsureCurrent(snapshot);
+            var declaration=group.Objects.Single(o=>o.Guid==rootGuid);
+            // Fixture envelope of previously qualified alias; no new script/collection reads.
+            var alias=new MovieAliasEntry(1,"FunFairCycloA - Alias",1){NestedKey=new(MovieAliasNestedKeyStatus.Unique,childGuid,1)
+                {Context=new(MovieAliasTargetContextStatus.Text,0,"",1)}};
+            var link=new SceneScriptGameObjectLink(new(snapshot.IndexContentId,232170),rev,new string('a',64),0,new string('b',64),
+                alias,GameObjectRegistryStatus.Unique,child,group,null,declaration,root);
+            var manifest=SceneAuthoredCaptureManifest.Create([link],root.Scene,rev,token)!;
+            check(manifest is {PrefixCount:2,TerminalCount:1,Partial:false},"actual current manifest built before fresh scene traversal");
+            return new(group,registry,root,link,manifest,retained);
+        }
+        catch{registry.Dispose();retained.Dispose();throw;}
+    }
+
+    internal static async Task RunAsync(ArchiveSnapshot snapshot,AssetMemoryBudget budget,SettledSceneCatalogEvidence evidence,SceneLoadedSection section,RenderAssetSnapshot resident,
+        Prepared prepared,CancellationToken token,Action<bool,string> check)
+    {
+        const ulong childGuid=0x3083530B5E2BA5C6;
+        long before=budget.UsedBytes;
+        var group=prepared.Group;var registry=prepared.Registry;var root=prepared.Root;var link=prepared.Link;
+        var child=link.Declaration!;var alias=link.Alias;
+        {
             using var source=await NativeContainerLease.OpenMetadataAsync(snapshot,new(snapshot.IndexContentId,64909),budget,token,true);
             var directory=source.Directory;
             var records=directory.Objects.Where(f=>f.NativeType==NodeRecordReader.NativeType)
@@ -72,16 +101,10 @@ internal static class AuthoredPathChecks
             var compact=SceneAuthoredPathProjection.Project(group,childGuid,root,evidence,token);
             check(compact is {Status:SceneAuthoredPathStatus.QualifiedObservedPath,Receipt:{} projection}&&
                 projection.StoredWorld==actual.Receipt!.StoredWorld&&projection.Terminal==terminal.Identity&&projection.Node==node.Identity&&
-                projection.TerminalExtents.All(e=>resident.SourceExtents.Contains(e))&&!evidence.AuthoredTerminalsCapped,
+                projection.TerminalExtents.All(e=>resident.SourceExtents.Contains(e))&&!evidence.AuthoredTerminalsCapped&&
+                evidence.TargetedOnly&&!evidence.ManifestPartial&&evidence.AuthoredTerminals.Count==1,
                 "actual compact retained terminal reproduces exact direct proof without reread");
             Console.WriteLine($"AUTHORED TERMINALS count={evidence.AuthoredTerminals.Count} capped={evidence.AuthoredTerminalsCapped}");
-            // The exact registry group/root are real; the selected-link envelope below is a
-            // fixture of the previously qualified child alias. Do not reopen its script/collection.
-            var declaration=group.Objects.Single(o=>o.Guid==rootGuid);
-            var alias=new MovieAliasEntry(1,"FunFairCycloA - Alias",1){NestedKey=new(MovieAliasNestedKeyStatus.Unique,childGuid,1)
-                {Context=new(MovieAliasTargetContextStatus.Text,0,"",1)}};
-            var link=new SceneScriptGameObjectLink(new(snapshot.IndexContentId,232170),evidence.Revision,new string('a',64),0,new string('b',64),
-                alias,GameObjectRegistryStatus.Unique,child,group,null,declaration,root);
             var presentation=SceneStoredTargetPresentation.Create(link,section,snapshot,resident);
             check(presentation.Text.StartsWith("Stored script target found in this loaded view.")&&presentation.Text.Contains("(0, 0, 75)")&&
                 presentation.Text.Contains("Runtime activation and actor placement unverified."),"actual friendly target inspector without runtime placement claim");
@@ -137,6 +160,11 @@ internal static class AuthoredPathChecks
                 view.LinkedScriptBudgetProvider=()=>budget;
                 Set("session",new RetainedSectionFixture(snapshot,section));Set("section",section);
                 Set("linkedIndex",registry);Set("linkedRows",retainedLinks);
+                // A normal load only asks the existing retained index for this manifest.
+                typeof(SceneGameObjectRegistryIndex).GetField("linksByScene",Private)!.SetValue(registry,
+                    new Dictionary<ResourceIdentity,SceneScriptGameObjectLink[]>{{root.Scene,retainedLinks}});
+                var built=await (Task<SceneAuthoredCaptureManifest?>)type.GetMethod("BuildAuthoredCaptureManifestAsync",Private)!.Invoke(view,[section,token])!;
+                check(built is {PrefixCount:2,TerminalCount:1,Partial:false},"hidden current retained registry creates targeted manifest without loading scene");
                 try
                 {
                     Queue();await Pending();

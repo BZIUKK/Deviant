@@ -268,6 +268,9 @@ public partial class SceneView
         try
         {
             await CancelStoredTargetCensusAsync();
+            var manifest=await BuildAuthoredCaptureManifestAsync(request.Section,cancellation.Token);
+            cancellation.Token.ThrowIfCancellationRequested();
+            request=request with{AuthoredCaptureManifest=manifest};
             if (BackgroundDrainProvider is { } drain) await drain(cancellation.Token);
             // Whole-scene bounds are derived from the source. The first request
             // uses provisional bounds, subsequent requests carry the actual bounds.
@@ -354,7 +357,7 @@ public partial class SceneView
             UpdateRenderedCount();
             if (SceneViewport.SelectedMeshes.Count > 0) SelectMeshes(SceneViewport.SelectedMeshes);
             else Advanced.Text = FormatCoverage(renderSnapshot) + "\n" + FormatIssues(renderSnapshot.Issues.Concat(SceneViewport.RendererIssues));
-            lastSuccessfulSceneRenderRequest = request with { ContinueLargeLoadAsync = null };
+            lastSuccessfulSceneRenderRequest = request with { ContinueLargeLoadAsync = null, AuthoredCaptureManifest = null };
             lastSuccessfulRenderBudget = renderSnapshot.MemoryBudget;
             if (renderSnapshot.HasSkippedGeometry)
             {

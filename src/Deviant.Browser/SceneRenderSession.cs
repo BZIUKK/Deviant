@@ -462,7 +462,8 @@ public sealed class SceneRenderSession : IAsyncDisposable
         var hierarchy = new Dictionary<string, RenderHierarchyNode>(StringComparer.Ordinal);
         var work = new List<ContainerMetadata>();
         var traversedContainers = 0; var catalogInstanceCount = 0;
-        var catalogCapture = new SceneCatalogTraversalCapture(section.SourceContainer, Revision, request.Scope == SceneRenderScope.Scene);
+        var catalogCapture = new SceneCatalogTraversalCapture(section.SourceContainer, Revision, request.Scope == SceneRenderScope.Scene,
+            boundsOnly ? null : request.AuthoredCaptureManifest);
         catalogCapture.Unknown(section.Objects.Count(frame => frame.NativeType == SceneCatalogInstanceReader.NativeType) - section.CatalogInstances.Count);
         async Task CheckCatalogLimitAsync()
         {

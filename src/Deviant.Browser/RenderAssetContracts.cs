@@ -105,6 +105,8 @@ public sealed record SceneRenderRequest(SceneLoadedSection Section, ResourceIden
     public bool AllowLargeData { get; init; }
     /// <summary>Optional foreground approval for a resumable in-place large scene load.</summary>
     public Func<string, CancellationToken, Task<bool>>? ContinueLargeLoadAsync { get; init; }
+    /// <summary>Optional current retained authored capture filter. Never changes geometry, cache identity, or source loading.</summary>
+    public SceneAuthoredCaptureManifest? AuthoredCaptureManifest { get; init; }
 }
 
 /// <summary>A shared geometry/material result retained while scene or individual-model views use it.</summary>

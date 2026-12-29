@@ -23,7 +23,8 @@ public sealed record SceneStoredTargetPresentation(string Text,string? RenderTre
         {
             // The existing scene-context gate checks current, reliable index and volume stamps
             // and requires exact resident catalog source extents, without reading any payload.
-            if(SceneLinkedCutsceneContext.Create(link,section,snapshot,resident).InspectedCatalogPlacements is null)return Unknown;
+            var context=SceneLinkedCutsceneContext.Create(link,section,snapshot);
+            if(!SceneLinkedCutsceneContext.HasCurrentEvidence(snapshot,resident,context.SceneOwner,context.Revision))return Unknown;
             var result=SceneAuthoredPathProjection.Project(group,child.Guid,root,evidence);
             if(result.Receipt is not {} receipt||receipt.TerminalExtents.Any(e=>!resident.SourceExtents.Contains(e)))return Unknown;
             var expectedKey=string.Join(">",receipt.InstancePath.Select(i=>i.Key).Append(receipt.Node.Key));

@@ -105,6 +105,28 @@ public partial class SceneView
         catch(Exception error){linkedIndex.Dispose();linkedIndex=null;linkedCensus=null;LinkedScriptStatus.Text=$"Stored link index invalidated: {error.Message}";}
         UpdateLinkedButtons();
     }
+    private async Task<SceneAuthoredCaptureManifest?> BuildAuthoredCaptureManifestAsync(SceneLoadedSection currentSection,
+        CancellationToken token)
+    {
+        if(linkedIndex is not {} index||session is not {} currentSession||currentSection.Result.Value is not {} document||
+            !ReferenceEquals(section,currentSection))return null;
+        try
+        {
+            index.EnsureCurrent(currentSession.Snapshot);
+            var links=linkedRows;
+            if(links.Count==0)return null;
+            var budget=LinkedScriptBudgetProvider?.Invoke()??CurrentRenderSnapshot?.MemoryBudget??new AssetMemoryBudget();
+            using var scratch=budget.Reserve(256L*1024,"authored capture manifest scratch");
+            var manifest=await Task.Run(()=>SceneAuthoredCaptureManifest.Create(links,document.SourceContainer,document.Revision,token),token);
+            token.ThrowIfCancellationRequested();
+            if(!ReferenceEquals(index,linkedIndex)||!ReferenceEquals(currentSession,session)||!ReferenceEquals(section,currentSection)||
+                !ReferenceEquals(links,linkedRows))return null;
+            index.EnsureCurrent(currentSession.Snapshot);
+            return manifest;
+        }
+        catch(OperationCanceledException){throw;}
+        catch(Exception){return null;} // Optional metadata preference must never prevent the normal scene load.
+    }
     private void CancelStoredTargetCensus()
     {
         storedTargetCensusGeneration++;

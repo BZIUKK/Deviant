@@ -268,9 +268,19 @@ internal static class Program
             var section=await scenes.LoadAsync(new(archive.IndexContentId,ordinal),sceneToken);
             var branch=section.Result.Value!.CatalogInstances.First();
             Console.WriteLine($"SCENE {ordinal} {section.Descriptor.Label} {branch.CatalogName}");
+            using var authoredFixture=authoredPath?await AuthoredPathChecks.PrepareAsync(archive,budget,section,sceneToken,Check):null;
             phase="geometry";
-            using var rendered=await renderer.LoadAsync(new(section,branch.Identity,new GeometryBounds(new(-1),new(1)),!catalogEvidenceOnly&&(sweep||ordinal==124463)?SceneRenderScope.Scene:SceneRenderScope.Branch)
-                {AllowLargeData=true,MaximumPreviewDimension=64},token:sceneToken);
+            var renderRequest=new SceneRenderRequest(section,branch.Identity,new GeometryBounds(new(-1),new(1)),
+                !catalogEvidenceOnly&&(sweep||ordinal==124463)?SceneRenderScope.Scene:SceneRenderScope.Branch)
+                {AllowLargeData=true,MaximumPreviewDimension=64,AuthoredCaptureManifest=authoredFixture?.Manifest};
+            if(authoredFixture is not null)
+            {
+                var key=typeof(SceneRenderSession).GetMethod("CreatePreparedKey",BindingFlags.Static|BindingFlags.NonPublic)!;
+                Check(Equals(key.Invoke(null,[renderRequest,section.Result.Revision]),
+                    key.Invoke(null,[renderRequest with{AuthoredCaptureManifest=null},section.Result.Revision])),
+                    "targeted preference does not change prepared scene cache key");
+            }
+            using var rendered=await renderer.LoadAsync(renderRequest,token:sceneToken);
             Console.WriteLine($"SCENE {ordinal} meshes={rendered.Meshes.Count} occurrences={rendered.Occurrences.Count} materials={rendered.Materials.Count} issues={rendered.Issues.Count}");
             if(catalogEvidenceOnly)
             {
@@ -288,10 +298,13 @@ internal static class Program
                 var actualChild=evidence.Candidates.Single(r=>r.InstancePath.Count==2&&r.CatalogId==2664&&r.Catalog.Ordinal==64908&&r.Companion.Ordinal==64909&&r.Node.MemberPath=="dc-object/2/2002/394757");
                 Check(actualChild.InstancePath[0]==actualRoot.InstancePath[0]&&actualChild.InstancePath[1].MemberPath=="dc-object/4/2207/34332"&&actualChild.InstancePath[1].Ordinal==actualRoot.Companion.Ordinal&&actualChild.Node.Ordinal==actualRoot.Companion.Ordinal,"actual exact nested ENTCATLG catalog and NODE witness, not inferred from mesh or names");
                 Check(rendered.Occurrences.Count==435&&rendered.Meshes.Count==435&&rendered.Materials.Count==24,"actual existing healthy branch renderer output unchanged");
-                if(authoredPath)await AuthoredPathChecks.RunAsync(archive,budget,evidence,section,rendered,sceneToken,Check);
+                if(authoredFixture is not null)await AuthoredPathChecks.RunAsync(archive,budget,evidence,section,rendered,authoredFixture,sceneToken,Check);
                 var linkedContext=new SceneLinkedCutsceneContext(evidence.SceneOwner,evidence.Revision,section.Descriptor.Label);
                 var inspected=linkedContext.WithResident(archive,rendered);
-                Check(inspected.InspectedCatalogPlacements==2&&!inspected.FullCatalogScope&&inspected.DisplayText.Contains("Fun Fair Cyclo. Actor placement unverified. 2 stored catalog placements inspected in the loaded view."),"actual settled resident adds only friendly typed catalog count; actor placement remains unverified");
+                if(authoredFixture is null)
+    Check(inspected.InspectedCatalogPlacements==2&&!inspected.FullCatalogScope&&inspected.DisplayText.Contains("Fun Fair Cyclo. Actor placement unverified. 2 stored catalog placements inspected in the loaded view."),"actual settled resident adds only friendly typed catalog count; actor placement remains unverified");
+                else Check(evidence.TargetedOnly&&inspected.InspectedCatalogPlacements is null&&!inspected.FullCatalogScope,
+                    "targeted subset never claims generic catalog count or full scene scope");
                 Check(inspected.WithResident(archive,null).InspectedCatalogPlacements is null&&inspected.WithResident(archive with{PhysicalSourceStamp="stale"},rendered).InspectedCatalogPlacements is null,"missing resident and foreign revision discard optional placement count");
                 Console.WriteLine($"OCCURRENCE RESULT count={evidence.Candidates.Count} nested={evidence.Candidates.Count(r=>r.InstancePath.Count>1)} unresolved={evidence.Unresolved} capped={evidence.Capped}; scene geometry={rendered.Occurrences.Count}");
                 continue;
