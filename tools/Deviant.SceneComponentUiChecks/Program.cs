@@ -51,6 +51,62 @@ internal static class Program
                     details.Text.Contains("PEMITINS") && details.Text.Contains("2220/40038") &&
                     details.Text.Contains("Unknown subclass bytes"),"actual selected node shows typed native component and extent");
                 Check(status.Text.Contains(emitter.Key) && !details.Text.Contains("CHASE_CARS"),"exact selected node identity; no unlinked script names");
+                var toggle=Control<CheckBox>("ShowComponentArrows");
+                var arrowStatus=Control<TextBlock>("ComponentArrowStatus");
+                Check(toggle.IsChecked==false,"debug arrows default off");
+                toggle.IsChecked=true;
+                Check(arrowStatus.Text.Contains("Load the scene"),"structure-only viewport does not fabricate visible arrows");
+                toggle.IsChecked=false;
+                var sourceArrows=SceneComponentSpatialProjection.Build(section,new SceneComponentInspector(section),emitter).Edges;
+                var camera=new HelixToolkit.Wpf.SharpDX.PerspectiveCamera
+                {
+                    Position=new(-15,500,-105),LookDirection=new(0,-500,0),UpDirection=new(0,0,-1),
+                    NearPlaneDistance=.1,FarPlaneDistance=10000,FieldOfView=45
+                };
+                var size=new Size(800,600);
+                var matrix=HelixToolkit.Wpf.SharpDX.CameraExtensions.GetViewProjectionMatrix3D(camera,size.Width/size.Height);
+                var projected=SceneReferenceArrowOverlay.Project(sourceArrows,matrix,size);
+                Check(projected.Count==3 && projected.All(a=>a.From!=a.To && a.Tip==a.To) &&
+                    projected.Select(a=>a.Color).Distinct().Count()==3,"real CYCLO references project to directed, labeled and differently colored arrows");
+                camera.Position=new(-30,500,-105);
+                var moved=SceneReferenceArrowOverlay.Project(sourceArrows,HelixToolkit.Wpf.SharpDX.CameraExtensions.GetViewProjectionMatrix3D(camera,size.Width/size.Height),size);
+                Check(moved.Count==3 && moved[0].From!=projected[0].From,"camera change projects arrows again");
+                Check(SceneReferenceArrowOverlay.Project([..sourceArrows,sourceArrows[0]],matrix,size).Count==3,"duplicate exact source edge draws once");
+                camera.LookDirection=new(0,500,0);
+                Check(SceneReferenceArrowOverlay.Project(sourceArrows,HelixToolkit.Wpf.SharpDX.CameraExtensions.GetViewProjectionMatrix3D(camera,size.Width/size.Height),size).Count==0,"behind-camera arrows omitted");
+                camera.Position=new(10000,500,-105);camera.LookDirection=new(0,-500,0);
+                Check(SceneReferenceArrowOverlay.Project(sourceArrows,HelixToolkit.Wpf.SharpDX.CameraExtensions.GetViewProjectionMatrix3D(camera,size.Width/size.Height),size).Count==0,"offscreen endpoints omitted");
+                var overlay=new SceneReferenceArrowOverlay();
+                overlay.Update(sourceArrows,matrix,size);
+                overlay.Measure(size);overlay.Arrange(new Rect(size));overlay.UpdateLayout();
+                await Dispatcher.CurrentDispatcher.InvokeAsync(()=>{},DispatcherPriority.Render);
+                var raster=new RenderTargetBitmap(800,600,96,96,PixelFormats.Pbgra32);raster.Render(overlay);
+                Check(overlay.ProjectedCount==3 && !overlay.IsHitTestVisible,"real projected debug visual is non-hit-testable");
+                var rasterBytes=new byte[800*600*4];raster.CopyPixels(rasterBytes,800*4,0);
+                Check(Enumerable.Range(0,800*600).Count(i=>rasterBytes[i*4+3]>0)>100,"directed arrow visual actually rasterizes");
+                if(args.Length>1)
+                {
+                    var encoder=new PngBitmapEncoder();encoder.Frames.Add(BitmapFrame.Create(raster));
+                    using var file=File.Open(Path.Combine(args[1],"Reference-Arrows-Projection.png"),FileMode.CreateNew);
+                    encoder.Save(file);
+                }
+                overlay.Clear();Check(overlay.ProjectedCount==0,"overlay clear removes all arrows");
+                // Keep actual section and reference data; only the preview-admission state is synthetic.
+                // This exercises real SceneView/AssetViewport toggle and clear paths without starting DX.
+                var viewport=Control<AssetViewport>("SceneViewport");
+                var layer=(SceneReferenceArrowOverlay)viewport.FindName("ReferenceArrowLayer");
+                var arrowField=typeof(AssetViewport).GetField("referenceArrows",BindingFlags.NonPublic|BindingFlags.Instance)!;
+                IReadOnlyList<SceneReferenceArrow> LayerEdges()=>(IReadOnlyList<SceneReferenceArrow>)arrowField.GetValue(viewport)!;
+                var renderField=typeof(SceneView).GetField("renderSnapshot",BindingFlags.NonPublic|BindingFlags.Instance)!;
+                var admission=new RenderAssetSnapshot(section.Revision,new Dictionary<string,RenderMesh>(),[],
+                    new Dictionary<ResourceIdentity,RenderMaterial>(),new(System.Numerics.Vector3.Zero,System.Numerics.Vector3.One),
+                    [],[],new(0,0,0,0,0,0),source.Result.Extents,new AssetMemoryBudget());
+                renderField.SetValue(view,admission);
+                toggle.IsChecked=true;
+                Check(layer.Visibility==Visibility.Visible && LayerEdges().Count==3 && LayerEdges().All(e=>e.SourceNode==emitter),"real view toggle admits only exact selected-source arrows");
+                toggle.IsChecked=false;
+                Check(layer.Visibility==Visibility.Collapsed && LayerEdges().Count==0,"turning toggle off clears viewport layer");
+                toggle.IsChecked=true;
                 var particle=resolved.Items.Cast<object>().Single(r=>r.ToString()!.Contains("Particle"));
                 Check(particle.ToString()!.Contains("2019/8571") && particle.ToString()!.Contains("Unique"),"actual resolved particle edge shown");
                 Check(unresolved.Items.Cast<object>().Any(r=>r.ToString()!.Contains("No reference stored")),"unresolved/absent refs remain separate");
@@ -80,14 +136,22 @@ internal static class Program
                 await view.SelectResourceAsync(transform,token);
                 Check(details.Text.Contains("TRANSFOR") && details.Text.Contains("Raw transform flag") &&
                     details.Text.StartsWith("TRANSFOR v2  (2064/15386)",StringComparison.Ordinal) && cards.Items.Count==1 && !resolved.Items.Cast<object>().Any(r=>r.ToString()!.Contains("Particle")),"selection replaces all prior component details");
+                Check(LayerEdges().Count>0 && LayerEdges().All(e=>e.SourceNode==transform),"selection replaces prior arrow endpoints with the new source only");
                 try {await view.SelectResourceAsync(emitter,new CancellationToken(true));throw new InvalidOperationException("Cancellation not honored");}
                 catch(OperationCanceledException){Check(view.SelectedIdentity==transform && details.Text.Contains("TRANSFOR"),"cancelled selection does not publish stale cards");}
                 var unbound=section.Hierarchy.Nodes.Single(n=>!source.EntitiesByNode.ContainsKey(n.Identity)).Identity;
                 await view.SelectResourceAsync(unbound,token);
                 Check(cards.Items.Count==0 && resolved.Items.Count==0 && unresolved.Items.Count==0 && details.Text=="" &&
                     status.Text.Contains("No associated native entities"),"unbound node clears previous inspector");
+                Check(LayerEdges().Count==0 && layer.Visibility==Visibility.Collapsed,"unbound selection clears viewport arrows");
                 await view.SelectResourceAsync(emitter,token);
+                Check(LayerEdges().Count==3,"reselected exact source shows arrows");
+                typeof(SceneView).GetMethod("Cancel_Click",BindingFlags.NonPublic|BindingFlags.Instance)!.Invoke(view,new object[]{view,new RoutedEventArgs()});
+                Check(LayerEdges().Count==0 && layer.Visibility==Visibility.Collapsed,"cancel clears viewport arrows immediately");
+                toggle.IsChecked=false;toggle.IsChecked=true;
+                Check(LayerEdges().Count==3,"explicit toggle restores only the selected source");
                 await view.UnloadAsync();
+                Check(LayerEdges().Count==0 && layer.Visibility==Visibility.Collapsed,"workspace unload clears viewport arrow data");
                 Check(cards.Items.Count==0 && details.Text=="" && !open.IsEnabled,"workspace unload releases selected inspector");
                 Console.WriteLine($"Scene component UI checks: {passed}");
                 exit=0;

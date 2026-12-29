@@ -53,6 +53,7 @@ public partial class SceneView
             var rows = cards.Select(card => new SceneComponentCardRow(card)).ToArray();
             ComponentCards.ItemsSource = rows;
             ComponentCards.SelectedItem = rows.FirstOrDefault(row => row.Card.Identity == preferredEntity) ?? rows.FirstOrDefault();
+            RefreshComponentDebugArrows();
         }
         catch (OperationCanceledException) { ClearComponentInspector(); }
         catch (ArgumentException error)
@@ -65,6 +66,7 @@ public partial class SceneView
     private void ClearComponentInspector(bool releaseSource = false)
     {
         componentNode = null;
+        ClearComponentDebugArrows();
         if (releaseSource) { componentSource = null; componentInspector = null; }
         if (ComponentCards is null) return;
         ComponentCards.ItemsSource = null;

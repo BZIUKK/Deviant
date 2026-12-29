@@ -110,6 +110,30 @@ if(args.Length>0)
             }
         }
         Check(emitters==expectedEmitters && nodes==expectedNodes && targets.Count==expectedGroups,$"actual scene {ord} ({emitters} exact particle edges and {nodes} associated nodes)");
+        if(ord==64905)
+        {
+            var sourceNode=section.Hierarchy.Nodes.Single(n=>n.Record.NativeId==486573).Identity;
+            var arrows=SceneComponentSpatialProjection.Build(section,selected,sourceNode);
+            Check(arrows.Edges.Count==3 && arrows.Edges.All(e=>e.SourceNode==sourceNode && e.SourcePosition==new System.Numerics.Vector3(-30,10,-210)),"actual selected node contributes only three exact cross-node arrows");
+            var reference1=arrows.Edges.Single(e=>e.Field=="Reference1");
+            var reference3=arrows.Edges.Single(e=>e.Field=="Reference3");
+            var particleEdge=arrows.Edges.Single(e=>e.Field=="Particle");
+            Check(reference1.TargetNode==section.Hierarchy.Nodes.Single(n=>n.Record.NativeId==486572).Identity &&
+                reference1.TargetPosition==System.Numerics.Vector3.Zero &&
+                reference3.TargetNode==section.Hierarchy.Nodes.Single(n=>n.Record.NativeId==486574).Identity &&
+                reference3.TargetPosition==new System.Numerics.Vector3(-30,10,-190),"actual transform and emitter targets are exact local NODE positions");
+            Check(particleEdge.TargetNode==section.Hierarchy.Nodes.Single(n=>n.Record.NativeId==486525).Identity &&
+                particleEdge.TargetMember.MemberPath!.EndsWith("/2019/8571",StringComparison.Ordinal) &&
+                particleEdge.Reference.ResourceType==2019 && particleEdge.Extent.Length==8 &&
+                System.Numerics.Vector3.Distance(particleEdge.TargetPosition,new(-0.013246609f,10.23914f,-0.047054607f))<1e-5f,"actual Particle target, type and extent provenance");
+            var noPosition=section with { Hierarchy=section.Hierarchy with { Nodes=section.Hierarchy.Nodes.Select(n=>n.Identity==reference1.TargetNode ? n with {WorldTransform=null,TransformStatus=SceneTransformStatus.Invalid}:n).ToArray()}};
+            Check(SceneComponentSpatialProjection.Build(noPosition,selected,sourceNode).Edges.All(e=>e.Field!="Reference1"),"target without exact usable transform stays non-spatial");
+            var samePosition=section with { Hierarchy=section.Hierarchy with { Nodes=section.Hierarchy.Nodes.Select(n=>n.Identity==reference3.TargetNode ? n with {WorldTransform=SceneTransformMath.ToSource(System.Numerics.Matrix4x4.CreateTranslation(-30,10,-210))}:n).ToArray()}};
+            Check(SceneComponentSpatialProjection.Build(samePosition,selected,sourceNode).Edges.All(e=>e.Field!="Reference3"),"coincident world positions never become invented arrows");
+            Check(SceneComponentSpatialProjection.Build(section,selected,new ResourceIdentity("foreign",ord,sourceNode.MemberPath)).Edges.Count==0,"foreign selected source cannot draw");
+            try{SceneComponentSpatialProjection.Build(section,selected,sourceNode,new CancellationToken(true));throw new InvalidOperationException("cancel ignored");}
+            catch(OperationCanceledException){Check(true,"spatial projection cancellation honored");}
+        }
     }
 }
 Console.WriteLine($"Scene component inspector checks: {count}");

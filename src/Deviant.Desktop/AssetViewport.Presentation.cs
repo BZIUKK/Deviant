@@ -30,6 +30,7 @@ public partial class AssetViewport
 
     private void CheckPresentation(object? sender, EventArgs args)
     {
+        RefreshReferenceArrowProjection();
         if (disposed || !RenderView.IsVisible ||
             RenderView.RenderHost is not { IsRendering: true } host || deferredHost is not null) return;
 

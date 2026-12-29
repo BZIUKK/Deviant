@@ -19,6 +19,8 @@ public sealed class SceneComponentInspector
     private readonly Dictionary<(uint Type,uint Id), List<ResourceIdentity>> byPair = [];
     private readonly Dictionary<ResourceIdentity, List<ResourceIdentity>> entitiesByNode = [];
     private readonly SceneEntityReader entityReader = new();
+    public ResourceIdentity ContainerIdentity => container;
+    public SourceRevision Revision => revision;
 
     public SceneComponentInspector(SceneSectionDocument section) : this(section, default) { }
     public SceneComponentInspector(SceneSectionDocument section, CancellationToken token)

@@ -199,6 +199,7 @@ public partial class SceneView : UserControl, IAsyncDisposable
 
     public async Task SuspendAsync()
     {
+        ClearComponentDebugArrows();
         queriesSuspended = true;
         catalogRefreshPending = false;
         catalogRefreshTimer.Stop();
@@ -653,6 +654,7 @@ public partial class SceneView : UserControl, IAsyncDisposable
     }
     private void Cancel_Click(object sender, RoutedEventArgs e)
     {
+        ClearComponentDebugArrows();
         if (exportActive && exportCancellation is { } export)
         {
             // An export owns its own cancellation token, including confirmation.

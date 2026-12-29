@@ -36,6 +36,24 @@ Standalone scene component reader and probe passed 19 tests, including actual tw
 Scenes → Inspector → Components displays the exact selected node identity and native component cards. A stored serialized tag/version and typed source identity are separate from interpreted fields. Resolved and unresolved/absent local references appear separately, with an Open local target button only when the unique same-section candidate can actually navigate to a known node/entity. Model-local mesh placement is not treated as scene provenance. Unknown subclass extent and at most 32 preview bytes are shown, along with complete card identity/revision and bounded candidate identity previews. No script or event ownership inferred, no editing or playback, no debug arrows yet.
 
 Focused Release build (GenerateDesktopArtifacts=false) passed with 0 warnings/errors. Hidden actual FUN_FAIR_CYCLO scene UI probe passed 11 checks, covering initial empty controls, selected PEMITINS card and exact local Particle link, absence list, local navigation, TRANSFOR selection with raw flag (its legitimate typed Reference2 points back to emitter40038), canceled selection, unbound node clearing, and workspace unloading. The optional screenshot shows a detached inspector-only panel, not a full viewport, theme or animated sidebar acceptance test. No foreground application or installed game state changed.
+
+## Selected-object debug reference arrows
+
+Default-off toggle in Components. Only a selected scene NODE with an exact source ENTITY Node edge can provide the start. A unique local native target must be either an exact scene NODE or an independently decoded ENTITY whose own Node edge resolves uniquely to an exact local scene NODE. Source and target transforms must be available, finite and affine; coincident positions, self, absent/missing/ambiguous references, foreign identities and nonspatial resources remain inspector-only. Bound the display to 16 exact edges; original component list is unchanged.
+
+Actual CYCLO NODE486573, ENTITY2220/40038, world (-30,10,-210) has exactly three qualified directed links:
+
+| Stored field | Native target | Exact target NODE | World position |
+|---|---|---|---|
+| Reference1 | 2064/15386 | 2002/486572 | (0,0,0) |
+| Reference3 | 2220/40039 | 2002/486574 | (-30,10,-190) |
+| Particle | 2019/8571 | 2002/486525 | (-0.013246609,10.23914,-0.047054607) |
+
+The actual source Node reference is self and is not drawn; Reference2 is absent, retained in the inspector. No script or event arrows are inferred.
+
+The WPF diagnostic layer uses the current Helix camera view-projection and actual viewport size, never scene mesh geometry, never hit testing, with distinct field colors/typed labels and arrowheads terminating at the actual projected target. Direct3D positive-w and clip-space checks require both endpoints in-frame; no invented offscreen target, no arrow when projections coincide. Reproject only when camera matrix/size changes during the existing composition handler. Clear selected source immediately on selection change, toggle off, cancellation, suspend and scene unload. Actual scene preview admission required; structure-only browsing doesn't display floating arrows.
+
+Focused Release builds passed 0 warnings/errors; 26 native-reader checks and 29 hidden WPF checks passed (including real target coordinates, invalid/missing/coincident/foreign/cancel cases; actual Helix camera projection, camera motion, duplicate, offscreen/behind, rendered pixel proof, default-off toggle, structure-only refusal, exact selection replacement, cancellation and unload clearing). The hidden UI lifecycle fixture uses actual CYCLO decoded world positions and a lightweight synthetic preview-admission state, not a live geometry render or a game launch. Projection-only raster has no scene geometry or sidebar; its two near-collinear long edges retain identical physical endpoints and distinct solid/dashed colors. Labels use a bounded collision-avoidance layout; a crowded label may be omitted (all exact references remain listed in the Components pane).
 ## Independent stored movie/event leads (not scene-linked)
 
 The exact ordered dependency sidecar lists 244 entries for CYCLO and 3042 for OUTSIDE: no direct type63 script-bundle, type4288 cinematic, type4241 GMK or type2212 animation event references. Reverse scan of relevant scene and catalog pairs found the exact type3 scene/cat roots and type29 catalog bodies, but no direct cinematic owner. This is not absence of a runtime link by another mechanism. Global stored script name evidence is separate from verified scene-reference graphs.

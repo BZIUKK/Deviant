@@ -90,7 +90,7 @@ public partial class AssetViewport : UserControl, IAsyncDisposable
         };
         RenderView.Loaded += (_, _) => RefreshHiddenAnimation();
         RenderView.IsVisibleChanged += (_, _) => RefreshHiddenAnimation();
-        Unloaded += (_, _) => { StopPresentationChecks(); StopFlight(); hiddenTimer.Stop(); };
+        Unloaded += (_, _) => { ClearReferenceArrows(); StopPresentationChecks(); StopFlight(); hiddenTimer.Stop(); };
         RenderView.RenderExceptionOccurred += (_, args) =>
         {
             args.Handled = true;
@@ -786,6 +786,7 @@ public partial class AssetViewport : UserControl, IAsyncDisposable
     private void ClearScene()
     {
         Dispatcher.VerifyAccess();
+        ClearReferenceArrows();
         StopFlight();
         StopMaterialResidency();
         ClearPoseGeometry();

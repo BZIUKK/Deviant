@@ -513,6 +513,7 @@ public partial class SceneView
 
     public async Task ClearRenderingAsync()
     {
+        ClearComponentDebugArrows();
         ++renderGeneration;
         renderCancellation?.Cancel();
         try { await renderTask; } catch (OperationCanceledException) { } catch { }
