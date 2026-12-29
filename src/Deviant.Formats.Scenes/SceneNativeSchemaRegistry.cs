@@ -1,0 +1,79 @@
+using System.Buffers.Binary;
+using System.Text;
+using Deviant.Assets;
+
+namespace Deviant.Formats.Scenes;
+
+public enum SceneComponentFieldDecoder { None,ParticleEmitter,TransformFlag }
+public enum SceneSchemaCapability { RawMetadata,GenericPrefix,TypedFields }
+public sealed record SceneNativeClassLayer(string Tag,uint Version)
+{
+    public string Label=>$"{Tag.TrimEnd()} v{Version}";
+}
+public sealed record SceneNativeSchemaKey(uint NativeType,string Chain,int DeclaredClasses,int ObservedClasses)
+{
+    public bool HasUnknownDeeperClasses=>ObservedClasses<DeclaredClasses;
+}
+public sealed record SceneNativeSchemaProfile(SceneNativeSchemaKey Key,SceneSchemaCapability Capability,string Decoder,string Qualification);
+
+/// <summary>Exact numeric class, serialized tag/version chain and class count. Capability describes available
+/// field reader, not a claim every payload qualifies. Unknown deeper layers are never guessed or tag-scanned.</summary>
+public static class SceneNativeSchemaRegistry
+{
+    private static readonly Dictionary<(uint NativeType,string Chain,int Classes),string> Typed=new()
+    {
+        [(2002,"NODE    :5",1)]="NODE v5 (hierarchy and transforms; raw fields retained)",
+        [(2220,"COM_CONT:6/LOADCONT:2/ENTITY  :7/PEMITINS:1",4)]="PEMITINS v1 (typed particle reference; remainder raw)",
+        [(2064,"COM_CONT:6/LOADCONT:2/ENTITY  :7/TRANSFOR:2",4)]="TRANSFOR v2 (raw flag; remainder raw)",
+        [(2207,"COM_CONT:6/LOADCONT:2/ENTITY  :7/ENTCATLG:2",4)]="ENTCATLG v2 (name/catalog pair)",
+        [(2202,"SCN_GLBL:17",1)]="SCN_GLBL v17 (typed references, raw payload)",
+        [(2193,"FX_EVNT_:3",1)]="FX_EVNT v3 (event records and opaque bytecode)",
+        [(2211,"COM_CONT:6/LOADCONT:2/ENTITY  :7/IBLLIGHT:13",4)]="IBLLIGHT v13 (existing texture/light projection)"
+    };
+    public static SceneComponentFieldDecoder ComponentDecoder(uint nativeType,string serializedTag,uint version,uint classes)
+    {
+        if(classes!=4||!Typed.ContainsKey((nativeType,$"COM_CONT:6/LOADCONT:2/ENTITY  :7/{serializedTag}:{version}",(int)classes)))return SceneComponentFieldDecoder.None;
+        return nativeType switch{2220=>SceneComponentFieldDecoder.ParticleEmitter,2064=>SceneComponentFieldDecoder.TransformFlag,_=>SceneComponentFieldDecoder.None};
+    }
+    public static SceneNativeSchemaProfile Describe(SceneNativeSchemaKey key)
+    {
+        if(!key.HasUnknownDeeperClasses&&Typed.TryGetValue((key.NativeType,key.Chain,key.DeclaredClasses),out var decoder))
+            return new(key,SceneSchemaCapability.TypedFields,decoder,"Exact profile reader available; required payload validation still applies.");
+        bool entity=key.Chain.StartsWith("COM_CONT:6/LOADCONT:2/ENTITY  :7",StringComparison.Ordinal);
+        if(entity)return new(key,SceneSchemaCapability.GenericPrefix,"ENTITY v7 base typed reference slots",key.HasUnknownDeeperClasses?"Deeper class boundary unqualified; base only, subclass raw.":"No dedicated subclass field reader; retained as raw.");
+        if(key.Chain.StartsWith("COM_CONT:6/LOADCONT:2",StringComparison.Ordinal))return new(key,SceneSchemaCapability.GenericPrefix,"COM_CONT v6/LOADCONT v2 prefix","Other class bodies not qualified by scene inspector.");
+        return new(key,SceneSchemaCapability.RawMetadata,"No scene-specific field reader","Observed metadata only; raw fields remain unknown.");
+    }
+    public static async Task<SceneNativeSchemaProfile> ReadPrefixAsync(uint nativeType,long payloadOffset,long payloadLength,
+        Func<long,int,CancellationToken,Task<byte[]>> read,CancellationToken token=default)
+    {
+        token.ThrowIfCancellationRequested();ArgumentNullException.ThrowIfNull(read);
+        if(payloadOffset<0||payloadLength<0||payloadOffset>long.MaxValue-payloadLength)throw new InvalidDataException("Invalid native payload extent.");
+        if(payloadLength<16)return Describe(new(nativeType,"<short>",0,0));
+        var header=await Exact(0,16).ConfigureAwait(false);uint classes=Word(header,0);var first=Layer(header.AsSpan(4));
+        if(classes is <1 or >64||first is null)return Describe(new(nativeType,"<unqualified>",classes<=int.MaxValue?(int)classes:0,0));
+        var chain=new List<SceneNativeClassLayer>{first};
+        if(first==new SceneNativeClassLayer("COM_CONT",6)&&classes>=2&&payloadLength>=20)
+        {
+            uint references=Word(await Exact(16,4).ConfigureAwait(false),0);long load=20L+9L*references;
+            if(references<=4096&&load<=payloadLength-12&&Layer(await Exact(load,12).ConfigureAwait(false)) is {} second&&second==new SceneNativeClassLayer("LOADCONT",2))
+            {
+                chain.Add(second);long pos=load+12;
+                if(classes>=3&&pos<=payloadLength-12&&Layer(await Exact(pos,12).ConfigureAwait(false)) is {} third)
+                {
+                    chain.Add(third);
+                    if(third==new SceneNativeClassLayer("ENTITY  ",7)&&classes>=4&&pos<=payloadLength-61&&Layer(await Exact(pos+49,12).ConfigureAwait(false)) is {} fourth)chain.Add(fourth);
+                }
+            }
+        }
+        return Describe(new(nativeType,string.Join('/',chain.Select(l=>$"{l.Tag}:{l.Version}")),(int)classes,chain.Count));
+        async Task<byte[]> Exact(long offset,int length){token.ThrowIfCancellationRequested();if(offset<0||offset>payloadLength-length)throw new InvalidDataException("Native class header exceeds payload.");var bytes=await read(checked(payloadOffset+offset),length,token).ConfigureAwait(false);if(bytes.Length!=length)throw new InvalidDataException("Native class prefix short read.");return bytes;}
+    }
+    private static SceneNativeClassLayer? Layer(ReadOnlySpan<byte> bytes)
+    {
+        if(bytes.Length!=12)return null;bool any=false;
+        foreach(byte b in bytes[..8]){if(b is >=65 and <=90 or >=48 and <=57 or 95)any=true;else if(b!=32)return null;}
+        return any?new(Encoding.ASCII.GetString(bytes[..8]),Word(bytes,8)):null;
+    }
+    private static uint Word(ReadOnlySpan<byte> bytes,int at)=>BinaryPrimitives.ReadUInt32LittleEndian(bytes[at..]);
+}

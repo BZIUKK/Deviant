@@ -107,3 +107,53 @@ The actual FUN_FAIR_CYCLOMAIN chunk has header `1b4c75615100010404040400`: stand
 The exact straight-line root code creates `QDR.FX.FUN_FAIR_CYCLOMAIN` then stores five specific closures under the five unique event-name constants; the binding reader qualifies the whole initializer, exact registers, constant indices, unique child indices and same-frame event names. No other profile receives inferred bindings. CYCLO_OFF prototype0.2 lines29–38 has 16 words: three complete SELF/false-literal/CALL patterns for `SetActive`, then three SELF/CALL `Clear` patterns. CYCLO_ON prototype0.3 lines41–46 has ten words with three true-literal `SetActive` patterns. Stored debug locals identify parameters PRT_SNOW_CYCLO_MAINShape, PRT_SNOW_CYCLO_NEARShape and PRT_GROUND_SMOKE_CYCLOShape; no native argument-to-entity mapping inferred. onRegister prototype0.4 contains two complete stored literal `InvokeFXEventNow` patterns for CLASSIC_OFF and CYCLO_ON. Pattern summaries are not a decompiler, call execution, runtime guarantees, or cross-script identity.
 
 `Lua51EventChunkReader` is bounded (2MiB chunk, depth32, 2,048 prototypes, 100,000 words/constants, 200,000 debug records, 64KiB string), exact hash/source extent/EOF checked. Unsupported header/chunk stays opaque in the scene event frame; unknown instruction opcode retains the raw word, raw SETLIST extension and CLOSURE upvalue words are labeled separately, malformed required counts reject. Events > selected event > Inspect bytecode shows exact static binding, prototype, constants, debug locals, words with offsets and bounded direct call patterns. UI listing is capped to first128 constants/locals/calls and first256 words, not an execution environment. Existing target selection remains independent. Hidden actual UI + parser checks include CYCLO six prototypes, 73 words, five exact bindings, direct patterns and literal strings, unsupported/truncated/oversized/mismatched source and stale selection; 39 total checks passed.
+
+## Archive-wide scene-root schema census
+
+The current exact source classification is the ordered PC v18 IDX/DEP owner table, type29 owner with an explicit type2202 environment reference. The independently validated installed table (373,748 rows, 1,002,543 dependency pairs) has 67 such candidates across 13 packages; **not a claim about unrecognized scene representations or every model-local container**. Production `SceneNativeSchemaIndex` reads only aligned SEGS v1 segment table and needed decoded class prefixes, exact DC_INFO v3 directory and DC_DATA22/23 object-wrapper extents. Direct QZIP is also supported at exact source bounds. One exact SCN_GLBL v17 frame required per root. Source revision checks include the IDX, dependency stamp and affected volumes; no disk cache or full geometry extraction. Whole scan is opt-in and capped 512MiB accounted physical input, 3 minutes, 4,096 roots/profiles, 1M frames, 2MiB logical range per request; shared asset budget, cancellation discards partial summaries and unload releases retained budget. Existing PEMITINS/TRANSFOR selected-component readers dispatch via the shared exact class registry, no scene-specific exceptions.
+
+Installed actual production census: all 67/67 root candidates, 80,145 native frames, 37 distinct numeric-type/class-chain profiles, zero unavailable root diagnostics, 47,104,748 bytes accounted input including IDX and DEP (only ~10.6MB scene metadata reads), ~97KB retained summary. Independent full decoded CYCLO, OUTSIDE and third root1626 frame counts match the streamed metadata census. A profile's field-decoder availability is **not** a guarantee each body or every field is understood. Unknown tags/versions/deeper class boundaries remain raw. Schema tab lists counts, number of scenes, full observed tag/version chain, observed vs declared layers, reader capability and physical/decoded identity examples, searchable/paged only upon explicit index action. Same-revision archive scene switches reuse the result.
+
+| Most-derived observed native prefix | Instances | Scene roots | Interpretation |
+|---|---:|---:|---|
+| 2002 NODE v5 | 37,122 | 67 | Typed hierarchy/matrix profile |
+| 2220 PEMITINS v1 | 23,331 | 39 | Typed reference, remainder raw |
+| 2137 FILETEXT v24 | 4,076 | 67 | Declared4/observed3: deeper raw |
+| 2048 LIGHTABC v25 | 3,567 | 61 | Declared5/observed4: deeper raw |
+| 2178 LIGHTABC v25 | 2,606 | 57 | Declared5/observed4: deeper raw |
+| 2211 IBLLIGHT v13 | 1,977 | 67 | Existing typed light projection |
+| 2049 LIGHTABC v25 | 1,364 | 57 | Declared5/observed4: deeper raw |
+| 2164 BILBOARD v19 | 859 | 26 | Generic typed base, subclass raw |
+| 2208 BILBDATA v19 | 859 | 26 | Observed raw |
+| 2181 PORTAL__ v11 | 654 | 35 | Generic base, subclass raw |
+| 2219 DECALPRO v4 | 439 | 10 | Generic base, subclass raw |
+| 2064 TRANSFOR v2 | 386 | 67 | Typed raw flag, remainder raw |
+| 2009 MESH____ v29 | 267 | 35 | Scene schema base; other model readers separate |
+| 3 LOADCONT v2 | 251 | 67 | Generic container prefix |
+| 2207 ENTCATLG v2 | 251 | 67 | Typed instance/name/catalog pair |
+| 2019 PARTICLE v21 | 240 | 42 | Base references, subclass still raw |
+| 2007 CAMERA__ v20 | 217 | 67 | Base, subclass raw |
+| 2218 LITPBV__ v8 | 214 | 67 | Base, subclass raw |
+| 2195 LENSE_FL v10 | 200 | 33 | Base, subclass raw |
+| 2174 SCE_ZONE v20 | 188 | 67 | Declared5/observed4: deeper raw |
+| 2133 SHADCUST v91 | 177 | 50 | Generic prefix; material readers separate |
+| 2231 FOGDVOL_ v1 | 130 | 28 | Base, subclass raw |
+| 2020 PARTICLE v28 | 112 | 42 | Distinct raw single-class profile |
+| 2190 PART_COL v3 | 110 | 42 | Base, subclass raw |
+| 2177 ACDB____ v7 | 98 | 44 | Observed raw |
+| 2222 EVZONE__ v1 | 68 | 20 | Base, subclass raw |
+| 2193 FX_EVNT_ v3 | 67 | 67 | Typed event framing; Lua optional |
+| 2202 SCN_GLBL v17 | 67 | 67 | Typed scene-root profile |
+| 2232 DECALMAT v4 | 64 | 10 | Generic prefix |
+| 2050 LIGHTABC v25 | 54 | 47 | Declared5/observed4: deeper raw |
+| 2221 RAINGLOB v10 | 52 | 52 | Observed raw |
+| 2130 MESHDATA v41 | 36 | 35 | Declared3/observed1: deeper raw |
+| 20001 VIDEORES v1 | 15 | 2 | Generic prefix; Movies reader separate |
+| 2168 VIDETEXT v13 | 15 | 2 | Generic prefix |
+| 2217 PROCTEX_ v7 | 9 | 4 | Generic prefix |
+| 2173 CAMSHDER v33 | 2 | 2 | Generic prefix |
+| 2223 FXFLTVAR v1 | 1 | 1 | Observed raw |
+
+`Deviant.SceneSchemaUiChecks <BigFile_PC.idx>` validates exact class dispatch, unknown version/numeric type, harmless opaque addition, malformed header, foreign revision, all-root current counts and budget, real cross-scene source receipts, UI filtering/unknown deeper, cancellation and unload. No foreground/game launch. The next typed-reader candidates should be the globally occurring PARTICLE and LIGHTABC families, not individual scene instances.
+
+Production classification: 7 typed-reader profiles / 63,201 instances, 24 generic-prefix profiles / 15,786 instances, 6 raw metadata profiles / 1,158 instances. Final 26 schema + 29 existing component WPF gates passed (55 total), Release 0 warnings/errors.

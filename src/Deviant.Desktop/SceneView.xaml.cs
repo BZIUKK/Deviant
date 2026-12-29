@@ -109,10 +109,12 @@ public partial class SceneView : UserControl, IAsyncDisposable
         ClearLargeDataApproval();
         await SuspendAsync();
         await CancelLinkedScriptsAsync(releaseIndex:true);
+        await CancelSchemaAsync(release:true);
         await ClearRenderingAsync();
         if (session is not null) session.Updated -= Session_Updated;
         ShowExportNotices(null);
         session = source;
+        UpdateSchemaButtons();
         queriesSuspended = false;
         session.Updated += Session_Updated;
         section = null;
@@ -202,6 +204,7 @@ public partial class SceneView : UserControl, IAsyncDisposable
     {
         await CancelLinkedScriptsAsync();
         await CancelSceneEventsAsync();
+        await CancelSchemaAsync();
         ClearComponentDebugArrows();
         queriesSuspended = true;
         catalogRefreshPending = false;
@@ -233,10 +236,12 @@ public partial class SceneView : UserControl, IAsyncDisposable
         ++discoveryGeneration;
         await SuspendAsync();
         await CancelLinkedScriptsAsync(releaseIndex:true);
+        await CancelSchemaAsync(release:true);
         await ClearRenderingAsync();
         if (session is not null) session.Updated -= Session_Updated;
         ShowExportNotices(null);
         session = null;
+        UpdateSchemaButtons();
         section = null;
         ClearLargeDataApproval();
         ClearRegionChoices();
@@ -340,6 +345,7 @@ public partial class SceneView : UserControl, IAsyncDisposable
     {
         await CancelLinkedScriptsAsync();
         await CancelSceneEventsAsync();
+        await CancelSchemaAsync();
         var current = session ?? throw new InvalidOperationException("Open Scenes first.");
         var generation = ++loadGeneration;
         await ClearRenderingAsync();
@@ -664,6 +670,7 @@ public partial class SceneView : UserControl, IAsyncDisposable
     }
     private void Cancel_Click(object sender, RoutedEventArgs e)
     {
+        if(schemaActive){schemaCancellation?.Cancel();return;}
         if(sceneEventsActive){eventCancellation?.Cancel();return;}
         if(linkedScriptsActive){linkedCancel?.Cancel();return;}
         ClearComponentDebugArrows();

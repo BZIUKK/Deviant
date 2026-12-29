@@ -519,6 +519,13 @@ public sealed class SegsContainerReader(ISourceRevisionProvider? revisionProvide
         return compressed ? DecompressOne(chunk.Span, decoded) : chunk;
     }
 
+    /// <summary>Validates one independently framed zlib segment; caller must validate its table and extent.</summary>
+    public static byte[] DecodeDeclaredZlibSegment(ReadOnlySpan<byte> compressed,int expectedLength)
+    {
+        if(expectedLength is <1 or >DefaultDecodedSegmentBytes||compressed.Length is <6 or >65535)
+            throw new InvalidDataException("Invalid independently framed SEGS chunk size.");
+        return DecompressOne(compressed,expectedLength);
+    }
     private static byte[] DecompressOne(ReadOnlySpan<byte> compressed, int expectedLength)
     {
         if (compressed.Length < 6)

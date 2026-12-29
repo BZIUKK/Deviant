@@ -117,7 +117,8 @@ public sealed class SceneComponentInspector
                     version = BinaryPrimitives.ReadUInt32LittleEndian(bytes[(start+8)..]);
                     header = At(start,12);
                     unknownAt = start+12;
-                    if (frame.NativeType == 2220 && tag == "PEMITINS" && version == 1 && entity.ClassCount == 4)
+                    var decoder=SceneNativeSchemaRegistry.ComponentDecoder(frame.NativeType,tag,version.Value,entity.ClassCount);
+                    if (decoder==SceneComponentFieldDecoder.ParticleEmitter)
                     {
                         if (bytes.Length-unknownAt < 8) diagnostics.Add("ParticleReferenceTruncated");
                         else
@@ -129,7 +130,7 @@ public sealed class SceneComponentInspector
                             else diagnostics.Add("ParticleReferenceTypeUnsupported");
                         }
                     }
-                    else if (frame.NativeType == 2064 && tag == "TRANSFOR" && version == 2 && entity.ClassCount == 4)
+                    else if (decoder==SceneComponentFieldDecoder.TransformFlag)
                     {
                         if (unknownAt == bytes.Length) diagnostics.Add("TransformFlagTruncated");
                         else
