@@ -1,0 +1,11 @@
+using Deviant.Archives;
+using Deviant.Browser;
+var snapshot=await new ArchiveReader().OpenAsync(args[0]);using var stop=new CancellationTokenSource(TimeSpan.FromMinutes(3));var budget=new AssetMemoryBudget(512L*1024*1024);
+var result=await SceneNativeSchemaIndex.VerifyParticleProfilesAsync(snapshot,budget,stop.Token);
+Console.WriteLine(System.Text.Json.JsonSerializer.Serialize(result,new System.Text.Json.JsonSerializerOptions{WriteIndented=true}));
+if(budget.UsedBytes!=0)throw new InvalidOperationException("Particle census leaked memory budget.");
+if(result.Sections!=42||result.Emitters!=240||result.Shapes!=112)throw new InvalidOperationException("Particle census scope differs from independently verified root inventory.");
+if(result.QualifiedEmitters!=result.Emitters||result.QualifiedShapes!=result.Shapes)throw new InvalidOperationException("Unqualified particle payload(s) remain; see exact diagnostics.");
+if(result.ExactShapeLinks!=result.Emitters||result.ExactShaderLinks!=result.Shapes||result.UnknownSuffixes!=0||result.Diagnostics.Count!=0)throw new InvalidOperationException("Stored shape/shader linkage or endpoint coverage differs; see diagnostics.");
+if(result.PhysicalBytesRead>128L*1024*1024)throw new InvalidOperationException("Selected payload census exceeded physical bound.");
+Console.WriteLine("PASS all exact root particle profile bodies qualified; bounded selected payload reads; memory budget released.");

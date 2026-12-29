@@ -9,6 +9,7 @@ namespace Deviant.Browser;
 public sealed record SceneSchemaCensusProgress(int Visited,int Total);
 public sealed record SceneSchemaExample(ResourceIdentity Scene,uint NativeId,int FrameIndex,DecodedExtent Payload);
 public sealed record SceneSchemaCensusRow(SceneNativeSchemaProfile Profile,long Instances,int Scenes,IReadOnlyList<SceneSchemaExample> Examples);
+public sealed record ParticleProfileCensus(int Sections,int Emitters,int QualifiedEmitters,int Shapes,int QualifiedShapes,int ExactShapeLinks,int ExactShaderLinks,int AbsentShapeLinks,int AbsentShaderLinks,int OtherShapeLinks,int OtherShaderLinks,int UnknownSuffixes,long PhysicalBytesRead,IReadOnlyList<string> Diagnostics);
 public sealed record SceneSchemaSectionReceipt(ResourceIdentity Scene,int Frames,int Profiles);
 
 /// <summary>Opt-in entire exact type29/type2202 DEP scene-root population. Reads only needed directory/frame/class prefixes;
@@ -19,6 +20,7 @@ public sealed class SceneNativeSchemaIndex:IDisposable
     private const int MaximumRoots=4096,MaximumProfiles=4096,MaximumFrames=1_000_000;
     private readonly ArchiveSnapshot snapshot;private readonly FileStamp dependencyStamp;private readonly HashSet<uint> packages;
     private readonly AssetMemoryBudget.Reservation retained;private bool disposed;
+    private ParticleProfileCensus? particleCensus;
     public SourceRevision Revision{get;}public int Candidates{get;}public int QualifiedSections=>Sections.Count;
     public long Frames{get;}public long PhysicalBytesRead{get;}public IReadOnlyList<SceneSchemaCensusRow> Rows{get;}
     public IReadOnlyList<SceneSchemaSectionReceipt> Sections{get;}public IReadOnlyList<string> Diagnostics{get;}
@@ -26,13 +28,17 @@ public sealed class SceneNativeSchemaIndex:IDisposable
         IReadOnlyList<SceneSchemaCensusRow> rows,IReadOnlyList<SceneSchemaSectionReceipt> sections,IReadOnlyList<string> diagnostics,AssetMemoryBudget.Reservation retained)
     {this.snapshot=snapshot;dependencyStamp=depStamp;this.packages=packages;Candidates=candidates;Frames=frames;PhysicalBytesRead=physical;Rows=rows;Sections=sections;Diagnostics=diagnostics;this.retained=retained;Revision=new(snapshot.IndexContentId,snapshot.PhysicalSourceStamp);}
     private sealed class CountRow(SceneNativeSchemaProfile profile){public SceneNativeSchemaProfile Profile=profile;public long Instances;public int Scenes;public List<SceneSchemaExample> Examples=[];}
-    public static async Task<SceneNativeSchemaIndex> ReadAsync(ArchiveSnapshot snapshot,AssetMemoryBudget budget,CancellationToken token=default,IProgress<SceneSchemaCensusProgress>? progress=null)
+    public static Task<SceneNativeSchemaIndex> ReadAsync(ArchiveSnapshot snapshot,AssetMemoryBudget budget,CancellationToken token=default,IProgress<SceneSchemaCensusProgress>? progress=null)
+        =>ReadCoreAsync(snapshot,budget,token,progress,false);
+    public static async Task<ParticleProfileCensus> VerifyParticleProfilesAsync(ArchiveSnapshot snapshot,AssetMemoryBudget budget,CancellationToken token=default,IProgress<SceneSchemaCensusProgress>? progress=null)
+    {using var index=await ReadCoreAsync(snapshot,budget,token,progress,true).ConfigureAwait(false);return index.particleCensus!;}
+    private static async Task<SceneNativeSchemaIndex> ReadCoreAsync(ArchiveSnapshot snapshot,AssetMemoryBudget budget,CancellationToken token,IProgress<SceneSchemaCensusProgress>? progress,bool verifyParticles)
     {
         token.ThrowIfCancellationRequested();ArgumentNullException.ThrowIfNull(snapshot);ArgumentNullException.ThrowIfNull(budget);var watch=Stopwatch.StartNew();
         var provider=new FileRevisionProvider();var path=Path.ChangeExtension(snapshot.IndexPath,".dep");var stamp=provider.Capture(path);
         if(!stamp.Exists||stamp.Length<28||stamp.Length>64L*1024*1024)throw new InvalidDataException("Scene dependency sidecar unavailable or exceeds bound.");
         if(provider.Capture(snapshot.IndexPath)!=snapshot.IndexStamp)throw new ArchiveException("SourceChanged","Scene schema index source changed.");
-        long physical=checked(stamp.Length+snapshot.IndexStamp.Length);if(physical>MaximumPhysicalReadBytes)throw new InvalidDataException("Scene schema input limit.");
+        long physicalLimit=verifyParticles?128L*1024*1024:MaximumPhysicalReadBytes;long physical=checked(stamp.Length+snapshot.IndexStamp.Length);if(physical>physicalLimit)throw new InvalidDataException("Scene schema input limit.");
         IReadOnlyList<int> owners;
         using(var depMemory=budget.Reserve(stamp.Length+1024*1024,"scene schema dependency metadata"))
         {
@@ -45,7 +51,7 @@ public sealed class SceneNativeSchemaIndex:IDisposable
         var entries=new Dictionary<SceneNativeSchemaKey,CountRow>();var sections=new List<SceneSchemaSectionReceipt>();var diagnostics=new List<string>();var packages=new HashSet<uint>();long frames=0;
         using var scratch=budget.Reserve(8L*1024*1024,"scene schema streamed prefix scratch and summaries");
         using var pinned=ArchiveSourceSession.Acquire(snapshot,(size,category)=>budget.Reserve(size,category));var resolver=new ArchiveResourceResolver(snapshot);
-        int visited=0;
+        var particleTotals=verifyParticles?new ParticleTotals():null;int visited=0;
         foreach(int ord in owners.OrderBy(o=>snapshot.Records[o].Package).ThenBy(o=>snapshot.Records[o].Offset))
         {
             token.ThrowIfCancellationRequested();if(watch.Elapsed>TimeSpan.FromMinutes(3))throw new InvalidDataException("Scene schema census time cap.");
@@ -55,7 +61,8 @@ public sealed class SceneNativeSchemaIndex:IDisposable
             {
                 if(row.Type!=29||row.Validity!=ResourceValidity.Valid||row.StoredSize<16)throw new InvalidDataException("Source unavailable.");
                 var logical=await LogicalSource.OpenAsync(row.StoredSize,ReadPhysical,token).ConfigureAwait(false);
-                var local=await ReadDirectoryAsync(identity,logical,token).ConfigureAwait(false);
+                var particleLocal=verifyParticles?new ParticleTotals():null;var local=await ReadDirectoryAsync(identity,logical,token,particleLocal,budget,new(snapshot.IndexContentId,snapshot.PhysicalSourceStamp)).ConfigureAwait(false);
+                if(particleLocal is not null)particleTotals!.Add(particleLocal);
                 int count=local.Sum(x=>x.Value.Count);
                 if(frames>MaximumFrames-count)throw new InvalidDataException("Scene schema frame cap.");
                 if(entries.Count+local.Keys.Count(k=>!entries.ContainsKey(k))>MaximumProfiles)throw new InvalidDataException("Scene schema distinct profile cap.");
@@ -70,7 +77,7 @@ public sealed class SceneNativeSchemaIndex:IDisposable
             catch(InvalidDataException e) when(!e.Message.Contains("census",StringComparison.OrdinalIgnoreCase)&&!e.Message.Contains("cap",StringComparison.OrdinalIgnoreCase)){diagnostics.Add($"Scene {ord}: {e.Message}");}
             async Task<byte[]> ReadPhysical(long offset,int length,CancellationToken ct)
             {
-                ct.ThrowIfCancellationRequested();if(length<0||physical>MaximumPhysicalReadBytes-length)throw new InvalidDataException("Scene schema census physical I/O cap.");
+                ct.ThrowIfCancellationRequested();if(length<0||physical>physicalLimit-length)throw new InvalidDataException("Scene schema census physical I/O cap.");
                 if(watch.Elapsed>TimeSpan.FromMinutes(3))throw new InvalidDataException("Scene schema census time cap.");physical+=length;
                 return await resolver.ReadAsync(identity,offset,length,ct).ConfigureAwait(false);
             }
@@ -79,10 +86,19 @@ public sealed class SceneNativeSchemaIndex:IDisposable
         var rows=entries.Values.Select(e=>new SceneSchemaCensusRow(e.Profile,e.Instances,e.Scenes,e.Examples.AsReadOnly())).OrderByDescending(e=>e.Instances).ThenBy(e=>e.Profile.Key.NativeType).ToArray();
         var memory=budget.Reserve(checked(4096L+rows.Length*2048L+sections.Count*256L+diagnostics.Sum(s=>256L+s.Length*2L)),"scene schema retained summary");
         var index=new SceneNativeSchemaIndex(snapshot,stamp,packages,owners.Count,frames,physical,Array.AsReadOnly(rows),sections.AsReadOnly(),diagnostics.AsReadOnly(),memory);
+        if(particleTotals is not null)index.particleCensus=particleTotals.Result(physical,diagnostics);
         try{index.EnsureCurrent(snapshot);return index;}catch{index.Dispose();throw;}
     }
+    private sealed class ParticleTotals
+    {
+        public int Sections,Emitters,QualifiedEmitters,Shapes,QualifiedShapes,ExactShapeLinks,ExactShaderLinks,AbsentShapeLinks,AbsentShaderLinks,OtherShapeLinks,OtherShaderLinks,UnknownSuffixes;
+        private readonly List<string> diagnostics=[];
+        public void Note(string message){if(diagnostics.Count<4096)diagnostics.Add(message);}
+        public void Add(ParticleTotals p){if(p.Emitters+p.Shapes>0)Sections++;Emitters+=p.Emitters;QualifiedEmitters+=p.QualifiedEmitters;Shapes+=p.Shapes;QualifiedShapes+=p.QualifiedShapes;ExactShapeLinks+=p.ExactShapeLinks;ExactShaderLinks+=p.ExactShaderLinks;AbsentShapeLinks+=p.AbsentShapeLinks;AbsentShaderLinks+=p.AbsentShaderLinks;OtherShapeLinks+=p.OtherShapeLinks;OtherShaderLinks+=p.OtherShaderLinks;UnknownSuffixes+=p.UnknownSuffixes;foreach(var d in p.diagnostics)Note(d);}
+        public ParticleProfileCensus Result(long bytes,IReadOnlyList<string> rootDiagnostics)=>new(Sections,Emitters,QualifiedEmitters,Shapes,QualifiedShapes,ExactShapeLinks,ExactShaderLinks,AbsentShapeLinks,AbsentShaderLinks,OtherShapeLinks,OtherShaderLinks,UnknownSuffixes,bytes,Array.AsReadOnly(rootDiagnostics.Concat(diagnostics).Take(4096).ToArray()));
+    }
     private sealed record Local(SceneNativeSchemaProfile Profile,int Count,SceneSchemaExample Example);
-    private static async Task<Dictionary<SceneNativeSchemaKey,Local>> ReadDirectoryAsync(ResourceIdentity identity,LogicalSource source,CancellationToken token)
+    private static async Task<Dictionary<SceneNativeSchemaKey,Local>> ReadDirectoryAsync(ResourceIdentity identity,LogicalSource source,CancellationToken token,ParticleTotals? particles,AssetMemoryBudget budget,SourceRevision revision)
     {
         var h=await source.ReadAsync(0,24,token).ConfigureAwait(false);if(!h.AsSpan(0,8).SequenceEqual("DC_INFO "u8)||Word(h,8)!=3)throw new InvalidDataException("Unqualified DC_INFO header.");
         uint dl=Word(h,12),count=Word(h,20);if(count>NativeObjectDirectoryReader.MaximumObjects||dl!=8L+count*8L)throw new InvalidDataException("Invalid DC_INFO rows.");
@@ -90,14 +106,34 @@ public sealed class SceneNativeSchemaIndex:IDisposable
         var dh=await source.ReadAsync(dataAt,16,token).ConfigureAwait(false);uint v=Word(dh,8),size=Word(dh,12);
         if(!dh.AsSpan(0,8).SequenceEqual("DC_DATA "u8)||v is not (22 or 23))throw new InvalidDataException("Unqualified DC_DATA header.");
         long at=dataAt+16,end=checked(at+size);if(end>source.Length||source.Direct&&end!=source.Length)throw new InvalidDataException("Invalid DC_DATA extent.");
+        var nativePairs=particles is null?null:new Dictionary<(uint,uint),int>();
+        if(nativePairs is not null)for(int i=0;i<count;i++){var pair=(Word(directory,i*8),Word(directory,i*8+4));nativePairs[pair]=nativePairs.GetValueOrDefault(pair)+1;}
         int environments=0;bool qualifiedEnvironment=false;var summaries=new Dictionary<SceneNativeSchemaKey,Local>();
         for(int i=0;i<count;i++)
         {
             token.ThrowIfCancellationRequested();uint type=Word(directory,i*8),native=Word(directory,i*8+4);if(type is 4091 or 4092||at>end-13)throw new InvalidDataException("Unqualified native frame directory.");
-            var raw=await source.ReadAsync(at,13,token).ConfigureAwait(false);uint payload=Word(raw,0);int header=NativeObjectDirectoryReader.GetFrameHeaderLength(raw,v);
+            long headerAt=at;var raw=await source.ReadAsync(at,13,token).ConfigureAwait(false);uint payload=Word(raw,0);int header=NativeObjectDirectoryReader.GetFrameHeaderLength(raw,v);
             if(raw[4]==1&&v==23){if(at>end-18)throw new InvalidDataException("Truncated native wrapper.");raw=await source.ReadAsync(at,18,token).ConfigureAwait(false);header=NativeObjectDirectoryReader.GetFrameHeaderLength(raw,v);}
             at=checked(at+header);if(at>end-payload)throw new InvalidDataException("Native frame exceeds declared body.");
             var profile=await SceneNativeSchemaRegistry.ReadPrefixAsync(type,at,payload,source.ReadAsync,token).ConfigureAwait(false);
+            if(particles is not null&&type is SceneParticleReader.EmitterType or SceneParticleReader.ShapeType)
+            {
+                if(type==SceneParticleReader.EmitterType)particles.Emitters++;else particles.Shapes++;
+                try
+                {
+                    if(payload>16*1024*1024)throw new InvalidDataException("Particle frame exceeds selected payload bound.");
+                    using var particleLease=budget.Reserve(checked(payload*3L+4L*1024*1024),"selected particle schema verification");
+                    var fullHeader=await source.ReadAsync(headerAt,header,token).ConfigureAwait(false);var content=new byte[(int)payload];
+                    for(int done=0;done<content.Length;){token.ThrowIfCancellationRequested();int length=Math.Min(2*1024*1024,content.Length-done);var part=await source.ReadAsync(at+done,length,token).ConfigureAwait(false);part.CopyTo(content,done);done+=length;}
+                    var member=new NativeObjectFrame(identity with{MemberPath=$"dc-object/{i}/{type}/{native}"},i,type,native,new(identity,24+i*8,8),new(identity,headerAt,header),new(identity,at,payload),fullHeader,content,fullHeader[4],Word(fullHeader,5),Word(fullHeader,9),payload>=4?Word(content,0):null);
+                    var decoded=SceneParticleReader.Read(member,revision,token);if(decoded.UnknownBytes.Length>0)particles.UnknownSuffixes++;
+                    var reference=type==SceneParticleReader.EmitterType?decoded.References.Single(r=>r.NativeObjectOffset==0x468):decoded.References.Single(r=>r.NativeObjectOffset==0x220);
+                    bool unique=nativePairs!.GetValueOrDefault((reference.Type,reference.Id))==1;
+                    if(type==SceneParticleReader.EmitterType){particles.QualifiedEmitters++;if(reference.Type==0&&reference.Id==0)particles.AbsentShapeLinks++;else if(reference.Type==SceneParticleReader.ShapeType&&unique)particles.ExactShapeLinks++;else{particles.OtherShapeLinks++;particles.Note($"Scene {identity.Ordinal} emitter {native}: shape {reference.Type}/{reference.Id} missing, foreign or ambiguous.");}}
+                    else {particles.QualifiedShapes++;if(reference.Type==0&&reference.Id==0)particles.AbsentShaderLinks++;else if(reference.Type==2133&&unique)particles.ExactShaderLinks++;else{particles.OtherShaderLinks++;particles.Note($"Scene {identity.Ordinal} shape {native}: shader {reference.Type}/{reference.Id} missing, other or ambiguous.");}}
+                }
+                catch(InvalidDataException error) when(!error.Message.Contains("census",StringComparison.OrdinalIgnoreCase)&&!error.Message.Contains("cap",StringComparison.OrdinalIgnoreCase)){particles.Note($"Scene {identity.Ordinal} particle {type}/{native}: {error.Message}");}
+            }
             if(type==SceneEnvironmentReader.NativeType){environments++;qualifiedEnvironment=profile.Key==new SceneNativeSchemaKey(type,"SCN_GLBL:17",1,1)&&payload==167;}
             if(summaries.TryGetValue(profile.Key,out var previous))summaries[profile.Key]=previous with{Count=previous.Count+1};
             else {if(summaries.Count>=MaximumProfiles)throw new InvalidDataException("Scene schema distinct profile cap.");summaries.Add(profile.Key,new(profile,1,new(identity,native,i,new(identity,at,payload))));}

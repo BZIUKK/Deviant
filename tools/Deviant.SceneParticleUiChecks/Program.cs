@@ -1,0 +1,89 @@
+using System.Windows;
+using System.Windows.Controls;
+using System.Windows.Threading;
+using System.IO;
+using Deviant.Archives;
+using Deviant.Assets;
+using Deviant.Browser;
+using Deviant.Core;
+using Deviant.Desktop;
+using Deviant.Formats.Containers;
+using Deviant.Formats.Scenes;
+internal static class Program
+{
+    [STAThread] private static int Main(string[] args)
+    {
+        var app=new Application{ShutdownMode=ShutdownMode.OnExplicitShutdown};app.Resources.MergedDictionaries.Add(new ResourceDictionary{Source=new Uri("pack://application:,,,/Deviant;component/ControlStyles.xaml")});int exit=1;
+        Dispatcher.CurrentDispatcher.BeginInvoke(async()=>{
+            SceneView? view=null;
+            try
+            {
+                int passed=0;void Check(bool valid,string name){if(!valid)throw new InvalidOperationException(name);Console.WriteLine("PASS "+name);passed++;}
+                void Reject(Action action,string name){try{action();}catch(InvalidDataException){Check(true,name);return;}throw new InvalidOperationException(name);}
+                var snapshot=await new ArchiveReader().OpenAsync(args[0]);using var timeout=new CancellationTokenSource(TimeSpan.FromMinutes(3));var token=timeout.Token;
+                var scenes=new List<SceneLoadedSection>();foreach(int ordinal in new[]{64905,61016,2343,3803})scenes.Add(await ReadSection(snapshot,ordinal,token));
+                int emitterCount=0,shapeCount=0;
+                foreach(var loaded in scenes)
+                {
+                    var doc=loaded.Result.Value!;var emitter=doc.Objects.Where(f=>f.NativeType==2019).Select(f=>SceneParticleReader.Read(f,doc.Revision,token)).ToArray();var shapes=doc.Objects.Where(f=>f.NativeType==2020).Select(f=>SceneParticleReader.Read(f,doc.Revision,token)).ToArray();
+                    emitterCount+=emitter.Length;shapeCount+=shapes.Length;
+                    Check(emitter.Length>0&&shapes.Length>0&&emitter.All(e=>e.UnknownBytes.Length==0&&e.BodyExtent.Length==195+4*e.Fields.Single(f=>f.NativeObjectOffset==0x530).Raw)&&shapes.All(s=>s.UnknownBytes.Length==0&&s.ShaderBlocks.Count==5&&s.BodyExtent.Length==s.ShaderBlocks.Sum(b=>b.Extent.Length)+193),"native emitter+shape exact endpoint in real scene "+doc.SourceContainer.Ordinal);
+                    Check(emitter.All(e=>e.References.Single(r=>r.Name=="Particle shape") is {Type:2020} r&&shapes.Count(s=>s.NativeId==r.Id)==1)&&shapes.All(s=>s.References.Single() is {Type:2133} r&&doc.Objects.Count(f=>f.NativeType==r.Type&&f.NativeId==r.Id)==1),"exact emitter→shape→shader refs in scene "+doc.SourceContainer.Ordinal);
+                }
+                Check(emitterCount==16&&shapeCount==13,"all actual representative particles classified (16 emitters,13 shapes)");
+                var cyclo=scenes[0].Result.Value!;var ef=cyclo.Objects.Single(f=>f.NativeType==2019&&f.NativeId==8574);var sf=cyclo.Objects.Single(f=>f.NativeType==2020&&f.NativeId==2102);var e1=SceneParticleReader.Read(ef,cyclo.Revision);var s1=SceneParticleReader.Read(sf,cyclo.Revision);
+                Check(e1.Fields.Single(f=>f.Name=="LifeTime").Float==3f&&e1.Fields.Single(f=>f.NativeObjectOffset==0x418).Raw==15000&&e1.References[0].Id==2102,"actual emitter named and raw fields");
+                Check(s1.Fields.Single(f=>f.Name=="LifeTime").Float==3f&&Math.Abs(s1.Fields.Single(f=>f.Name=="SpawnVel").Float!.Value-1.2f)<1e-5&&s1.References[0].Id==85665,"actual shape named emission fields and exact shader reference");
+                Check(s1.ShaderBlocks[0].Members.Count==2&&s1.ShaderBlocks[0].Members[0].Blob.Length==21583&&s1.ShaderBlocks[0].Members[0].RawIdentifier.Length==16,"opaque native shader block retained without compiling");
+                NativeObjectFrame Changed(NativeObjectFrame f,byte[] bytes)=>f with{RawPayload=bytes,PayloadExtent=f.PayloadExtent with{Length=bytes.Length}};
+                Check(SceneParticleReader.Read(Changed(ef,[..ef.RawPayload.ToArray(),0xFF]),cyclo.Revision).UnknownBytes.Span.SequenceEqual(new byte[]{0xFF}),"harmless emitter extension preserved");
+                Check(SceneParticleReader.Read(Changed(sf,[..sf.RawPayload.ToArray(),0xAA]),cyclo.Revision).UnknownBytes.Span.SequenceEqual(new byte[]{0xAA}),"harmless shape extension preserved");
+                Reject(()=>SceneParticleReader.Read(Changed(ef,ef.RawPayload[..^1].ToArray()),cyclo.Revision),"truncated required emitter fields rejected");Reject(()=>SceneParticleReader.Read(Changed(sf,sf.RawPayload[..^1].ToArray()),cyclo.Revision),"truncated required shape fields rejected");
+                var malformed=sf.RawPayload.ToArray();System.Buffers.Binary.BinaryPrimitives.WriteUInt32LittleEndian(malformed.AsSpan(16),uint.MaxValue);Reject(()=>SceneParticleReader.Read(Changed(sf,malformed),cyclo.Revision),"malformed shader count rejected");
+                malformed=ef.RawPayload.ToArray();int array=(int)(e1.Fields.Single(f=>f.NativeObjectOffset==0x530).Extent.Offset-ef.PayloadExtent.Offset);System.Buffers.Binary.BinaryPrimitives.WriteUInt32LittleEndian(malformed.AsSpan(array),uint.MaxValue);Reject(()=>SceneParticleReader.Read(Changed(ef,malformed),cyclo.Revision),"malformed emitter array count rejected");
+                malformed=sf.RawPayload.ToArray();malformed[12]=29;Reject(()=>SceneParticleReader.Read(Changed(sf,malformed),cyclo.Revision),"unsupported PARTICLE version stays raw");Reject(()=>SceneParticleReader.Read(sf,new("foreign","stamp")),"foreign source rejected");
+                var inspector=new SceneComponentInspector(cyclo);var emitterCard=inspector.ReadEntity(ef.Identity);Check(emitterCard.ParticleProfiles.Count==2&&emitterCard.ParticleProfiles[1].Profile.Identity==sf.Identity,"exact selected emitter card includes related shape");
+                var duplicate=sf with{Identity=sf.Identity with{MemberPath="duplicate-fixture"}};var ambiguous=new SceneComponentInspector(cyclo with{Objects=[..cyclo.Objects,duplicate]}).ReadEntity(ef.Identity);Check(ambiguous.ParticleProfiles.Count==1&&ambiguous.Diagnostics.Any(d=>d.Contains("Ambiguous")),"ambiguous shape cannot be presented as linked");
+                using var catalog=new ActualSectionFixture(snapshot,scenes);view=new SceneView();T Control<T>(string n) where T:FrameworkElement=>(T)view.FindName(n);
+                await view.LoadAsync(catalog,token);await view.SelectResourceAsync(cyclo.Hierarchy.Nodes.Single(n=>n.Record.NativeId==486569).Identity,token);var details=Control<TextBox>("ComponentDetails");
+                Check(details.Text.Contains("Selected particle emitter")&&details.Text.Contains("PARTICLE v28")&&details.Text.Contains("SpawnVel")&&details.Text.Contains("Opaque shader block"),"actual selected emitter displays exact shape values/read-only shader metadata");
+                await view.SelectResourceAsync(cyclo.Hierarchy.Nodes.Single(n=>n.Record.NativeId==486573).Identity,token);Check(details.Text.Contains("PEMITINS")&&details.Text.Contains("Exact Particle reference (emitter)")&&details.Text.Contains("PARTICLE v28"),"existing emitter instance resolves exact emitter and shape from same local directory");
+                await view.UnloadAsync();Check(details.Text=="","unload clears particle details");Console.WriteLine($"Particle schema checks: {passed}");exit=0;
+            }catch(Exception e){Console.Error.WriteLine(e);}finally{if(view is not null)await view.DisposeAsync();app.Shutdown(exit);}
+        });app.Run();return exit;
+    }
+    private static async Task<SceneLoadedSection> ReadSection(ArchiveSnapshot snapshot,int ordinal,CancellationToken token)
+    {
+        var raw=await new SegsContainerReader().ReadAsync(snapshot,snapshot.Records[ordinal],new(16*1024*1024,64*1024*1024),token);
+        var directory=new NativeObjectDirectoryLoader().Read(raw,token);
+        var result=new SceneSectionReader().Read(directory,token);
+        var section=result.Value ?? throw new InvalidDataException("Actual scene unavailable");
+        var resolver=new NativeReferenceResolver(directory.Value!);
+        var associations=new Dictionary<ResourceIdentity,List<SceneEntityRecord>>();
+        foreach(var e in section.Entities)
+        {
+            if(e.Node is null || resolver.Resolve(e.Node) is not { Status:ReferenceStatus.Unique,Candidates.Count:1 } r)continue;
+            if(!associations.TryGetValue(r.Candidates[0],out var list))associations.Add(r.Candidates[0],list=[]);
+            list.Add(e);
+        }
+        var descriptor=new AssetDescriptor(section.Identity,section.Revision,SceneCatalogSession.AssetFamily,ordinal==64905?"FUN_FAIR_CYCLO":ordinal==61016?"FUN_FAIR_OUTSIDE":$"Scene {ordinal}",null,
+            AssetAvailability.Available,AssetCompleteness.Partial,AssetCapabilities.Json,[],result.Extents);
+        return new(descriptor,result,new Dictionary<ResourceIdentity,IReadOnlyList<NameEvidence>>(),
+            associations.ToDictionary(kv=>kv.Key,kv=>(IReadOnlyList<SceneEntityRecord>)kv.Value.AsReadOnly()),
+            new Dictionary<ResourceIdentity,IReadOnlyList<AssetRelationship>>());
+    }
+
+    private sealed class ActualSectionFixture(ArchiveSnapshot snapshot,IReadOnlyList<SceneLoadedSection> sections):ISceneCatalogSession,IDisposable
+    {
+        public ArchiveSnapshot Snapshot=>snapshot;
+        public SourceRevision Revision=>sections[0].Result.Revision;
+        public SceneDiscoveryProgress Progress=>new(false,sections.Count,sections.Count,sections.Count,false);
+        public event EventHandler? Updated{add{} remove{}}
+        public Task DiscoverMoreAsync(CancellationToken token=default)=>Task.CompletedTask;
+        public Task<SceneCatalogPage> QueryAsync(string? search=null,long offset=0,int limit=100,CancellationToken token=default)=>Task.FromResult(new SceneCatalogPage(sections.Select(s=>s.Descriptor).ToArray(),sections.Count,0));
+        public Task<SceneLoadedSection> LoadAsync(ResourceIdentity identity,CancellationToken token=default){token.ThrowIfCancellationRequested();return Task.FromResult(sections.Single(s=>s.Result.Value!.SourceContainer.Ordinal==identity.Ordinal));}
+        public Task RevalidateAsync(SceneLoadedSection value,CancellationToken token=default)=>Task.CompletedTask;
+        public Task ExportMetadataAsync(SceneLoadedSection value,string destination,CancellationToken token=default)=>throw new NotSupportedException();
+        public void CancelDiscovery(){}public void Dispose(){}public ValueTask DisposeAsync()=>ValueTask.CompletedTask;
+    }
+}

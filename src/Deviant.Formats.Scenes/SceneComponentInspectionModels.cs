@@ -12,4 +12,7 @@ public sealed record SceneComponentCard(ResourceIdentity Identity, SourceRevisio
     NativeObjectFrame Frame, SceneEntityRecord? Entity, string? NativeClassTag, uint? NativeClassVersion,
     DecodedExtent? ClassHeaderExtent, IReadOnlyList<SceneComponentReference> References,
     byte? RawTransformFlag, DecodedExtent? RawTransformFlagExtent,
-    DecodedExtent UnknownExtent, ReadOnlyMemory<byte> UnknownBytes, IReadOnlyList<string> Diagnostics);
+    DecodedExtent UnknownExtent, ReadOnlyMemory<byte> UnknownBytes, IReadOnlyList<string> Diagnostics)
+{
+    public IReadOnlyList<SceneParticleRelatedProfile> ParticleProfiles{get;init;}=[];
+}

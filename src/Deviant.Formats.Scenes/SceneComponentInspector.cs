@@ -91,6 +91,7 @@ public sealed class SceneComponentInspector
         var bytes = payload.Span;
         var references = new List<SceneComponentReference>(5);
         var diagnostics = new List<string>();
+        var particleProfiles=new List<SceneParticleRelatedProfile>();
         SceneEntityRecord? entity = null;
         string? tag = null; uint? version = null; DecodedExtent? header = null;
         byte? transform = null; DecodedExtent? transformExtent = null;
@@ -130,6 +131,10 @@ public sealed class SceneComponentInspector
                             else diagnostics.Add("ParticleReferenceTypeUnsupported");
                         }
                     }
+                    else if(decoder==SceneComponentFieldDecoder.ParticleEmitterProfile)
+                    {
+                        if(ReadParticle(frame,"Selected particle emitter") is {} profile){foreach(var field in profile.References)AddEdge(field.Name,checked((int)(field.Extent.Offset-frame.PayloadExtent.Offset)));unknownAt=checked((int)(profile.UnknownExtent.Offset-frame.PayloadExtent.Offset));AddShape(profile);}
+                    }
                     else if (decoder==SceneComponentFieldDecoder.TransformFlag)
                     {
                         if (unknownAt == bytes.Length) diagnostics.Add("TransformFlagTruncated");
@@ -141,12 +146,26 @@ public sealed class SceneComponentInspector
                 }
             }
         }
+        else if(frame.NativeType==SceneParticleReader.ShapeType){if(ReadParticle(frame,"Selected particle shape") is {} profile){tag="PARTICLE";version=profile.Version;header=At(4,12);unknownAt=checked((int)(profile.UnknownExtent.Offset-frame.PayloadExtent.Offset));foreach(var field in profile.References)AddEdge(field.Name,checked((int)(field.Extent.Offset-frame.PayloadExtent.Offset)));}}
         else diagnostics.Add(diagnostic ?? "EntityProfileUnsupported");
+        if(frame.NativeType==2220&&references.SingleOrDefault(r=>r.Field=="Particle") is {Resolution:{Status:ReferenceStatus.Unique,Candidates.Count:1},Reference.ResourceType:SceneParticleReader.EmitterType} edge&&ReadParticle(frames[edge.Resolution.Candidates[0]],"Exact Particle reference (emitter)") is {} linkedEmitter)AddShape(linkedEmitter);
 
         return new(frame.Identity,revision,frame.NativeType,frame.NativeId,frame,entity,tag,version,header,
             references.AsReadOnly(),transform,transformExtent,At(unknownAt,bytes.Length-unknownAt),
-            payload[unknownAt..],diagnostics.AsReadOnly());
+            payload[unknownAt..],diagnostics.AsReadOnly()){ParticleProfiles=particleProfiles.AsReadOnly()};
 
+        SceneParticleProfile? ReadParticle(NativeObjectFrame source,string relationship)
+        {
+            try{var p=SceneParticleReader.Read(source,revision,token);particleProfiles.Add(new(relationship,p));return p;}
+            catch(InvalidDataException error){diagnostics.Add($"Particle {source.NativeType}/{source.NativeId}: {error.Message}");return null;}
+        }
+        void AddShape(SceneParticleProfile emitter)
+        {
+            if(emitter.References.SingleOrDefault(r=>r.NativeObjectOffset==0x468) is not {Type:SceneParticleReader.ShapeType} shape)return;
+            var reference=new ResourceReference(IdentifierNamespace.Native,shape.Id.ToString(CultureInfo.InvariantCulture),emitter.Identity,shape.Type);
+            var resolved=Resolve(reference);if(resolved is {Status:ReferenceStatus.Unique,Candidates.Count:1})ReadParticle(frames[resolved.Candidates[0]],"Exact emitter → particle shape reference");
+            else diagnostics.Add($"Particle shape {shape.Type}/{shape.Id}: {resolved.Status}");
+        }
         DecodedExtent At(int at,int length)=>new(container, checked(frame.PayloadExtent.Offset+at),length);
         void AddEdge(string field,int at)
         {

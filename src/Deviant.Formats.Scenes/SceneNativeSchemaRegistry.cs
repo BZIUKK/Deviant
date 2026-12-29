@@ -4,7 +4,7 @@ using Deviant.Assets;
 
 namespace Deviant.Formats.Scenes;
 
-public enum SceneComponentFieldDecoder { None,ParticleEmitter,TransformFlag }
+public enum SceneComponentFieldDecoder { None,ParticleEmitter,TransformFlag,ParticleEmitterProfile }
 public enum SceneSchemaCapability { RawMetadata,GenericPrefix,TypedFields }
 public sealed record SceneNativeClassLayer(string Tag,uint Version)
 {
@@ -24,6 +24,8 @@ public static class SceneNativeSchemaRegistry
     {
         [(2002,"NODE    :5",1)]="NODE v5 (hierarchy and transforms; raw fields retained)",
         [(2220,"COM_CONT:6/LOADCONT:2/ENTITY  :7/PEMITINS:1",4)]="PEMITINS v1 (typed particle reference; remainder raw)",
+        [(2019,"COM_CONT:6/LOADCONT:2/ENTITY  :7/PARTICLE:21",4)]="PARTICLE_EMITTER v21 (stored fields, particle-shape ref and raw fields)",
+        [(2020,"PARTICLE:28",1)]="PARTICLE_SHAPE v28 (stored parameters, opaque shader block tables)",
         [(2064,"COM_CONT:6/LOADCONT:2/ENTITY  :7/TRANSFOR:2",4)]="TRANSFOR v2 (raw flag; remainder raw)",
         [(2207,"COM_CONT:6/LOADCONT:2/ENTITY  :7/ENTCATLG:2",4)]="ENTCATLG v2 (name/catalog pair)",
         [(2202,"SCN_GLBL:17",1)]="SCN_GLBL v17 (typed references, raw payload)",
@@ -33,7 +35,7 @@ public static class SceneNativeSchemaRegistry
     public static SceneComponentFieldDecoder ComponentDecoder(uint nativeType,string serializedTag,uint version,uint classes)
     {
         if(classes!=4||!Typed.ContainsKey((nativeType,$"COM_CONT:6/LOADCONT:2/ENTITY  :7/{serializedTag}:{version}",(int)classes)))return SceneComponentFieldDecoder.None;
-        return nativeType switch{2220=>SceneComponentFieldDecoder.ParticleEmitter,2064=>SceneComponentFieldDecoder.TransformFlag,_=>SceneComponentFieldDecoder.None};
+        return nativeType switch{2220=>SceneComponentFieldDecoder.ParticleEmitter,2064=>SceneComponentFieldDecoder.TransformFlag,2019=>SceneComponentFieldDecoder.ParticleEmitterProfile,_=>SceneComponentFieldDecoder.None};
     }
     public static SceneNativeSchemaProfile Describe(SceneNativeSchemaKey key)
     {

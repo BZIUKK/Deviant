@@ -105,6 +105,16 @@ public partial class SceneView
             var preview = card.UnknownBytes.Span[..Math.Min(32,card.UnknownBytes.Length)];
             text.AppendLine(Convert.ToHexString(preview) + (preview.Length < card.UnknownBytes.Length ? " …" : ""));
         }
+        foreach(var related in card.ParticleProfiles)
+        {
+            var particle=related.Profile;text.AppendLine().AppendLine($"{related.Relationship}: {particle.NativeType}/{particle.NativeId} PARTICLE v{particle.Version}");
+            text.AppendLine(particle.Identity.Key).AppendLine($"Body {particle.BodyExtent.Offset}+{particle.BodyExtent.Length}; unknown bytes {particle.UnknownExtent.Offset}+{particle.UnknownExtent.Length}");
+            text.AppendLine("Stored particle values (units/runtime behavior not inferred):");
+            foreach(var field in particle.Fields.Take(128))text.AppendLine($"{field.Name}: {(field.Float is {} f?f.ToString("G9",System.Globalization.CultureInfo.InvariantCulture):$"0x{field.Raw:X}")} (raw 0x{field.Raw:X8}) @ {field.Extent.Offset}");
+            if(particle.Fields.Count>128)text.AppendLine($"{particle.Fields.Count-128} additional stored values retained.");
+            foreach(var reference in particle.References)text.AppendLine($"{reference.Name}: {reference.Type}/{reference.Id} @ {reference.Extent.Offset}");
+            foreach(var block in particle.ShaderBlocks)text.AppendLine($"Opaque shader block 0x{block.NativeObjectOffset:X}: {block.Count} members @ {block.Extent.Offset}+{block.Extent.Length} (not executed/compiled)");
+        }
         foreach (var diagnostic in card.Diagnostics) text.AppendLine(diagnostic);
         foreach (var edge in card.References)
         {
