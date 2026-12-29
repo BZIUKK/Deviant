@@ -23,7 +23,7 @@ public sealed class CinematicSequenceRequest
     }
 }
 
-/// <summary>Two isolated authored character poses within one exact common action interval; not scene placement.</summary>
+/// <summary>Two or three isolated authored character poses within one exact common action interval; not scene placement.</summary>
 public sealed class CinematicSequenceSession : IDisposable
 {
     public sealed class Actor : IDisposable
@@ -53,10 +53,10 @@ public sealed class CinematicSequenceSession : IDisposable
         public void Dispose(){foreach(var pose in Poses)pose.Dispose();}
     }
     public sealed record CoverageInterval(double Start,double End,int FirstAction,int SecondAction);
-    public sealed record RoleCoverageInterval(double Start,double End,int? FirstAction,int? SecondAction,string? FirstUnavailable,string? SecondUnavailable);
+    public sealed record RoleCoverageInterval(double Start,double End,int? FirstAction,int? SecondAction,string? FirstUnavailable,string? SecondUnavailable,int? ThirdAction=null,string? ThirdUnavailable=null);
     private sealed record Candidate(AuthoredCinematicClipRequest Request,AuthoredCinematicSegmentSpec Spec,int Index,bool FullClear);
     private sealed record Occurrence(Actor Actor,AuthoredCinematicSegment Segment,int Index);
-    private sealed record Span(double Start,double End,Occurrence? First,Occurrence? Second,string? FirstUnavailable=null,string? SecondUnavailable=null);
+    private sealed record Span(double Start,double End,Occurrence? First,Occurrence? Second,string? FirstUnavailable=null,string? SecondUnavailable=null,Occurrence? Third=null,string? ThirdUnavailable=null);
     private readonly Span primary;
     private readonly IReadOnlyList<Span> spans;
     public IReadOnlyList<CoverageInterval> Coverage {get;}
@@ -74,11 +74,11 @@ public sealed class CinematicSequenceSession : IDisposable
     private readonly CinematicTimelinePreview? timeline;
     private IDisposable? retention;
     private CinematicSequenceSession(string name,Actor[] actors,Span primary,IReadOnlyList<Span> spans,CinematicTimelinePreview? timeline,IDisposable retention)
-    {Name=name;Actors=Array.AsReadOnly(actors);Start=primary.Start;End=primary.End;this.primary=primary;this.spans=spans;Coverage=Array.AsReadOnly(spans.Where(s=>s.First is not null&&s.Second is not null).Select(s=>new CoverageInterval(s.Start,s.End,s.First!.Index,s.Second!.Index)).ToArray());RoleCoverage=Array.AsReadOnly(spans.Select(s=>new RoleCoverageInterval(s.Start,s.End,s.First?.Index,s.Second?.Index,s.FirstUnavailable,s.SecondUnavailable)).ToArray());this.timeline=timeline;this.retention=retention;}
+    {Name=name;Actors=Array.AsReadOnly(actors);Start=primary.Start;End=primary.End;this.primary=primary;this.spans=spans;Coverage=Array.AsReadOnly(spans.Where(s=>s.First is not null&&s.Second is not null).Select(s=>new CoverageInterval(s.Start,s.End,s.First!.Index,s.Second!.Index)).ToArray());RoleCoverage=Array.AsReadOnly(spans.Select(s=>new RoleCoverageInterval(s.Start,s.End,s.First?.Index,s.Second?.Index,s.FirstUnavailable,s.SecondUnavailable,s.Third?.Index,s.ThirdUnavailable)).ToArray());this.timeline=timeline;this.retention=retention;}
 
-    public static async Task<CinematicSequenceSession> OpenAsync(ArchiveSnapshot source,CinematicSequenceRequest request,ICatalogReferenceProvider provider,NativeModelSession models,AssetMemoryBudget budget,CancellationToken token=default)
+    public static async Task<CinematicSequenceSession> OpenAsync(ArchiveSnapshot source,CinematicSequenceRequest request,ICatalogReferenceProvider provider,NativeModelSession models,AssetMemoryBudget budget,CancellationToken token=default,int maximumActors=3)
     {
-        token.ThrowIfCancellationRequested();var entry=request.Entry;var revision=new SourceRevision(source.IndexContentId,source.PhysicalSourceStamp);
+        token.ThrowIfCancellationRequested();if(maximumActors is <2 or >3)throw new ArgumentOutOfRangeException(nameof(maximumActors));var entry=request.Entry;var revision=new SourceRevision(source.IndexContentId,source.PhysicalSourceStamp);
         if(entry.Revision!=revision||!ReferenceEquals(provider.SharedMemoryBudget,budget)||!ReferenceEquals(models.MemoryBudget,budget)||provider.Revision!=revision||models.Revision!=revision||entry.ExactIndexedAnimations.Count!=entry.QualifiedAnimationActions)
             throw new InvalidDataException("Sequence source or budget mismatch.");
         var row=source.Records[(int)entry.Script.Ordinal];if(row.Type!=4288||row.StoredSize>MovieTimelineReader.MaximumBulkInputBytes||entry.TrailerStart>row.StoredSize||entry.ListEnd>entry.TrailerStart)throw new InvalidDataException("Selected sequence extent unavailable.");
@@ -122,7 +122,7 @@ public sealed class CinematicSequenceSession : IDisposable
             string? failure=null;
             foreach(var pair in pairs)
             {
-                Actor? first=null,second=null;CinematicTimelinePreview? timeline=null;
+                Actor? first=null,second=null,third=null;CinematicTimelinePreview? timeline=null;
                 try
                 {
                     first=await OpenActorAsync(source,pair.a.Request,provider,models,budget,token).ConfigureAwait(false);
@@ -132,14 +132,37 @@ public sealed class CinematicSequenceSession : IDisposable
 
                     timeline=await CinematicTimelinePreview.TryOpenAsync(source,entry,first.Request.Action,budget,token).ConfigureAwait(false);
                     var primary=new Span(start,end,new(first,first.Segment,pair.a.Index),new(second,second.Segment,pair.b.Index));
+                    // At most one additional exact role, active unambiguously on the full primary interval.
+                    if(maximumActors==3&&timeline is not null)
+                    {
+                        var extra=candidates.Where(c=>c.Request.Action.Keys.Primary!=pair.a.Request.Action.Keys.Primary&&c.Request.Action.Keys.Primary!=pair.b.Request.Action.Keys.Primary&&c.Request.Role.ObjectGuid!=pair.a.Request.Role.ObjectGuid&&c.Request.Role.ObjectGuid!=pair.b.Request.Role.ObjectGuid&&plan.Where(i=>i.Start<end&&i.End>start).All(i=>i.UniqueActions.GetValueOrDefault(c.Request.Action.Keys.Primary,-1)==c.Index)).Take(2).ToArray();
+                        foreach(var candidate in extra)
+                        {
+                            token.ThrowIfCancellationRequested();
+                            try
+                            {
+                                third=await OpenActorAsync(source,candidate.Request,provider,models,budget,token).ConfigureAwait(false);
+                                if(start<third.Segment.TimelineStart||end>third.Segment.TimelineEnd)throw new InvalidDataException("Additional actor occurrence clock changed.");
+                                // Prove concurrent frame retention within the live budget before adding the optional slot.
+                                foreach(double time in new[]{start,(start+end)*.5})
+                                {
+                                    using var a=first.Clip.CreateFrame(first.Segment.SourceSeconds(time-first.Segment.TimelineStart),true,token);
+                                    using var b=second.Clip.CreateFrame(second.Segment.SourceSeconds(time-second.Segment.TimelineStart),true,token);
+                                    using var c=third.Clip.CreateFrame(third.Segment.SourceSeconds(time-third.Segment.TimelineStart),true,token);
+                                }
+                                primary=primary with{Third=new(third,third.Segment,candidate.Index)};break;
+                            }
+                            catch(Exception e) when(e is InvalidDataException or IOException||e is ArchiveException {Code:"AssetMemoryLimit"}){third?.Dispose();third=null;}
+                        }
+                    }
                     var expanded=timeline is null?new[]{primary}:await ExpandAsync(source,candidates,plan,primary,budget,token).ConfigureAwait(false);
-                    var owned=new CinematicSequenceSession(entry.DisplayName,[first,second],primary,expanded,timeline,retention);
-                    // Prove both actual pose frames before returning any session to the renderer.
+                    var owned=new CinematicSequenceSession(entry.DisplayName,third is null?[first,second]:[first,second,third],primary,expanded,timeline,retention);
+                    // Prove all admitted actual pose frames before returning any session to the renderer.
                     using(var frame=owned.Sample(0,token)){}using(var frame=owned.Sample(owned.Duration*.5,token)){}
-                    first=null;second=null;timeline=null;return owned;
+                    first=null;second=null;third=null;timeline=null;return owned;
                 }
                 catch(Exception e) when(e is InvalidDataException or IOException){failure=e.Message;}
-                finally{timeline?.Dispose();second?.Dispose();first?.Dispose();}
+                finally{timeline?.Dispose();third?.Dispose();second?.Dispose();first?.Dispose();}
             }
             throw new InvalidDataException("No two compatible overlapping actor poses qualified in the bounded candidates. "+failure);
         }
@@ -152,16 +175,17 @@ public sealed class CinematicSequenceSession : IDisposable
         const int maximumOccurrencesPerRole=4,maximumSpans=32;
         var candidatesByIndex=candidates.ToDictionary(c=>c.Index);
         var first=new Dictionary<int,Occurrence?>{{primary.First!.Index,primary.First}};var second=new Dictionary<int,Occurrence?>{{primary.Second!.Index,primary.Second}};
-        var result=new List<Span>();ulong firstKey=primary.First.Actor.Request.Action.Keys.Primary,secondKey=primary.Second.Actor.Request.Action.Keys.Primary;
+        var third=new Dictionary<int,Occurrence?>();if(primary.Third is {} extra)third.Add(extra.Index,extra);var result=new List<Span>();ulong firstKey=primary.First.Actor.Request.Action.Keys.Primary,secondKey=primary.Second.Actor.Request.Action.Keys.Primary;
         foreach(var interval in plan)
         {
             token.ThrowIfCancellationRequested();if(result.Count>=maximumSpans)break;
             var (one,oneReason)=await ResolveSlot(interval,firstKey,primary.First.Actor,first).ConfigureAwait(false);
             var (two,twoReason)=await ResolveSlot(interval,secondKey,primary.Second.Actor,second).ConfigureAwait(false);
-            if(result.LastOrDefault() is {} last&&last.End==interval.Start&&last.First?.Index==one?.Index&&last.Second?.Index==two?.Index&&last.FirstUnavailable==oneReason&&last.SecondUnavailable==twoReason)result[^1]=last with{End=interval.End};
-            else result.Add(new(interval.Start,interval.End,one,two,oneReason,twoReason));
+            var (three,threeReason)=primary.Third is {} thirdActor?await ResolveSlot(interval,thirdActor.Actor.Request.Action.Keys.Primary,thirdActor.Actor,third).ConfigureAwait(false):(null,null);
+            if(result.LastOrDefault() is {} last&&last.End==interval.Start&&last.First?.Index==one?.Index&&last.Second?.Index==two?.Index&&last.FirstUnavailable==oneReason&&last.SecondUnavailable==twoReason&&last.Third?.Index==three?.Index&&last.ThirdUnavailable==threeReason)result[^1]=last with{End=interval.End};
+            else result.Add(new(interval.Start,interval.End,one,two,oneReason,twoReason,three,threeReason));
         }
-        if(!result.Any(s=>s.Start<=primary.Start&&s.End>=primary.End&&s.First?.Index==primary.First.Index&&s.Second?.Index==primary.Second.Index)){result.RemoveAll(s=>s.Start<primary.End&&s.End>primary.Start);if(result.Count==maximumSpans)result.RemoveAt(result.Count-1);result.Add(primary);}
+        if(!result.Any(s=>s.Start<=primary.Start&&s.End>=primary.End&&s.First?.Index==primary.First.Index&&s.Second?.Index==primary.Second.Index&&s.Third?.Index==primary.Third?.Index)){result.RemoveAll(s=>s.Start<primary.End&&s.End>primary.Start);if(result.Count==maximumSpans)result.RemoveAt(result.Count-1);result.Add(primary);}
         return result.OrderBy(s=>s.Start).ThenBy(s=>s.End).ToArray();
         async Task<(Occurrence? Occurrence,string? Unavailable)> ResolveSlot(CinematicIntervalSweep.Interval interval,ulong role,Actor actor,Dictionary<int,Occurrence?> retained)
         {
@@ -236,14 +260,14 @@ public sealed class CinematicSequenceSession : IDisposable
 
         foreach(var actor in Actors){token.ThrowIfCancellationRequested();actor.Clip.EnsureUnchanged();}
         var stored=timeline?.SampleStored(time);token.ThrowIfCancellationRequested();
-        return new(time,[null,null],["No qualified actor pose at this time.","No qualified actor pose at this time."],null,stored);
+        return new(time,new SlotFrame?[Actors.Count],Enumerable.Repeat<string?>("No qualified actor pose at this time.",Actors.Count).ToArray(),null,stored);
     }
     private Frame SampleAt(double time,Span span,CancellationToken token)
     {
-        var slots=new SlotFrame?[2];var occurrences=new[]{span.First,span.Second};
+        var slots=new SlotFrame?[Actors.Count];var occurrences=new[]{span.First,span.Second,span.Third};
         try
         {
-            for(int i=0;i<2;i++)
+            for(int i=0;i<Actors.Count;i++)
             {
                 token.ThrowIfCancellationRequested();if(occurrences[i] is not {} occurrence)continue;
                 var actor=occurrence.Actor;actor.Clip.EnsureUnchanged();var local=occurrence.Segment.SourceSeconds(time-occurrence.Segment.TimelineStart);
@@ -252,7 +276,7 @@ public sealed class CinematicSequenceSession : IDisposable
             token.ThrowIfCancellationRequested();foreach(var actor in Actors)actor.Clip.EnsureUnchanged();
             var stored=timeline?.SampleStored(time);var first=slots.FirstOrDefault(s=>s is not null);
             var actorFrame=stored is null||first is null?null:new CinematicTimelinePreview.Frame(time,first.SourceSeconds,first.ActionIndex,stored.Shot,stored.Markers,stored.Camera);
-            return new(time,slots,[span.FirstUnavailable,span.SecondUnavailable],actorFrame,stored);
+            return new(time,slots,Actors.Count==2?[span.FirstUnavailable,span.SecondUnavailable]:[span.FirstUnavailable,span.SecondUnavailable,span.ThirdUnavailable],actorFrame,stored);
         }
         catch{foreach(var slot in slots)slot?.Pose.Dispose();throw;}
     }

@@ -426,12 +426,17 @@ class Program
         if(budget.CategoryUsage.ContainsKey("sequence exact list proof")||budget.CategoryUsage.ContainsKey("two-actor cutscene session metadata"))throw new Exception("Budget-refused sequence retained its own memory.");
         Console.WriteLine($"PASS bounded sequence budget refused before list proof; other provider ledger {occupied:N0} -> {budget.UsedBytes:N0}.");
       }
+      using(var pairOnly=await CinematicSequenceSession.OpenAsync(snapshot,seqRequest,refs,loader,budget,seqToken,maximumActors:2))
+      {
+        using var frame=pairOnly.Sample(pairOnly.Duration*.5);if(pairOnly.Actors.Count!=2||frame.Poses.Count!=2||!frame.HasQualifiedActors||pairOnly.RoleCoverage.Any(c=>c.ThirdAction is not null))throw new Exception("Bounded two-role fallback changed.");
+        Console.WriteLine("PASS exact two-role fallback with optional third disabled.");
+      }
       using var sequence=await CinematicSequenceSession.OpenAsync(snapshot,seqRequest,refs,loader,budget,seqToken);
-      if(sequence.Actors.Count!=2||sequence.Actors.Select(a=>a.Request.Action.Keys.Primary).Distinct().Count()!=2||sequence.Actors.Select(a=>a.Request.Role.ObjectGuid).Distinct().Count()!=2||sequence.Duration<=0)throw new Exception("Distinct exact actor sequence refused.");
+      if(sequence.Actors.Count!=3||sequence.Actors.Select(a=>a.Request.Action.Keys.Primary).Distinct().Count()!=3||sequence.Actors.Select(a=>a.Request.Role.ObjectGuid).Distinct().Count()!=3||sequence.Duration<=0)throw new Exception("Distinct exact actor sequence refused.");
       foreach(double elapsed in new[]{0d,sequence.Duration*.6,sequence.Duration*.2,sequence.Duration})
       {
-        using var frame=sequence.Sample(elapsed);if(frame.Poses.Count!=2||frame.SourceSeconds.Count!=2||frame.TimelineSeconds<sequence.Start||frame.TimelineSeconds>=sequence.End||frame.Timeline is {} timelineFrame&&timelineFrame.TimelineSeconds!=frame.TimelineSeconds)throw new Exception("Shared actor/shot clock mismatch.");
-        for(int a=0;a<2;a++){
+        using var frame=sequence.Sample(elapsed);if(frame.Poses.Count!=3||frame.SourceSeconds.Count!=3||frame.TimelineSeconds<sequence.Start||frame.TimelineSeconds>=sequence.End||frame.Timeline is {} timelineFrame&&timelineFrame.TimelineSeconds!=frame.TimelineSeconds)throw new Exception("Shared actor/shot clock mismatch.");
+        for(int a=0;a<sequence.Actors.Count;a++){
           var actor=sequence.Actors[a];var mapped=actor.Segment.SourceSeconds(frame.TimelineSeconds-actor.Segment.TimelineStart);
           if(mapped!=frame.SourceSeconds[a])throw new Exception("Distinct source clock mismatch.");
           using var direct=actor.Clip.CreateFrame(mapped,true);foreach(var (key,primitive) in frame.Poses[a].Primitives){var q=direct.Primitives[key];if(primitive.Positions.Count!=q.Positions.Count||primitive.Positions.Zip(q.Positions).Any(v=>v.First!=v.Second||!float.IsFinite(v.First.X)||!float.IsFinite(v.First.Y)||!float.IsFinite(v.First.Z)))throw new Exception("Shared frame and independent source skin mismatch.");}
@@ -445,7 +450,8 @@ class Program
       double gapTime=new[]{3.56766650390625,1d,7d,10d}.Where(t=>!Covered(t)&&t<sequence.Start).Select(t=>t-sequence.KnownStart).FirstOrDefault(double.NaN);
       if(!double.IsFinite(gapTime))throw new Exception("Actual prior unresolved gap not found.");
       string gapShot;using(var proof=sequence.SampleStoredClock(gapTime))gapShot=proof.Stored?.Shot??throw new Exception("Earlier stored shot unavailable.");
-      int karaIndex=Enumerable.Range(0,2).Single(i=>sequence.Actors[i].Request.Action.Keys.Primary==0xE24E912719812319UL),aliceIndex=1-karaIndex;
+      int karaIndex=Enumerable.Range(0,2).Single(i=>sequence.Actors[i].Request.Action.Keys.Primary==0xE24E912719812319UL),aliceIndex=Enumerable.Range(0,2).Single(i=>i!=karaIndex),lutherIndex=2;
+      if(sequence.Actors[lutherIndex].Request.Action.Keys.Primary!=0x8005BFC839F67632UL||sequence.Actors[lutherIndex].Request.Clip.Ordinal!=232621)throw new Exception("Additional exact Luther role substituted.");
       int? KaraAction(CinematicSequenceSession.RoleCoverageInterval interval)=>karaIndex==0?interval.FirstAction:interval.SecondAction;
       int? AliceAction(CinematicSequenceSession.RoleCoverageInterval interval)=>aliceIndex==0?interval.FirstAction:interval.SecondAction;
       var karaSpans=sequence.RoleCoverage.Where(s=>KaraAction(s) is not null).ToArray();
@@ -460,6 +466,7 @@ class Program
           using var frame=sequence.SampleStoredClock(time-sequence.KnownStart);var slot=frame.Slots[karaIndex]??throw new Exception("Kara slot absent.");
           if(slot.ActionIndex!=action.Index||slot.SourceSeconds!=segment.SourceSeconds(frame.TimelineSeconds-segment.TimelineStart))throw new Exception("Kara repeated occurrence clock changed.");
           using var direct=actor.Clip.CreateFrame(slot.SourceSeconds,true);foreach(var (key,p) in slot.Pose.Primitives){var q=direct.Primitives[key];if(p.Positions.Count!=q.Positions.Count||p.Positions.Zip(q.Positions).Any(v=>v.First!=v.Second||!float.IsFinite(v.First.X)||!float.IsFinite(v.First.Y)||!float.IsFinite(v.First.Z)))throw new Exception("Kara occurrence independent source vertex mismatch.");}
+          if(coverage.Start<sequence.Start&&(frame.Slots[lutherIndex] is not null||!frame.UnavailableReasons[lutherIndex]!.Contains("Overlapping")))throw new Exception("Ambiguous Luther appeared during earlier Kara walk.");
           if(coverage.Start<sequence.Start&&(frame.Slots[aliceIndex] is not null||!frame.UnavailableReasons[aliceIndex]!.Contains("Overlapping")||AliceAction(coverage) is not null))throw new Exception("Ambiguous Alice appeared during earlier Kara walk.");
         }
         Console.WriteLine($"PASS exact Kara occurrence {action.Index} {coverage.Start:R}..{coverage.End:R}; independently sampled finite source vertices, Alice {(coverage.Start<sequence.Start?"blank":"qualified")}.");
@@ -491,11 +498,28 @@ class Program
         int rigid=role.Count(a=>a.StoredItems.Any(NativeRigidItemAnimationSession.CanAttempt));
         Console.WriteLine($"Retained role {role.First().RoleName}: {role.Count()} exact actions, {eligible} metadata-qualified skinned candidates, {rigid} rigid candidates; no new source opened.");
       }
+      foreach(var role in roles)
+      {
+        double unique=activity.Where(i=>i.UniqueActions.ContainsKey(role.Key)).Sum(i=>i.End-i.Start),ambiguous=activity.Where(i=>i.AmbiguousRoles.Contains(role.Key)).Sum(i=>i.End-i.Start);
+        Console.WriteLine($"Role-wide {role.First().RoleName} {role.Key:X16}: unique={unique:R}s ambiguous={ambiguous:R}s");
+        foreach(var row in role)
+        {
+          var raw=fairDoc.Actions.Single(a=>a.StartOffset==row.ActionStart&&a.EndOffset==row.ActionEnd);var proof=cutCompatibility.ForAction(row,cutRegistry);var roleProof=cutRegistry.ForAction(row);
+          Console.WriteLine($"  action {raw.Index} {raw.PhysicalTiming.StartSeconds:R}..{raw.PhysicalTiming.EndSeconds:R} uniqueSeconds={activity.Where(i=>i.UniqueActions.GetValueOrDefault(role.Key,-1)==raw.Index).Sum(i=>i.End-i.Start):R} clip={row.Clip?.Ordinal} catalog={proof?.Pair.Catalog.Ordinal} rig={proof?.Pair.RigId} status={proof?.Status} primary={proof?.PrimaryTracks} nonroot={proof?.NonRootKeys} missing={proof?.MissingKeys} ambiguousKeys={proof?.AmbiguousKeys} flags={proof?.TrackFlagsQualified} rootRelative={proof?.RootRelativeFlag} external={proof?.ExternalReference is not null} eligible={AuthoredCinematicClipRequest.CanAttempt(roleProof,proof)}");
+        }
+      }
       foreach(var interval in activity.Where(i=>i.Start<sequence.Start))
       {
         var state=sequence.Actors.Select(actor=>{ulong key=actor.Request.Action.Keys.Primary;if(interval.AmbiguousRoles.Contains(key))return actor.Label+": multiple/unknown";if(!interval.UniqueActions.TryGetValue(key,out int index))return actor.Label+": absent";var raw=fairDoc.Actions.Single(a=>a.Index==index);var row=funFair.ExactIndexedAnimations.SingleOrDefault(a=>a.ActionStart==raw.StartOffset&&a.ActionEnd==raw.EndOffset);return actor.Label+":"+(row is not null&&row.Clip==actor.Request.Clip?" same exact clip":" other/unavailable clip");});
         Console.WriteLine($"Stored activity {interval.Start:R}..{interval.End:R}: {string.Join(" | ",state)}.");
       }
+      var lutherCoverage=sequence.RoleCoverage.Single(c=>c.ThirdAction==84);if(lutherCoverage.Start!=sequence.Start||lutherCoverage.End!=sequence.End)throw new Exception("Luther exact coverage differs.");
+      foreach(double t in new[]{lutherCoverage.Start,(lutherCoverage.Start+lutherCoverage.End)*.5,Math.BitDecrement(lutherCoverage.End)})
+      {
+        using var frame=sequence.SampleStoredClock(t-sequence.KnownStart);var slot=frame.Slots[lutherIndex]??throw new Exception("Luther slot absent.");var actor=sequence.Actors[lutherIndex];var raw=fairDoc.Actions.Single(a=>a.Index==84);var segment=AuthoredCinematicSegmentSpec.FromAction(raw)?.Bind(actor.Clip.Binding.Timing)??throw new Exception("Luther trim refused.");
+        if(slot.ActionIndex!=84||slot.SourceSeconds!=segment.SourceSeconds(frame.TimelineSeconds-segment.TimelineStart))throw new Exception("Luther exact clock mismatch.");using var direct=actor.Clip.CreateFrame(slot.SourceSeconds,true);foreach(var (key,p) in slot.Pose.Primitives){var q=direct.Primitives[key];if(p.Positions.Count!=q.Positions.Count||p.Positions.Zip(q.Positions).Any(v=>v.First!=v.Second||!float.IsFinite(v.First.X)||!float.IsFinite(v.First.Y)||!float.IsFinite(v.First.Z)))throw new Exception("Luther independent source vertex mismatch.");}
+      }
+      Console.WriteLine("PASS exact Luther action84 independently sampled at start, midpoint and last-before-end; earlier ambiguity blank.");
       using(var before=sequence.SampleStoredClock(Math.BitDecrement(actorOffset)))if(before.HasQualifiedActors!=Covered(before.TimelineSeconds)||before.Stored is null)throw new Exception("Pose before verified actor start.");
       using(var at=sequence.SampleStoredClock(actorOffset))if(!at.HasQualifiedActors||at.TimelineSeconds!=sequence.Start||at.Stored?.Shot!="Crane NEW")throw new Exception("Exact actor/shot start boundary incorrect.");
       using(var last=sequence.SampleStoredClock(Math.BitDecrement(actorEnd)))if(!last.HasQualifiedActors||last.TimelineSeconds>=sequence.End)throw new Exception("Last qualified half-open actor interval unavailable.");
@@ -508,29 +532,29 @@ class Program
       bool hold=false,fail=false;var uploaded=new List<(int Actor,ulong Sequence)>();
       await using var window=new CutsceneSequencePreviewWindow(sequence,null,seqToken,
         (actor,model,ct)=>{ct.ThrowIfCancellationRequested();if(!ReferenceEquals(model,sequence.Actors[actor].Model))throw new Exception("Mismatched exact tiled model.");return Task.CompletedTask;},
-        async(actor,pose,ct)=>{if(hold&&actor==1){entered.TrySetResult();await release.Task;}ct.ThrowIfCancellationRequested();if(fail&&actor==1)return false;uploaded.Add((actor,pose.Sequence));return true;});
-      await window.InitializeAsync();if(window.IsVisible||window.PublicationPending||window.PublishedTimelineSeconds!=sequence.Start||window.PublishedSourceSeconds.Count!=2)throw new Exception("Hidden two-tile initial frame not jointly published.");
+        async(actor,pose,ct)=>{if(hold&&actor==lutherIndex){entered.TrySetResult();await release.Task;}ct.ThrowIfCancellationRequested();if(fail&&actor==lutherIndex)return false;uploaded.Add((actor,pose.Sequence));return true;});
+      await window.InitializeAsync();if(window.IsVisible||window.PublicationPending||window.PublishedTimelineSeconds!=sequence.Start||window.PublishedSourceSeconds.Count!=3)throw new Exception("Hidden three-tile initial frame not jointly published.");
       hold=true;var forward=window.SeekAsync(actorOffset+sequence.Duration*.8);
       try{
         await entered.Task.WaitAsync(TimeSpan.FromSeconds(5));
-        if(!window.PublicationPending||window.PublishedTimelineSeconds is not null||window.PublishedSourceSeconds.Count!=0)throw new Exception("One actor upload published before both receipts.");
+        if(!window.PublicationPending||window.PublishedTimelineSeconds is not null||window.PublishedSourceSeconds.Count!=0)throw new Exception("Actor frame published before all receipts.");
         hold=false;var backward=window.SeekAsync(actorOffset+sequence.Duration*.2);release.TrySetResult();await Task.WhenAll(forward,backward);
       }finally{release.TrySetResult();}
-      using(var expected=sequence.Sample(sequence.Duration*.2))if(window.PublicationPending||window.PublishedTimelineSeconds!=expected.TimelineSeconds||!window.PublishedSourceSeconds.SequenceEqual(expected.SourceSeconds)||window.PublishedShot!=expected.Timeline?.Shot||uploaded.Where(a=>a.Sequence==window.PublishedSequence).Select(a=>a.Actor).Distinct().Count()!=2)throw new Exception("Backward seek published mixed actor/shot generations.");
-      fail=true;try{await window.SeekAsync(actorOffset+sequence.Duration*.4);throw new Exception("Partial tile rejection accepted.");}catch(InvalidOperationException e)when(e.Message.Contains("Both actor tiles")){}
+      using(var expected=sequence.Sample(sequence.Duration*.2))if(window.PublicationPending||window.PublishedTimelineSeconds!=expected.TimelineSeconds||!window.PublishedSourceSeconds.SequenceEqual(expected.SourceSeconds)||window.PublishedShot!=expected.Timeline?.Shot||uploaded.Where(a=>a.Sequence==window.PublishedSequence).Select(a=>a.Actor).Distinct().Count()!=3)throw new Exception("Backward seek published mixed actor/shot generations.");
+      fail=true;try{await window.SeekAsync(actorOffset+sequence.Duration*.4);throw new Exception("Partial tile rejection accepted.");}catch(InvalidOperationException e)when(e.Message.Contains("Not all actor tiles")){}
       if(!window.PublicationPending||window.PublishedTimelineSeconds is not null)throw new Exception("Rejected tile exposed partial publication.");
-      fail=false;await window.SeekAsync(actorOffset+sequence.Duration*.3);if(window.PublicationPending||window.PublishedSourceSeconds.Count!=2)throw new Exception("Qualified shared preview did not recover after a rejected tile.");
+      fail=false;await window.SeekAsync(actorOffset+sequence.Duration*.3);if(window.PublicationPending||window.PublishedSourceSeconds.Count!=3)throw new Exception("Qualified shared preview did not recover after a rejected tile.");
       var beforeGapUploads=uploaded.Count;await window.SeekAsync(gapTime);
-      if(window.PublicationPending||window.TileIsBlank(karaIndex)||!window.TileIsBlank(aliceIndex)||window.PublishedTimelineSeconds!=gapTime+sequence.KnownStart||window.PublishedSourceSeconds.Count!=1||window.PublishedActorSlots[karaIndex] is null||window.PublishedActorSlots[aliceIndex] is not null||!window.PublishedUnavailableReasons[aliceIndex]!.Contains("Overlapping")||window.PublishedShot!=gapShot||uploaded.Count!=beforeGapUploads+1||uploaded.Single(a=>a.Sequence==window.PublishedSequence).Actor!=karaIndex)throw new Exception("Backward partial seek exposed stale Alice or failed to publish Kara/stored shot.");
-      await window.SeekAsync(actorOffset);if(window.PublicationPending||window.ActorTilesBlank||window.PublishedSourceSeconds.Count!=2)throw new Exception("Return from gap did not restore both exact actors.");
+      if(window.PublicationPending||window.TileIsBlank(karaIndex)||!window.TileIsBlank(aliceIndex)||!window.TileIsBlank(lutherIndex)||window.PublishedTimelineSeconds!=gapTime+sequence.KnownStart||window.PublishedSourceSeconds.Count!=1||window.PublishedActorSlots[karaIndex] is null||window.PublishedActorSlots[aliceIndex] is not null||window.PublishedActorSlots[lutherIndex] is not null||!window.PublishedUnavailableReasons[aliceIndex]!.Contains("Overlapping")||window.PublishedShot!=gapShot||uploaded.Count!=beforeGapUploads+1||uploaded.Single(a=>a.Sequence==window.PublishedSequence).Actor!=karaIndex)throw new Exception("Backward partial seek exposed stale Alice or failed to publish Kara/stored shot.");
+      await window.SeekAsync(actorOffset);if(window.PublicationPending||window.ActorTilesBlank||window.PublishedSourceSeconds.Count!=3)throw new Exception("Return from gap did not restore all exact actors.");
       entered=new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);release=new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
       hold=true;var late=window.SeekAsync(actorOffset+sequence.Duration*.7);
       try{await entered.Task.WaitAsync(TimeSpan.FromSeconds(5));hold=false;var backGap=window.SeekAsync(gapTime);release.TrySetResult();await Task.WhenAll(late,backGap);}
       finally{release.TrySetResult();}
-      if(window.PublicationPending||window.TileIsBlank(karaIndex)||!window.TileIsBlank(aliceIndex)||window.PublishedSourceSeconds.Count!=1||window.PublishedActorSlots[aliceIndex] is not null||window.PublishedShot!=gapShot||uploaded.Where(a=>a.Sequence==window.PublishedSequence).Select(a=>a.Actor).Single()!=karaIndex)throw new Exception("Late Alice upload reappeared across partial backward seek.");
-      Console.WriteLine("PASS delayed two-actor frame invalidated by backward partial seek; Kara and stored shot publish, Alice blank with no Alice receipt.");
-      await window.SeekAsync(actorEnd);if(window.PublicationPending||!window.ActorTilesBlank||window.PublishedSourceSeconds.Count!=0||window.PublishedShot!="Crane NEW")throw new Exception("Actor end boundary did not blank both tiles.");
-      Console.WriteLine("PASS hidden two-tile shared publication barrier: delayed/rejected actor cannot expose mixed frame; backward seek and recovery exact.");
+      if(window.PublicationPending||window.TileIsBlank(karaIndex)||!window.TileIsBlank(aliceIndex)||!window.TileIsBlank(lutherIndex)||window.PublishedSourceSeconds.Count!=1||window.PublishedActorSlots[aliceIndex] is not null||window.PublishedActorSlots[lutherIndex] is not null||window.PublishedShot!=gapShot||uploaded.Where(a=>a.Sequence==window.PublishedSequence).Select(a=>a.Actor).Single()!=karaIndex)throw new Exception("Late Alice upload reappeared across partial backward seek.");
+      Console.WriteLine("PASS delayed three-actor frame invalidated by backward partial seek; Kara and stored shot publish, Alice/Luther blank with no stale receipt.");
+      await window.SeekAsync(actorEnd);if(window.PublicationPending||!window.ActorTilesBlank||window.PublishedSourceSeconds.Count!=0||window.PublishedShot!="Crane NEW")throw new Exception("Actor end boundary did not blank all tiles.");
+      Console.WriteLine("PASS hidden three-tile shared publication barrier: delayed/rejected actor cannot expose mixed frame; backward seek and recovery exact.");
       Console.WriteLine($"PASS actual simultaneous stored actor overlap {sequence.Name} {sequence.Start:R}..{sequence.End:R}: {string.Join(" + ",sequence.Actors.Select(a=>$"{a.Label} key {a.Request.Action.Keys.Primary:X} clip {a.Request.Clip.Ordinal} rig {a.Request.SourceRig.Ordinal}"))}; forward/backward source vertices independently matched.");
       };
       cutsceneList.SelectedItem=null;cutsceneList.SelectedItem=await FindCutscene(funFair);beforeSequence=budget.UsedBytes;
