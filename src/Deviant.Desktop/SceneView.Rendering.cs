@@ -258,7 +258,7 @@ public partial class SceneView
             ? SceneViewport.Viewport.Camera?.CloneCurrentValue() as HelixToolkit.Wpf.SharpDX.PerspectiveCamera : null;
         LoadRegionButton.IsEnabled = false;
         activityTerminalStage = null;
-        renderLoadingActive = true; RefreshEventTargetOrigins();
+        renderLoadingActive = true; RefreshEventTargetOrigins(); RefreshLinkedTargetDetails();
         renderLoadingStage = "Reading scene";
         renderLoadingCompleted = renderLoadingTotal = 0;
         renderLoadingTotalKnown = false;
@@ -462,7 +462,7 @@ public partial class SceneView
             provisionalLease?.Dispose();
             if (generation == renderGeneration)
             {
-                renderLoadingActive = false; RefreshEventTargetOrigins(); RefreshTransformPreview();
+                renderLoadingActive = false; RefreshEventTargetOrigins(); RefreshTransformPreview(); RefreshLinkedTargetDetails();
                 UpdateLoadingProgress();
                 UpdateRegionButtons();
             }
@@ -602,6 +602,7 @@ public partial class SceneView
                 RenderSummary.Text = RenderStatus.Text = "";
                 lastSuccessfulSceneRenderRequest = null;
                 lastSuccessfulRenderBudget = null;
+                RefreshLinkedTargetDetails();
             }
         }
     }

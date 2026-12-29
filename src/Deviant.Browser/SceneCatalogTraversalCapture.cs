@@ -11,6 +11,8 @@ namespace Deviant.Browser;
 public sealed record SettledSceneCatalogEvidence(ResourceIdentity SceneOwner,SourceRevision Revision,
     IReadOnlyList<SceneCatalogOccurrence> Candidates,bool ScopeComplete,int Unresolved,bool Capped)
 {
+    public IReadOnlyList<SceneAuthoredTerminalEvidence> AuthoredTerminals {get;init;}=[];
+    public bool AuthoredTerminalsCapped {get;init;}
     public SceneCatalogOccurrenceMatches Find(uint catalogId,ResourceIdentity catalog)=>
         SceneCatalogOccurrenceLedger.Match(SceneOwner,Revision,catalogId,catalog,Candidates,ScopeComplete);
 }
@@ -20,7 +22,11 @@ public sealed record SettledSceneCatalogEvidence(ResourceIdentity SceneOwner,Sou
 /// optional admission). The normal traversal remains authoritative and never depends on capture.</summary>
 internal sealed class SceneCatalogTraversalCapture(ResourceIdentity scene,SourceRevision revision,bool fullScope)
 {
-    internal const int MaximumCapture=128;
+    internal const int MaximumCapture=128,MaximumTerminalCapture=256;
+    // At most 256 compact rows, budgeted inside the existing 1 MiB graph bootstrap;
+    // paths and physical extents are existing traversal arrays, not copied payloads.
+    private readonly List<SceneAuthoredTerminalEvidence> terminals=[];
+    private bool terminalsCapped;
     private readonly List<SceneCatalogOccurrence> rows=[];
     private readonly Dictionary<string,SceneCatalogOccurrence> paths=new(StringComparer.Ordinal);
     private int unresolved;
@@ -61,6 +67,19 @@ internal sealed class SceneCatalogTraversalCapture(ResourceIdentity scene,Source
             instance.FieldExtents["Catalog"],table){ContainerWorld=local};
         rows.Add(receipt);paths.Add(key,receipt);
     }
+    internal void AcceptTerminal(NativeObjectDirectoryDocument directory,NativeObjectFrame frame,NativeReferenceResolver resolver,
+        IReadOnlyDictionary<ResourceIdentity,SceneHierarchyNode> nodes,IReadOnlyList<ResourceIdentity> path,Matrix4x4 ownerWorld,
+        IReadOnlyList<SourceExtent> extents,CancellationToken token)
+    {
+        if(capped||terminalsCapped)return;
+        if(terminals.Count>=MaximumTerminalCapture){terminalsCapped=true;return;}
+        if(directory.Revision!=revision||path.Count is <1 or >SceneCatalogOccurrenceLedger.MaximumDepth||
+            !paths.TryGetValue(Key(path),out var owner)||owner.Companion!=directory.Identity||owner.World!=ownerWorld||
+            extents.Count is <1 or >4096||extents.Any(e=>e.Offset<0||e.Length<=0||e.Offset>long.MaxValue-e.Length||e.PayloadSha256 is not {Length:64}))return;
+        var result=SceneAuthoredTerminalEvidence.Read(directory,frame,resolver,nodes,owner.InstancePath,extents,token);
+        if(result.Evidence is {} exact)terminals.Add(exact);
+    }
     private static string Key(IEnumerable<ResourceIdentity> path)=>string.Concat(path.Select(p=>$"{p.Key.Length}:{p.Key}"));
-    internal SettledSceneCatalogEvidence Finish()=>new(scene,revision,Array.AsReadOnly(rows.ToArray()),fullScope&&!capped&&unresolved==0,unresolved,capped);
+    internal SettledSceneCatalogEvidence Finish()=>new(scene,revision,Array.AsReadOnly(rows.ToArray()),fullScope&&!capped&&unresolved==0,unresolved,capped)
+        {AuthoredTerminals=Array.AsReadOnly(terminals.ToArray()),AuthoredTerminalsCapped=terminalsCapped};
 }

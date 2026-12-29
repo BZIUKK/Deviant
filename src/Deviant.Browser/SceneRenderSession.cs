@@ -666,6 +666,8 @@ public sealed class SceneRenderSession : IAsyncDisposable
                         nestedCatalogs.Add(new(instance.Identity, instance, instanceNode.Identity, instanceWorld, exact ? instanceNode.Record.PayloadExtent : null, exact ? local : null));
                     }
                 }
+                if (frame.NativeType == 2064 && !boundsOnly)
+                    catalogCapture.AcceptTerminal(directory,frame,lodResolver,nodeByIdentity,owner.InstancePath,owner.OwnerWorld,physicalExtents,cancellation);
                 if (frame.NativeType != 2009) continue;
                 testedOccurrences++;
                 if (!entityReader.TryRead(frame, out var meshEntity, out var entityDiagnostic) || meshEntity is null)

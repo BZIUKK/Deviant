@@ -128,9 +128,35 @@ public partial class SceneView
         if(LinkedScriptDetails is null)return;
         ClearLinkedTimelines();
         if(LinkedScriptRowsList.SelectedItem is not LinkedScriptRow row){LinkedScriptDetails.Text="";UpdateLinkedButtons();return;}
-        var l=row.Link;var a=l.Alias;var c=a.NestedKey.Context;
-        LinkedScriptDetails.Text=$"Script ordinal {l.Script.Ordinal} · alias {a.StoredName}\nAlias key {a.Key:X16} @ {a.ValueOffset}; ObjectId {a.NestedKey.Key:X16} @ {a.NestedKey.ValueOffset}; Context {c.Status}: {c.Identifier:X16} {c.StoredText} @ {c.ValueOffset}\nRegistry group {l.Group?.Identity.Ordinal}, collection {l.Collection?.Identity.Ordinal}; declaration GUID {l.Declaration?.Guid:X16} @ {l.Declaration?.GuidExtent.Offset}\n{(l.IsChildPath?"Child path: "+l.Declaration?.ChildPath?.StoredPath:"Root GameObject")}; NODE unresolved.\nScene section {l.Root?.Scene.Ordinal}, catalog {l.Root?.Catalog.Ordinal}; root GUID {l.RootDeclaration?.Guid:X16}\nScript SHA-256 {l.ScriptSha256}; trailer offset {l.TrailerStart}; group SHA-256 {l.Group?.Source.PayloadSha256}\n{(l.UsedNegativeMarkerCoverage?"Full-width GUID negative marker coverage used for unqualified group(s).":"Qualified registry declarations and collection.")}";
+        RefreshLinkedTargetDetails(selectTree:true);
         UpdateLinkedButtons();
+    }
+    private void RefreshLinkedTargetDetails(bool selectTree=false)
+    {
+        if(LinkedScriptDetails is null||LinkedScriptRowsList?.SelectedItem is not LinkedScriptRow row)return;
+        var l=row.Link;var a=l.Alias;var c=a.NestedKey.Context;
+        var presentation=SceneStoredTargetPresentation.Unknown;
+        if(!renderLoadingActive&&section is {} currentSection&&currentSection.Result.Value is {} document&&session is {} currentSession&&
+            linkedIndex is {} index&&CurrentRenderSnapshot is {} resident&&CanRetainScene(resident,requireIdle:false))
+        {
+            try
+            {
+                if(index.LinksForDecodedScene(document).Contains(l))
+                    presentation=SceneStoredTargetPresentation.Create(l,currentSection,currentSession.Snapshot,resident);
+            }
+            catch(Exception error) when(error is IOException or InvalidDataException or ArchiveException or UnauthorizedAccessException){}
+        }
+        RenderLinkedTargetDetails(l,presentation,selectTree);
+    }
+    private void RenderLinkedTargetDetails(SceneScriptGameObjectLink l,SceneStoredTargetPresentation presentation,bool selectTree)
+    {
+        var a=l.Alias;var c=a.NestedKey.Context;
+        var nodeStatus=presentation==SceneStoredTargetPresentation.Unknown?"NODE unresolved.":"Stored NODE verified in the loaded view.";
+        LinkedScriptDetails.Text=presentation.Text+"\n\n"+$"Script ordinal {l.Script.Ordinal} · alias {a.StoredName}\nAlias key {a.Key:X16} @ {a.ValueOffset}; ObjectId {a.NestedKey.Key:X16} @ {a.NestedKey.ValueOffset}; Context {c.Status}: {c.Identifier:X16} {c.StoredText} @ {c.ValueOffset}\nRegistry group {l.Group?.Identity.Ordinal}, collection {l.Collection?.Identity.Ordinal}; declaration GUID {l.Declaration?.Guid:X16} @ {l.Declaration?.GuidExtent.Offset}\n{(l.IsChildPath?"Child path: "+l.Declaration?.ChildPath?.StoredPath:"Root GameObject")}; {nodeStatus}\nScene section {l.Root?.Scene.Ordinal}, catalog {l.Root?.Catalog.Ordinal}; root GUID {l.RootDeclaration?.Guid:X16}\nScript SHA-256 {l.ScriptSha256}; trailer offset {l.TrailerStart}; group SHA-256 {l.Group?.Source.PayloadSha256}\n{(l.UsedNegativeMarkerCoverage?"Full-width GUID negative marker coverage used for unqualified group(s).":"Qualified registry declarations and collection.")}";
+        // Selecting a stored script can select only its exact existing rendered tree item;
+        // do not synthesize a mesh, a node row, a highlight, or an arrow for a transform.
+        if(selectTree&&presentation.RenderTreeKey is {} treeKey&&renderRows.TryGetValue(treeKey,out var item))
+            SelectRenderTreeItem(item);
     }
     private async void OpenLinkedScript_Click(object sender,RoutedEventArgs e)
     {

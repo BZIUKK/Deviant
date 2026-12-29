@@ -1,5 +1,8 @@
 using System.Numerics;
 using System.Reflection;
+using System.Windows;
+using System.Windows.Controls;
+using Deviant.Desktop;
 using Deviant.Assets;
 using Deviant.Core;
 using Deviant.Archives;
@@ -10,7 +13,7 @@ using Deviant.Formats.Scenes;
 internal static class AuthoredPathChecks
 {
     const BindingFlags Private=BindingFlags.Instance|BindingFlags.NonPublic;
-    internal static async Task RunAsync(ArchiveSnapshot snapshot,AssetMemoryBudget budget,SettledSceneCatalogEvidence evidence,
+    internal static async Task RunAsync(ArchiveSnapshot snapshot,AssetMemoryBudget budget,SettledSceneCatalogEvidence evidence,SceneLoadedSection section,RenderAssetSnapshot resident,
         CancellationToken token,Action<bool,string> check)
     {
         const ulong childGuid=0x3083530B5E2BA5C6,rootGuid=0x674236051278EB15;
@@ -66,6 +69,55 @@ internal static class AuthoredPathChecks
             check(Project(g:group with {Objects=[..group.Objects,child]}).Status==SceneAuthoredPathStatus.Ambiguous,"duplicate full child GUID refused");
             check(Project(r:root with {Scene=new(snapshot.IndexContentId,1)}).Status==SceneAuthoredPathStatus.Foreign,"foreign scene root refused");
             check(Project(e:evidence with {Revision=evidence.Revision with {PhysicalSourceStamp="foreign"}}).Status==SceneAuthoredPathStatus.Foreign,"foreign revision refused");
+            var compact=SceneAuthoredPathProjection.Project(group,childGuid,root,evidence,token);
+            check(compact is {Status:SceneAuthoredPathStatus.QualifiedObservedPath,Receipt:{} projection}&&
+                projection.StoredWorld==actual.Receipt!.StoredWorld&&projection.Terminal==terminal.Identity&&projection.Node==node.Identity&&
+                projection.TerminalExtents.All(e=>resident.SourceExtents.Contains(e))&&!evidence.AuthoredTerminalsCapped,
+                "actual compact retained terminal reproduces exact direct proof without reread");
+            Console.WriteLine($"AUTHORED TERMINALS count={evidence.AuthoredTerminals.Count} capped={evidence.AuthoredTerminalsCapped}");
+            // The exact registry group/root are real; the selected-link envelope below is a
+            // fixture of the previously qualified child alias. Do not reopen its script/collection.
+            var declaration=group.Objects.Single(o=>o.Guid==rootGuid);
+            var alias=new MovieAliasEntry(1,"FunFairCycloA - Alias",1){NestedKey=new(MovieAliasNestedKeyStatus.Unique,childGuid,1)
+                {Context=new(MovieAliasTargetContextStatus.Text,0,"",1)}};
+            var link=new SceneScriptGameObjectLink(new(snapshot.IndexContentId,232170),evidence.Revision,new string('a',64),0,new string('b',64),
+                alias,GameObjectRegistryStatus.Unique,child,group,null,declaration,root);
+            var presentation=SceneStoredTargetPresentation.Create(link,section,snapshot,resident);
+            check(presentation.Text.StartsWith("Stored script target found in this loaded view.")&&presentation.Text.Contains("(0, 0, 75)")&&
+                presentation.Text.Contains("Runtime activation and actor placement unverified."),"actual friendly target inspector without runtime placement claim");
+            var expectedKey=string.Join(">",compact.Receipt!.InstancePath.Select(i=>i.Key).Append(compact.Receipt.Node.Key));
+            var exactTree=resident.Hierarchy.Where(n=>n.Key==expectedKey&&n.Node==compact.Receipt.Node&&n.World==compact.Receipt.StoredWorld).Take(2).ToArray();
+            check(presentation.RenderTreeKey==(exactTree.Length==1?expectedKey:null),"selection key exists only for exact independently retained render hierarchy item");
+            check(SceneStoredTargetPresentation.Create(link,section,snapshot,null)==SceneStoredTargetPresentation.Unknown,"no resident or cached terminal evidence is unknown");
+            check(SceneStoredTargetPresentation.Create(link,section,snapshot with{PhysicalSourceStamp="stale"},resident)==SceneStoredTargetPresentation.Unknown,"stale archive stamp clears inspector qualification");
+            check(SceneStoredTargetPresentation.Create(link with{Root=root with{Scene=new(snapshot.IndexContentId,1)}},section,snapshot,resident)==SceneStoredTargetPresentation.Unknown,
+                "navigating to foreign scene does not retain old script target");
+            check(SceneStoredTargetPresentation.Create(link with{Alias=alias with{NestedKey=alias.NestedKey with{Context=new(MovieAliasTargetContextStatus.Numeric,1,ValueOffset:1)}}},section,snapshot,resident)==SceneStoredTargetPresentation.Unknown,
+                "foreign alias context cannot claim old target");
+            // Exercise the actual WPF text binding in a hidden, non-presented SceneView.
+            // Full GPU render tree realization is deliberately not required or claimed.
+            if(Application.Current is null)
+            {
+                var app=new Application{ShutdownMode=ShutdownMode.OnExplicitShutdown};
+                app.Resources.MergedDictionaries.Add(new ResourceDictionary{Source=new Uri("pack://application:,,,/Deviant;component/ControlStyles.xaml")});
+            }
+            var view=new SceneView();
+            try
+            {
+                var list=(ListBox)view.FindName("LinkedScriptRowsList");
+                var details=(TextBox)view.FindName("LinkedScriptDetails");
+                var rowType=typeof(SceneView).GetNestedType("LinkedScriptRow",BindingFlags.NonPublic)!;
+                var selected=Activator.CreateInstance(rowType,[link])!;
+                list.ItemsSource=new[]{selected};list.SelectedItem=selected;
+                check(details.Text.StartsWith(SceneStoredTargetPresentation.Unknown.Text),"hidden selection without resident starts unknown");
+                typeof(SceneView).GetMethod("RenderLinkedTargetDetails",Private)!.Invoke(view,[link,presentation,false]);
+                check(details.Text.StartsWith(presentation.Text)&&details.Text.Contains("Stored NODE verified"),"actual qualified target presentation appears in existing hidden linked script details");
+                list.SelectedItem=null;
+                check(details.Text=="","hidden deselection clears previous qualified target");
+                list.SelectedItem=selected;
+                check(details.Text.StartsWith(SceneStoredTargetPresentation.Unknown.Text)&&!details.Text.Contains("Stored NODE verified"),"hidden navigation back does not reuse stale qualified text");
+            }
+            finally{await view.DisposeAsync();}
             source.EnsureUnchanged();registry.EnsureCurrent(snapshot);
         }
         check(budget.UsedBytes==before,"authored fixture admission leases released");

@@ -21,16 +21,29 @@ public static class SceneAuthoredPathProjection
 {
     public static SceneAuthoredPathResult Project(GameObjectRegistryGroup group,ulong childGuid,GameObjectSceneRoot root,
         SettledSceneCatalogEvidence evidence,NativeObjectDirectoryDocument terminalDirectory,SceneHierarchy terminalHierarchy,
-        IReadOnlyList<SourceExtent> terminalExtents,CancellationToken token=default)
+        IReadOnlyList<SourceExtent> terminalExtents,CancellationToken token=default)=>
+        ProjectCore(group,childGuid,root,evidence,terminalDirectory,terminalHierarchy,terminalExtents,token);
+
+    /// <summary>Only already-settled compact receipts. Missing/capped data never triggers a read.</summary>
+    public static SceneAuthoredPathResult Project(GameObjectRegistryGroup group,ulong childGuid,GameObjectSceneRoot root,
+        SettledSceneCatalogEvidence evidence,CancellationToken token=default)=>
+        ProjectCore(group,childGuid,root,evidence,null,null,null,token);
+
+    private static SceneAuthoredPathResult ProjectCore(GameObjectRegistryGroup group,ulong childGuid,GameObjectSceneRoot root,
+        SettledSceneCatalogEvidence evidence,NativeObjectDirectoryDocument? terminalDirectory,SceneHierarchy? terminalHierarchy,
+        IReadOnlyList<SourceExtent>? terminalExtents,CancellationToken token)
     {
         token.ThrowIfCancellationRequested();
+        if(terminalDirectory is null&&(evidence.Capped||evidence.AuthoredTerminalsCapped||evidence.AuthoredTerminals.Count>SceneCatalogTraversalCapture.MaximumTerminalCapture))
+            return new(SceneAuthoredPathStatus.Unavailable);
         if(!group.Complete||group.Identity.MemberPath is not null||group.Revision!=evidence.Revision||
            group.Identity.IndexContentId!=evidence.Revision.IndexContentId||root.Scene!=evidence.SceneOwner||
            root.Catalog.IndexContentId!=evidence.Revision.IndexContentId||root.Catalog.MemberPath is not null||
-           terminalDirectory.Revision!=evidence.Revision||terminalDirectory.Identity.MemberPath is not null||
-           terminalHierarchy.Container!=terminalDirectory.Identity||terminalHierarchy.Revision!=evidence.Revision||
+           terminalDirectory is not null&&(terminalDirectory.Revision!=evidence.Revision||terminalDirectory.Identity.MemberPath is not null||
+           terminalHierarchy?.Container!=terminalDirectory.Identity||terminalHierarchy.Revision!=evidence.Revision||
+           terminalExtents is null||terminalExtents.Count is <1 or >4096||terminalExtents.Any(e=>!ValidExtent(e)))||
            !ValidExtent(group.Source)||!ValidExtent(root.CatalogTableExtent)||!ValidExtent(root.DependencyPairExtent)||
-           !ValidSha(root.DependencySha256)||terminalExtents.Count is <1 or >4096||terminalExtents.Any(e=>!ValidExtent(e)))
+           !ValidSha(root.DependencySha256))
             return new(SceneAuthoredPathStatus.Foreign);
         var children=group.Objects.Where(o=>o.Guid==childGuid).Take(2).ToArray();
         if(children.Length!=1)return new(children.Length==0?SceneAuthoredPathStatus.Missing:SceneAuthoredPathStatus.Ambiguous);
@@ -53,8 +66,8 @@ public static class SceneAuthoredPathProjection
             return new(SceneAuthoredPathStatus.Unavailable);
         if(evidence.Candidates.Count>SceneCatalogOccurrenceLedger.MaximumOccurrences||
             evidence.ScopeComplete&&(evidence.Capped||evidence.Unresolved!=0)||
-            terminalDirectory.Objects.Count>Deviant.Formats.Containers.NativeObjectDirectoryReader.MaximumObjects||
-            terminalHierarchy.Nodes.Count>Deviant.Formats.Containers.NativeObjectDirectoryReader.MaximumObjects)return new(SceneAuthoredPathStatus.Malformed);
+            terminalDirectory?.Objects.Count>Deviant.Formats.Containers.NativeObjectDirectoryReader.MaximumObjects||
+            terminalHierarchy?.Nodes.Count>Deviant.Formats.Containers.NativeObjectDirectoryReader.MaximumObjects)return new(SceneAuthoredPathStatus.Malformed);
         var expected=path.Entries.Skip(1).Reverse().ToArray();
         var accepted=new List<SceneCatalogOccurrence>(expected.Length);
         var parent=Matrix4x4.Identity;var previous=Array.Empty<ResourceIdentity>();var expectedContainer=evidence.SceneOwner;
@@ -76,6 +89,21 @@ public static class SceneAuthoredPathProjection
                 row.Node.IndexContentId!=evidence.Revision.IndexContentId||!Typed(row.Node,NodeRecordReader.NativeType,NativeId(row.Node)))return new(SceneAuthoredPathStatus.Malformed);
             accepted.Add(row);parent=world;previous=row.InstancePath.ToArray();expectedContainer=row.Companion;
         }
+        if(terminalDirectory is null)
+        {
+            var exact=evidence.AuthoredTerminals.Where(t=>t.Container==expectedContainer&&t.InstancePath.SequenceEqual(previous)&&t.NativeId==terminal.Id).Take(2).ToArray();
+            if(exact.Length!=1)return new(exact.Length==0?SceneAuthoredPathStatus.Unavailable:SceneAuthoredPathStatus.Ambiguous);
+            var t=exact[0];
+            if(t.Revision!=evidence.Revision||t.Terminal.Ordinal!=expectedContainer.Ordinal||t.Node.Ordinal!=expectedContainer.Ordinal||
+                t.Terminal.IndexContentId!=evidence.Revision.IndexContentId||t.Node.IndexContentId!=evidence.Revision.IndexContentId||
+                !Typed(t.Terminal,2064,terminal.Id)||!Typed(t.Node,NodeRecordReader.NativeType,NativeId(t.Node))||
+                t.NodeExtent.Container!=expectedContainer||t.NodeExtent.Length!=NodeRecordReader.PayloadBytes||
+                t.NodeReferenceExtent.Container!=expectedContainer||t.NodeReferenceExtent.Length!=8||
+                t.PhysicalExtents.Count is <1 or >4096||t.PhysicalExtents.Any(e=>!ValidExtent(e))||
+                !SceneCatalogOccurrenceLedger.TryCompose(t.ContainerWorld,parent,out var world))
+                return new(SceneAuthoredPathStatus.Malformed);
+            return Finish(t.Terminal,t.Node,t.PhysicalExtents,t.NodeExtent,t.NodeReferenceExtent,world);
+        }
         if(terminalDirectory.Identity!=expectedContainer)return new(SceneAuthoredPathStatus.Foreign);
         var frameMatches=terminalDirectory.Objects.Where(f=>f.NativeType==terminal.Type&&f.NativeId==terminal.Id).Take(2).ToArray();
         if(frameMatches.Length!=1)return new(frameMatches.Length==0?SceneAuthoredPathStatus.Missing:SceneAuthoredPathStatus.Ambiguous);
@@ -92,7 +120,7 @@ public static class SceneAuthoredPathProjection
         var nodes=terminalDirectory.Objects.Where(f=>f.NativeType==NodeRecordReader.NativeType&&f.NativeId==nodeId).Take(2).ToArray();
         if(nodes.Length!=1)return new(nodes.Length==0?SceneAuthoredPathStatus.Missing:SceneAuthoredPathStatus.Ambiguous);
         var nativeNode=nodes[0];
-        var graphNodes=terminalHierarchy.Nodes.Where(n=>n.Identity==nativeNode.Identity).Take(2).ToArray();
+        var graphNodes=terminalHierarchy!.Nodes.Where(n=>n.Identity==nativeNode.Identity).Take(2).ToArray();
         if(graphNodes.Length!=1)return new(graphNodes.Length==0?SceneAuthoredPathStatus.Missing:SceneAuthoredPathStatus.Ambiguous);
         var node=graphNodes[0];
         if(node.Record.PayloadExtent!=nativeNode.PayloadExtent||node.Record.Revision!=evidence.Revision||node.Record.NativeId!=nodeId||
@@ -102,10 +130,13 @@ public static class SceneAuthoredPathProjection
             !SceneTransformMath.TryRead(transform,out var terminalWorld)||
             !SceneCatalogOccurrenceLedger.TryCompose(terminalWorld,parent,out var composed))
             return new(SceneAuthoredPathStatus.Malformed);
-        return new(SceneAuthoredPathStatus.QualifiedObservedPath,new(group.Identity,childGuid,path.MeshGuid,evidence.Revision,evidence.SceneOwner,
-            Array.AsReadOnly(previous),frame.Identity,node.Identity,composed,group.Source,Array.AsReadOnly(terminalExtents.ToArray()),
-            node.Record.PayloadExtent,evidence.ScopeComplete,root,accepted.AsReadOnly(),Array.AsReadOnly(path.Entries.ToArray()),entity.FieldExtents["Node"]));
+        return Finish(frame.Identity,node.Identity,terminalExtents!,node.Record.PayloadExtent,entity.FieldExtents["Node"],composed);
 
+        SceneAuthoredPathResult Finish(ResourceIdentity terminalIdentity,ResourceIdentity nodeIdentity,IReadOnlyList<SourceExtent> extents,
+            DecodedExtent nodeExtent,DecodedExtent nodeReference,Matrix4x4 composedWorld)=>
+            new(SceneAuthoredPathStatus.QualifiedObservedPath,new(group.Identity,childGuid,path.MeshGuid,evidence.Revision,evidence.SceneOwner,
+                Array.AsReadOnly(previous),terminalIdentity,nodeIdentity,composedWorld,group.Source,Array.AsReadOnly(extents.ToArray()),
+                nodeExtent,evidence.ScopeComplete,root,accepted.AsReadOnly(),Array.AsReadOnly(path.Entries.ToArray()),nodeReference));
         bool InGroup(DecodedExtent e)=>e.Container==group.Identity&&e.Offset>=27&&e.Length>0&&e.Offset<=group.Source.Length-e.Length;
     }
 

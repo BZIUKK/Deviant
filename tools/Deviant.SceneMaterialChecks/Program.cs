@@ -288,7 +288,7 @@ internal static class Program
                 var actualChild=evidence.Candidates.Single(r=>r.InstancePath.Count==2&&r.CatalogId==2664&&r.Catalog.Ordinal==64908&&r.Companion.Ordinal==64909&&r.Node.MemberPath=="dc-object/2/2002/394757");
                 Check(actualChild.InstancePath[0]==actualRoot.InstancePath[0]&&actualChild.InstancePath[1].MemberPath=="dc-object/4/2207/34332"&&actualChild.InstancePath[1].Ordinal==actualRoot.Companion.Ordinal&&actualChild.Node.Ordinal==actualRoot.Companion.Ordinal,"actual exact nested ENTCATLG catalog and NODE witness, not inferred from mesh or names");
                 Check(rendered.Occurrences.Count==435&&rendered.Meshes.Count==435&&rendered.Materials.Count==24,"actual existing healthy branch renderer output unchanged");
-                if(authoredPath)await AuthoredPathChecks.RunAsync(archive,budget,evidence,sceneToken,Check);
+                if(authoredPath)await AuthoredPathChecks.RunAsync(archive,budget,evidence,section,rendered,sceneToken,Check);
                 var linkedContext=new SceneLinkedCutsceneContext(evidence.SceneOwner,evidence.Revision,section.Descriptor.Label);
                 var inspected=linkedContext.WithResident(archive,rendered);
                 Check(inspected.InspectedCatalogPlacements==2&&!inspected.FullCatalogScope&&inspected.DisplayText.Contains("Fun Fair Cyclo. Actor placement unverified. 2 stored catalog placements inspected in the loaded view."),"actual settled resident adds only friendly typed catalog count; actor placement remains unverified");

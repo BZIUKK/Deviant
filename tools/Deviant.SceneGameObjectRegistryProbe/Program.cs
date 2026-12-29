@@ -128,6 +128,21 @@ Check(ProjectFixture(e:settled with{Candidates=[firstReceipt,secondReceipt with{
 Check(ProjectFixture(r:rootReceipt with{Scene=terminalBody}).Status==SceneAuthoredPathStatus.Foreign,"unrelated scene root refused");
 Check(ProjectFixture(g:projectionGroup with{Revision=new("fixture","stale")}).Status==SceneAuthoredPathStatus.Foreign,"stale revision refused");
 Check(ProjectFixture(g:projectionGroup with{Objects=[..projectionGroup.Objects,projectionGroup.Objects[1]]}).Status==SceneAuthoredPathStatus.Ambiguous,"duplicate full child GUID refused");
+var compactTerminal=new SceneAuthoredTerminalEvidence(terminalBody,rev,[first,second],terminalFrame.Identity,12095,nodeFrame.Identity,
+    terminalLocal,nodeFrame.PayloadExtent,new(terminalBody,terminalFrame.PayloadExtent.Offset+44,8),[physical]);
+var captured=settled with {AuthoredTerminals=[compactTerminal]};
+SceneAuthoredPathResult ProjectCaptured(SettledSceneCatalogEvidence e)=>SceneAuthoredPathProjection.Project(projectionGroup,childGuid,rootReceipt,e);
+Check(ProjectCaptured(captured) is {Status:SceneAuthoredPathStatus.QualifiedObservedPath,Receipt:{ } capturedReceipt}&&
+    capturedReceipt.StoredWorld==terminalLocal*secondLocal*firstLocal&&capturedReceipt.Terminal==terminalFrame.Identity,
+    "settled pointer-free terminal matches exact direct projection without directory");
+Check(ProjectCaptured(captured with {AuthoredTerminals=[]}).Status==SceneAuthoredPathStatus.Unavailable,"missing compact terminal is unknown, no reread");
+Check(ProjectCaptured(captured with {AuthoredTerminalsCapped=true}).Status==SceneAuthoredPathStatus.Unavailable,"capped terminal capture remains unknown");
+Check(ProjectCaptured(captured with {Capped=true}).Status==SceneAuthoredPathStatus.Unavailable,"capped catalog capture remains unknown");
+Check(ProjectCaptured(captured with {AuthoredTerminals=[compactTerminal,compactTerminal]}).Status==SceneAuthoredPathStatus.Ambiguous,"duplicate compact terminal remains ambiguous");
+Check(ProjectCaptured(captured with {AuthoredTerminals=[compactTerminal with {InstancePath=[first]}]}).Status==SceneAuthoredPathStatus.Unavailable,"wrong nested instance path remains unknown");
+Check(ProjectCaptured(captured with {AuthoredTerminals=[compactTerminal with {Revision=new("fixture","foreign")}]}).Status==SceneAuthoredPathStatus.Malformed,"stale terminal receipt refused");
+Check(ProjectCaptured(captured with {AuthoredTerminals=[compactTerminal with {NodeReferenceExtent=new(terminalBody,0,4)}]}).Status==SceneAuthoredPathStatus.Malformed,"bad typed NODE reference width refused");
+Check(ProjectCaptured(captured with {AuthoredTerminals=[compactTerminal with {ContainerWorld=Matrix4x4.CreateTranslation(float.PositiveInfinity,0,0)}]}).Status==SceneAuthoredPathStatus.Malformed,"nonfinite terminal receipt refused");
 var actor=Parse(Group(Entity(rootGuid,Catalog(component:0x02DCBF62),true))).Objects.Single();
 Check(actor.CharacterCatalog?.CatalogId==42&&actor.Catalog is null,"native GC_CHARACTER exact typed catalog distinct from scene GC_MESH");
 Check(Parse(Group(Entity(rootGuid,Catalog(duplicate:true,component:0x02DCBF62)))).Objects.Single().CharacterCatalog is null,"ambiguous character catalog rejected");
