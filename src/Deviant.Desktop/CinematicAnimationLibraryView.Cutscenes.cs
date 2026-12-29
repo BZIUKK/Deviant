@@ -10,9 +10,9 @@ namespace Deviant.Desktop;
 public partial class CinematicAnimationLibraryView
 {
     public const int CutscenePageSize=128;
-    public sealed record CutsceneChoice(CinematicCutsceneEntry Entry,int Version,int Versions)
+    public sealed record CutsceneChoice(CinematicCutsceneEntry Entry,int Version,int Versions,CinematicSequenceOpportunity? Opportunity=null)
     {
-        public string DisplayLabel=>$"{Entry.DisplayName}{(Versions>1?$" · version {Version}":"")} · {Entry.QualifiedActions}/{Entry.DeclaredActions} actions ({(Entry.Complete?"complete":"partial")})";
+        public string DisplayLabel=>$"{Entry.DisplayName}{(Versions>1?$" · version {Version}":"")} · {Entry.QualifiedActions}/{Entry.DeclaredActions} actions ({(Entry.Complete?"complete":"partial")})"+(Opportunity is {} candidate?$" | {Math.Min(candidate.MaximumRoles,3)} actor candidates, {candidate.OverlapSeconds:0.##} s overlap":"");
     }
     public sealed record CutsceneActionChoice(CinematicActionReference Action,int Occurrence)
     {
@@ -93,7 +93,7 @@ public partial class CinematicAnimationLibraryView
         try
         {
             ClearGlobalResults(true);ClearCutsceneResults(true);BrowseByCutscene.IsChecked=true;cutsceneModeActive=true;
-            Models.ItemsSource=null;Animations.ItemsSource=null;CutsceneSearch.Text="";AnimationSearch.Text="";ModelSearch.Text="";IncludeAliases.IsChecked=false;
+            Models.ItemsSource=null;Animations.ItemsSource=null;CutsceneSearch.Text="";ActorPreviewCandidates.IsChecked=false;AnimationSearch.Text="";ModelSearch.Text="";IncludeAliases.IsChecked=false;
         }
         finally{updating=old;}
         UpdateBrowseHeadings();RefreshCutsceneList(entry);UpdateButtons();
@@ -122,11 +122,26 @@ public partial class CinematicAnimationLibraryView
             using var scratch=memory.Reserve(checked(4096L+all.Count*160L+all.Sum(e=>8L*Math.Min(512,e.StoredName?.Length??0))),"cutscene search scratch");
             // Exact source identity remains on each entry; disambiguate duplicate displayed names without raw IDs.
             var sorted=all.Where(e=>term.Length==0||(e.StoredName?.Contains(term,StringComparison.OrdinalIgnoreCase)==true||e.DisplayName.Contains(term,StringComparison.OrdinalIgnoreCase))).OrderBy(e=>e.DisplayName,StringComparer.OrdinalIgnoreCase).ThenBy(e=>e.Script.Ordinal).ThenBy(e=>e.ListStart).ToArray();
+            CinematicSequenceDiscoveryResult? ranked=null;
+            var alphabetic=sorted;
+            if(ActorPreviewCandidates.IsChecked==true&&projectedRegistry is {} registry&&projectedCompatibility is {} compatibility)
+            {
+                ranked=CinematicSequenceDiscovery.Rank(sorted,a=>CinematicSequenceRequest.CandidateObjectGuid(a,registry,compatibility),memory);
+                sorted=ranked.Ranked.Select(r=>r.Entry).ToArray();
+            }
             cutsceneResultCount=sorted.Length;
             if(preferred is not null&&ExactCutscenePageIndex(sorted,preferred) is int pageIndex)cutscenePageIndex=pageIndex;
             cutscenePageIndex=Math.Clamp(cutscenePageIndex,0,Math.Max(0,(sorted.Length-1)/CutscenePageSize));
             int start=cutscenePageIndex*CutscenePageSize,end=Math.Min(start+CutscenePageSize,sorted.Length);var page=new List<CutsceneChoice>(end-start);
-            for(int i=0;i<sorted.Length;)
+            if(ranked is not null)
+            {
+                for(int at=start;at<end;at++)
+                {
+                    var entry=sorted[at];var same=alphabetic.Where(e=>StringComparer.OrdinalIgnoreCase.Equals(e.DisplayName,entry.DisplayName)).ToArray();
+                    page.Add(new(entry,Array.FindIndex(same,e=>ReferenceEquals(e,entry))+1,same.Length,ranked.Ranked[at]));
+                }
+            }
+            else for(int i=0;i<sorted.Length;)
             {
                 int j=i+1;while(j<sorted.Length&&StringComparer.OrdinalIgnoreCase.Equals(sorted[i].DisplayName,sorted[j].DisplayName))j++;
                 for(int at=Math.Max(i,start);at<Math.Min(j,end);at++)page.Add(new(sorted[at],at-i+1,j-i));
@@ -135,7 +150,7 @@ public partial class CinematicAnimationLibraryView
             cutscenePageLease=memory.Reserve(checked(4096L+page.Count*512L),"cutscene search page");cutscenePage=page.ToArray();
             bool old=updating;updating=true;try{CutsceneList.ItemsSource=cutscenePage;CutsceneList.SelectedItem=preferred is null?null:cutscenePage.SingleOrDefault(e=>ReferenceEquals(e.Entry,preferred));}finally{updating=old;}
             if(CutsceneList.SelectedItem is CutsceneChoice)RefreshCutsceneActions(true);
-            CutsceneCount.Text=sorted.Length==0?"No cutscenes match your search.":$"{sorted.Length:N0} stored {(sorted.Length==1?"cutscene":"cutscenes")}.";
+            CutsceneCount.Text=ranked is not null?(sorted.Length==0?"No actor preview candidates with retained timing match your search.":$"Showing {sorted.Length:N0} of {ranked.Qualified:N0} stored overlap candidates; model and motion validated when opened.")+(ranked.WithActivity<ranked.Visited?" Timing is not retained for every cutscene.":""):sorted.Length==0?"No cutscenes match your search.":$"{sorted.Length:N0} stored {(sorted.Length==1?"cutscene":"cutscenes")}.";
         }
         catch(ArchiveException ex)when(ex.Code=="AssetMemoryLimit"){ClearCutsceneResults(true);CutsceneCount.Text="Cutscene search exceeds spare memory. Existing animation library is unchanged.";}
         UpdateCutscenePaging();UpdateButtons();
@@ -201,6 +216,7 @@ public partial class CinematicAnimationLibraryView
         PreviousCutsceneActionPage.IsEnabled=cutsceneActionPageIndex>0&&cutsceneActionCount>0;NextCutsceneActionPage.IsEnabled=(cutsceneActionPageIndex+1)*CutscenePageSize<cutsceneActionCount;
         CutsceneActionPageStatus.Text=cutsceneActionCount==0?"":$"Page {cutsceneActionPageIndex+1:N0} of {(cutsceneActionCount+CutscenePageSize-1)/CutscenePageSize:N0}";
     }
+    private void ActorPreviewCandidates_Changed(object sender,RoutedEventArgs e){if(!IsCutsceneFirst||updating||cutsceneSearchDebounce is null)return;ClearCutsceneResults(true);CutsceneCount.Text="Searching cutscenes.";cutsceneSearchPending=true;cutsceneSearchDebounce.Start();UpdateButtons();}
     private void CutsceneSearch_Changed(object sender,TextChangedEventArgs e)
     {if(!IsCutsceneFirst||updating||cutsceneSearchDebounce is null)return;ClearCutsceneResults(true);CutsceneCount.Text="Searching cutscenes.";cutsceneSearchPending=true;cutsceneSearchDebounce.Start();UpdateButtons();}
     private void CutsceneChanged(object sender,SelectionChangedEventArgs e){if(!updating&&IsCutsceneFirst)RefreshCutsceneActions(true);}

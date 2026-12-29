@@ -11,9 +11,18 @@ public sealed class CinematicSequenceRequest
     public CinematicCutsceneEntry Entry { get; }
     public IReadOnlyList<AuthoredCinematicClipRequest> Candidates { get; }
     private CinematicSequenceRequest(CinematicCutsceneEntry entry,IReadOnlyList<AuthoredCinematicClipRequest> candidates){Entry=entry;Candidates=candidates;}
-    public static bool CanAttempt(CinematicCutsceneEntry entry,CinematicRegistryRoleIndex registry,CinematicRigCompatibilityIndex compatibility)=>
-        entry.Complete&&entry.QualifiedActions<=512&&entry.ExactIndexedAnimations.Count==entry.QualifiedAnimationActions&&
-        entry.ExactIndexedAnimations.Where(a=>AuthoredCinematicClipRequest.CanAttempt(registry.ForAction(a),compatibility.ForAction(a,registry))).Select(a=>a.Keys.Primary).Distinct().Take(2).Count()==2;
+    public static ulong? CandidateObjectGuid(CinematicActionReference action,CinematicRegistryRoleIndex registry,CinematicRigCompatibilityIndex compatibility)
+    {var role=registry.ForAction(action);return AuthoredCinematicClipRequest.CanAttempt(role,compatibility.ForAction(action,registry))?role!.ObjectGuid:null;}
+    public static bool CanAttempt(CinematicCutsceneEntry entry,CinematicRegistryRoleIndex registry,CinematicRigCompatibilityIndex compatibility)
+    {
+        if(entry.Activity is not null)
+        {
+            try{return CinematicSequenceDiscovery.Describe(entry,a=>CandidateObjectGuid(a,registry,compatibility)) is not null;}
+            catch(InvalidDataException){return false;}
+        }
+        // Optional summary unavailable: preserve the existing exact on-demand admission path.
+        return entry.Complete&&entry.QualifiedActions<=512&&entry.ExactIndexedAnimations.Count==entry.QualifiedAnimationActions&&entry.ExactIndexedAnimations.Where(a=>CandidateObjectGuid(a,registry,compatibility) is not null).Select(a=>a.Keys.Primary).Distinct().Take(2).Count()==2;
+    }
     public static CinematicSequenceRequest Create(ArchiveSnapshot source,MovieCinematicBulkIndex cinematic,CinematicRegistryRoleIndex registry,CinematicRigCompatibilityIndex compatibility,CinematicCutsceneEntry entry)
     {
         if(!cinematic.Cutscenes.Any(e=>ReferenceEquals(e,entry))||!CanAttempt(entry,registry,compatibility))throw new InvalidDataException("Two exact stored character roles are not available in this cutscene.");

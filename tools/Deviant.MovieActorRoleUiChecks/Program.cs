@@ -29,6 +29,21 @@ class Program
     try{CinematicIntervalSweep.Plan(Enumerable.Range(0,513).Select(i=>new CinematicIntervalSweep.Action(i,1,0,10)).ToArray(),0,10);throw new Exception("Action cap not enforced.");}catch(InvalidDataException){}
     try{CinematicIntervalSweep.Plan(Enumerable.Range(0,400).Select(i=>new CinematicIntervalSweep.Action(i,(ulong)i+1,i/100d,10-i/100d)).ToArray(),0,10);throw new Exception("Retained interval entry cap not enforced.");}catch(InvalidDataException){}
     try{CinematicIntervalSweep.Plan([new CinematicIntervalSweep.Action(1,1,0,10)],0,10,new CancellationToken(true));throw new Exception("Cancellation not enforced.");}catch(OperationCanceledException){}
+    var rev=new SourceRevision("rank-fixture","stamp");var script=new ResourceIdentity("rank-fixture",1);
+    CinematicActionReference Row(ulong key,int ordinal)=>new(script,"script",ordinal,ordinal+1,"action","name",new MovieAnimationAliasKeys(key,0),new MovieTypedReference(2033,(uint)ordinal),new ResourceIdentity("rank-fixture",ordinal),new CinematicClipFrame(true,14,"fixture"),MovieAliasResolutionStatus.Unique,null,null,null,null,100,"trailer");
+    var r1=Row(0x100000000UL,1);var r2=Row(0x200000000UL,2);var r3=Row(0x300000000UL,3);
+    CinematicCutsceneActionClock C(CinematicActionReference row,int i,double? start,double? end,bool direct=true)=>new(i,row.Keys.Primary,start,end,direct,row);
+    CinematicCutsceneEntry E(int offset,params CinematicCutsceneActionClock[] clocks)=>new CinematicCutsceneEntry(rev,script,"script",100,"trailer",offset,offset+10,"list","fixture",clocks.Length,clocks.Length,true,clocks.Length,clocks.Select(c=>c.ExactRow!).ToArray()){Activity=new(0,10,clocks)};
+    ulong? GuidFor(CinematicActionReference row)=>row.Keys.Primary;
+    var mixed=E(10,C(r1,1,0,10),C(r2,2,1,8),C(r3,3,3,5));var result=CinematicSequenceDiscovery.Describe(mixed,GuidFor)??throw new Exception("Rank fixture refused.");
+    if(result.MaximumRoles!=3||result.OverlapSeconds!=7||result.RoleSeconds!=16)throw new Exception("Stored timing overlap totals incorrect.");
+    if(CinematicSequenceDiscovery.Describe(E(20,C(r1,1,0,4),C(r2,2,4,10)),GuidFor) is not null||CinematicSequenceDiscovery.Describe(mixed,_=>1UL) is not null)throw new Exception("Touching intervals or duplicate GUID counted as overlapping distinct roles.");
+    var unknown=Row(0,4);if(CinematicSequenceDiscovery.Describe(E(30,C(r1,1,0,10),C(r2,2,0,10),C(unknown,4,0,null)),GuidFor) is not null)throw new Exception("Unknown role ignored.");
+    if(CinematicSequenceDiscovery.Describe(E(31,C(r1,1,0,10),C(r2,2,0,10),C(r1,3,0,null,false)),GuidFor) is not null)throw new Exception("Unqualified conflicting action ignored.");
+    var rankMemory=new AssetMemoryBudget(16L*1024*1024);var rank=CinematicSequenceDiscovery.Rank(Enumerable.Range(0,140).Select(i=>mixed with{ListStart=i}).ToArray(),GuidFor,rankMemory);
+    if(rank.Ranked.Count!=128||rank.Qualified!=140||rank.Ranked[0].Entry.ListStart!=0||rank.Ranked[^1].Entry.ListStart!=127||rankMemory.UsedBytes!=0)throw new Exception("Bounded ranking order or ledger wrong.");
+    try{_=CinematicSequenceDiscovery.Rank([mixed],GuidFor,rankMemory,new CancellationToken(true));throw new Exception("Ranking cancellation ignored.");}catch(OperationCanceledException){}
+    Console.WriteLine("PASS rank metadata: full-width roles, distinct GUID, exact half-open overlap, conflicting unknown/ineligible action, cap and ledger.");
     Console.WriteLine("PASS pure exact role interval sweep: partial overlaps, half-open boundary, zero length, unknown role/end, capacity and cancellation; no archive opened.");exit=0;return;
    }
    var snapshot=await new ArchiveReader().OpenAsync(args[0]);var budget=new AssetMemoryBudget(args.Length>1&&args[1]=="--library"?2L*1024*1024*1024:AssetMemoryBudget.DefaultMaximumBytes);var view=new AnimationRecordView();await view.LoadAsync(snapshot,default,budget);
@@ -106,7 +121,7 @@ class Program
     var tabs=(TabControl)view.FindName("WorkspaceTabs");
     async Task Capture(string suffix)
     {
-        if(args.Length<3)return;
+        if(args.Length<3||args[2].StartsWith("--",StringComparison.Ordinal))return;
         var theme=typeof(AnimationRecordView).Assembly.GetType("Deviant.Desktop.ThemePalette")!;
         theme.GetMethod("Dispose",System.Reflection.BindingFlags.Public|System.Reflection.BindingFlags.Static)!.Invoke(null,null);theme.GetMethod("Initialize",System.Reflection.BindingFlags.Public|System.Reflection.BindingFlags.Static)!.Invoke(null,new object?[]{app,true});
         view.SetResourceReference(Control.BackgroundProperty,"WindowBackground");
@@ -294,7 +309,12 @@ class Program
     var cutEntries=cutIndex.Cutscenes;long originalScriptBytes=cutIndex.ScriptBytesRead,originalClipBytes=cutIndex.ClipHeaderBytesRead;
     Console.WriteLine($"Actual cutscene coverage: {cutIndex.CutsceneScriptsIndexed}/{cutIndex.Scope.Candidates.Count} scripts, {cutIndex.CutsceneScriptsOmitted} omitted, {cutEntries.Count} lists ({cutEntries.Count(x=>x.Complete)} complete/{cutEntries.Count(x=>!x.Complete)} partial), retained {cutIndex.CutsceneRetainedBytes} bytes, diagnostic {cutIndex.CutsceneCoverageDiagnostic??"none"}.");
     if(cutEntries.Count==0)throw new Exception("Optional cutscene corpus unavailable after one authorized library pass; report coverage before changing limits.");
-    if(cutIndex.CutsceneRetainedBytes>CinematicCutsceneCatalog.MaximumRetainedBytes||cutEntries.Count>CinematicCutsceneCatalog.MaximumLists)throw new Exception("Optional cutscene limits exceeded.");
+    var overlapRank=CinematicSequenceDiscovery.Rank(cutEntries,a=>CinematicSequenceRequest.CandidateObjectGuid(a,cutRegistry,cutCompatibility),budget);
+    if(overlapRank.Qualified==0||overlapRank.WithActivity==0||overlapRank.Visited!=cutEntries.Count||cutIndex.ScriptBytesRead!=originalScriptBytes||cutIndex.ClipHeaderBytesRead!=originalClipBytes)throw new Exception("Retained overlap discovery unavailable or reopened index sources.");
+    Console.WriteLine($"Actual retained overlap discovery: {overlapRank.Qualified}/{overlapRank.WithActivity} lists with activity, {overlapRank.Visited} retained lists visited, {overlapRank.BoundedOmissions} bounded omissions, top {overlapRank.Ranked.Count}.");
+    foreach(var rank in overlapRank.Ranked.Take(8))Console.WriteLine($"  candidate {rank.Entry.DisplayName} script={rank.Entry.Script.Ordinal} list={rank.Entry.ListStart} roles={rank.MaximumRoles} overlap={rank.OverlapSeconds:R}s roleSeconds={rank.RoleSeconds:R} previewRoleSeconds={rank.PreviewRoleSeconds:R}");
+    var alternate=overlapRank.Ranked.FirstOrDefault(x=>x.OverlapSeconds>=1&&x.Entry.Script.Ordinal!=232613&&x.Entry.Script.Ordinal!=232195)??throw new Exception("No alternate role-overlap candidate.");Console.WriteLine($"Data-ranked alternate {alternate.Entry.DisplayName}: script={alternate.Entry.Script.Ordinal}, list={alternate.Entry.ListStart}");
+    if(cutIndex.CutsceneRetainedBytes>CinematicCutsceneCatalog.MaximumTotalRetainedBytes||cutIndex.CutsceneActivityBytes>CinematicCutsceneCatalog.MaximumActivityBytes||cutEntries.Count>CinematicCutsceneCatalog.MaximumLists)throw new Exception("Optional cutscene limits exceeded.");
     byCutscene.IsChecked=true;
     if(!library.IsCutsceneFirst||!cutsceneCoverage.Text.Contains("Not every game cutscene")||cutsceneList.Items.Count>128||preview.IsEnabled)throw new Exception("Cutscene mode initial coverage/paging failed.");
     var firstCutscenePage=cutsceneList.Items.Cast<CinematicAnimationLibraryView.CutsceneChoice>().Select(x=>(x.Entry.Script,x.Entry.ListStart)).ToHashSet();
@@ -310,6 +330,42 @@ class Program
       }
       throw new Exception("Exact cutscene selection missing: "+e.DisplayName);
     }
+    var actorFilter=(CheckBox)library.FindName("ActorPreviewCandidates");actorFilter.IsChecked=true;await WaitCutsceneSearch();
+    var rankedRows=cutsceneList.Items.Cast<CinematicAnimationLibraryView.CutsceneChoice>().ToArray();
+    if(rankedRows.Length!=overlapRank.Ranked.Count||rankedRows.Where((r,i)=>!ReferenceEquals(r.Entry,overlapRank.Ranked[i].Entry)||r.Opportunity is null).Any()||!cutsceneCount.Text.Contains("stored overlap candidates")||cutIndex.ScriptBytesRead!=originalScriptBytes||cutIndex.ClipHeaderBytesRead!=originalClipBytes)throw new Exception("Task-first ranked filter substituted candidates or reread indexed sources.");
+    cutsceneSearch.Text=alternate.Entry.DisplayName;await WaitCutsceneSearch();if(!cutsceneList.Items.Cast<CinematicAnimationLibraryView.CutsceneChoice>().Any(r=>ReferenceEquals(r.Entry,alternate.Entry)))throw new Exception("Ranked name search lost exact candidate.");
+    if(args.Contains("--ranked-alternate"))
+    {
+      // The ranked retained entry alone decides the candidate. Pin the observed exact identity before opening any new source.
+      if(alternate.Entry.Script.Ordinal!=274040||alternate.Entry.ListStart!=24581||alternate.Entry.DisplayName!="mCyc_2")throw new Exception("Ranked alternate changed; do not substitute an unreviewed source.");
+      cutsceneList.SelectedItem=cutsceneList.Items.Cast<CinematicAnimationLibraryView.CutsceneChoice>().Single(r=>ReferenceEquals(r.Entry,alternate.Entry));
+      bool qualifiedAlternate=false;view.ScriptRoles.SequenceProvider=async(request,ct)=>{
+        if(!ReferenceEquals(request.Entry,alternate.Entry))throw new Exception("Alternate source substituted.");
+        await using var refs=new CatalogReferenceProvider(snapshot,budget);
+        await using var catalog=new TextureCatalogSession(snapshot,new SourceRevision(snapshot.IndexContentId,snapshot.PhysicalSourceStamp),referenceProvider:refs);
+        using var pause=catalog.PauseBackgroundDiscovery();await using var texture=new NativeTextureSession(catalog);var models=new NativeModelSession(texture,budget);
+        using var seq=await CinematicSequenceSession.OpenAsync(snapshot,request,refs,models,budget,ct);
+        if(seq.Actors.Count<2||seq.Actors.Select(a=>a.Request.Role.ObjectGuid).Distinct().Count()!=seq.Actors.Count||seq.Duration<=0)throw new Exception("Alternate exact role binding refused.");
+        foreach(double elapsed in new[]{0,seq.Duration*.5,seq.Duration*.2,seq.Duration})
+        {
+          using var frame=seq.Sample(elapsed,ct);if(!frame.HasQualifiedActors||frame.Slots.Count!=seq.Actors.Count)throw new Exception("Alternate shared frame incomplete.");
+          for(int i=0;i<seq.Actors.Count;i++)
+          {
+            var actor=seq.Actors[i];var slot=frame.Slots[i]??throw new Exception("Alternate actor slot absent.");
+            float time=actor.Segment.SourceSeconds(frame.TimelineSeconds-actor.Segment.TimelineStart);if(time!=slot.SourceSeconds)throw new Exception("Alternate clock mismatch.");
+            using var direct=actor.Clip.CreateFrame(time,true,ct);foreach(var (key,p) in slot.Pose.Primitives){var q=direct.Primitives[key];if(p.Positions.Count!=q.Positions.Count||p.Positions.Zip(q.Positions).Any(v=>v.First!=v.Second||!float.IsFinite(v.First.X)||!float.IsFinite(v.First.Y)||!float.IsFinite(v.First.Z)))throw new Exception("Alternate actual source vertex mismatch.");}
+          }
+        }
+        await using var window=new CutsceneSequencePreviewWindow(seq,null,ct,(i,s,t)=>{t.ThrowIfCancellationRequested();if(!ReferenceEquals(s,seq.Actors[i].Model))throw new Exception("Wrong alternate displayed model.");return Task.CompletedTask;},(i,p,t)=>{t.ThrowIfCancellationRequested();return Task.FromResult(true);});
+        await window.InitializeAsync();await window.SeekAsync(seq.Start-seq.KnownStart+seq.Duration*.75);await window.SeekAsync(seq.Start-seq.KnownStart+seq.Duration*.25);
+        if(window.IsVisible||window.PublicationPending||window.PublishedSourceSeconds.Count!=seq.Actors.Count)throw new Exception("Alternate hidden shared clock not published.");
+        qualifiedAlternate=true;Console.WriteLine($"PASS data-derived alternate actual preview {seq.Name}, {seq.Start:R}..{seq.End:R}: {string.Join(" + ",seq.Actors.Select(a=>$"{a.Label} clip={a.Request.Clip.Ordinal} rig={a.Request.SourceRig.Ordinal}"))}, independently matched source vertices and backward clock.");
+      };
+      try{cutsceneList.SelectedItem=null;cutsceneList.SelectedItem=cutsceneList.Items.Cast<CinematicAnimationLibraryView.CutsceneChoice>().Single(r=>ReferenceEquals(r.Entry,alternate.Entry));var button=(Button)library.FindName("PreviewCutscene");if(!button.IsEnabled)throw new Exception("Ranked alternate button unavailable.");button.RaiseEvent(new RoutedEventArgs(Button.ClickEvent));while(library.IsProcessing)await Task.Delay(20);if(!qualifiedAlternate)throw new Exception("Ranked alternate actual admission refused: "+library.ActivityStatus);}
+      finally{view.ScriptRoles.SequenceProvider=null;}
+    }
+    actorFilter.IsChecked=false;await WaitCutsceneSearch();if(cutsceneList.Items.Cast<CinematicAnimationLibraryView.CutsceneChoice>().Any(r=>r.Opportunity is not null))throw new Exception("Ordinary search no longer alphabetical.");
+    Console.WriteLine("PASS optional task-first ranked filter, exact result identity, name search, ordinary return and no reread.");
     var selectedCut=cutEntries.Where(e=>e.Complete&&e.StoredName is {Length:>0}).SelectMany(e=>e.ExactIndexedAnimations.Select(a=>(Entry:e,Action:a)))
       .Where(x=>!string.IsNullOrWhiteSpace(x.Action.StoredActionName)&&x.Action.ClipFrame.Qualified&&x.Action.Clip is not null&&AuthoredCinematicClipRequest.CanAttempt(cutRegistry.ForAction(x.Action),cutCompatibility.ForAction(x.Action,cutRegistry)))
       .Select(x=>(x.Entry,x.Action,Pair:cutCompatibility.ForAction(x.Action,cutRegistry)!))

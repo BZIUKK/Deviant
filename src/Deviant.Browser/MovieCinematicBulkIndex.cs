@@ -49,6 +49,7 @@ public sealed partial class MovieCinematicBulkIndex : IDisposable
     public int CutsceneScriptsOmitted=>Math.Max(0,VisitedScripts-CutsceneScriptsIndexed);
     public int CutsceneRejectedHeaders=>cutsceneCatalog?.RejectedHeaders??0;
     public long CutsceneRetainedBytes=>cutsceneCatalog?.RetainedBytes??0;
+    public long CutsceneActivityBytes=>cutsceneCatalog?.ActivityBytes??0;
     public string? CutsceneCoverageDiagnostic=>cutsceneCatalog?.CoverageDiagnostic;
     /// <summary>All animation-dependent candidate scripts visited by the optional list collector, not all game cutscenes or all actions decoded.</summary>
     public bool CompleteCutsceneCandidateCoverage=>cutsceneCatalog is not null&&CompleteCandidateScope&&CutsceneScriptsOmitted==0&&CutsceneRejectedHeaders==0&&CutsceneCoverageDiagnostic is null;
