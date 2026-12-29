@@ -25,6 +25,15 @@ internal static class ThemePalette
         lightOverride = null;
     }
 
+    // Programmatically constructed owned windows do not inherit the main Window's resources.
+    // Bind the client surface and text to the same live palette as their controls.
+    public static void ApplyWindow(Window window)
+    {
+        ArgumentNullException.ThrowIfNull(window);
+        window.SetResourceReference(Window.BackgroundProperty,"WindowBackground");
+        window.SetResourceReference(Window.ForegroundProperty,"WindowForeground");
+    }
+
     private static void UserPreferenceChanged(object sender, UserPreferenceChangedEventArgs e)
     {
         if (e.Category is not UserPreferenceCategory.Color and not UserPreferenceCategory.General) return;
@@ -110,6 +119,10 @@ internal static class ThemePalette
         resources["GridLineBrush"] = AsBrush(gridLine);
         bool high = SystemParameters.HighContrast;
         bool light = IsLightMode();
+        // Non-text indicators need contrast against the control surface, not the subtle grid line.
+        resources["ToggleBorderBrush"] = high ? SystemColors.WindowTextBrush : CreateBrush(light ? Color.FromRgb(0x6B,0x72,0x80) : Color.FromRgb(0xA0,0xA0,0xA0));
+        // Accent changes from deep blue to pale blue in dark mode; selection text is not the check glyph color.
+        resources["ToggleGlyphBrush"] = high ? SystemColors.HighlightTextBrush : CreateBrush(light ? Colors.White : Color.FromRgb(0x10,0x20,0x30));
         resources["WelcomePaper"] = high ? SystemColors.WindowBrush : CreateBrush(light ? Color.FromRgb(249,252,255) : Color.FromRgb(5,14,29));
         resources["WelcomeForeground"] = high ? SystemColors.WindowTextBrush : CreateBrush(light ? Color.FromRgb(22,52,86) : Color.FromRgb(229,244,255));
         resources["WelcomeAccent"] = high ? SystemColors.HighlightBrush : CreateBrush(light ? Color.FromRgb(0,115,183) : Color.FromRgb(112,212,255));

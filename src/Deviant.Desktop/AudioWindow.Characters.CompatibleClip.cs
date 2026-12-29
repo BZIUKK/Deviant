@@ -190,6 +190,7 @@ public partial class AudioWindow
     {
         var dialog=new Window{Title="Compatible archive clip",Width=540,Height=390,ResizeMode=ResizeMode.CanResize,
             Owner=this,WindowStartupLocation=WindowStartupLocation.CenterOwner};
+        ThemePalette.ApplyWindow(dialog);
         var panel=new StackPanel{Margin=new Thickness(18)};
         panel.Children.Add(new TextBlock{Text="Choose a clip from this archive. Matching joint keys permit a compatibility preview but do not prove the animation belongs to the selected character.",TextWrapping=TextWrapping.Wrap,Margin=new Thickness(0,0,0,12)});
         panel.Children.Add(new TextBlock{Text="Archive container ordinal"});

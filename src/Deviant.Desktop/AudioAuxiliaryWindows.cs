@@ -23,6 +23,7 @@ internal sealed class AudioExportOptionsDialog : Window
 
     public AudioExportOptionsDialog(AudioExportReview review, bool explicitPartial)
     {
+        ThemePalette.ApplyWindow(this);
         Title = "Review audio export"; Width = 430; Height = 340; WindowStartupLocation = WindowStartupLocation.CenterOwner;
         ResizeMode = ResizeMode.NoResize; FontFamily = new System.Windows.Media.FontFamily("Segoe UI");
         allowPartial = new CheckBox { Content = "Include original partial fragments", IsChecked = explicitPartial, Margin = new Thickness(0, 8, 0, 4) };
@@ -59,6 +60,7 @@ internal sealed class AudioResultsWindow : Window
     {
         this.report = report;
         this.sourceRoot = sourceRoot;
+        ThemePalette.ApplyWindow(this);
         Title = "Audio export results"; Width = 960; Height = 620; MinWidth = 720; MinHeight = 420;
         WindowStartupLocation = WindowStartupLocation.CenterOwner; FontFamily = new System.Windows.Media.FontFamily("Segoe UI");
         var rows = report.Manifest.Entries.Select(entry => new AudioResultRow(
@@ -157,6 +159,7 @@ internal sealed class AudioCacheWindow : Window
         Func<AssetViewportService?>? renderer = null, AssetMemoryBudget? assets = null, Action<bool>? animationChanged = null)
     {
         this.cache = cache; this.sourceRoot = sourceRoot; this.drain = drain; this.reopen = reopen;
+        ThemePalette.ApplyWindow(this);
         Title = "Cache & memory"; Width = 580; SizeToContent = SizeToContent.Height; WindowStartupLocation = WindowStartupLocation.CenterOwner;
         FontFamily = new System.Windows.Media.FontFamily("Segoe UI");
         var panel = new StackPanel { Margin = new Thickness(18) };
