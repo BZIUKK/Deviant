@@ -12,7 +12,10 @@ namespace Deviant.Browser;
 public sealed record SceneCatalogOccurrence(ResourceIdentity SceneOwner, SourceRevision Revision,
     uint CatalogId, ResourceIdentity Catalog, ResourceIdentity Companion, ResourceIdentity Node,
     IReadOnlyList<ResourceIdentity> InstancePath, Matrix4x4 World, DecodedExtent NodeExtent,
-    DecodedExtent CatalogReferenceExtent, SourceExtent CatalogTableExtent);
+    DecodedExtent CatalogReferenceExtent, SourceExtent CatalogTableExtent)
+{
+    public Matrix4x4? ContainerWorld { get; init; }
+}
 public enum SceneCatalogOccurrenceMultiplicity { Zero, One, Multiple }
 public sealed record SceneCatalogOccurrenceMatches(SceneCatalogOccurrenceMultiplicity Multiplicity,
     IReadOnlyList<SceneCatalogOccurrence> Candidates, bool ScopeComplete);
@@ -99,7 +102,7 @@ public sealed class SceneCatalogOccurrenceLedger : IDisposable
                 if(row.Type!=3||row.Id!=id||ancestorContainers.Contains(companion)){unknown++;continue;}
                 var path=Array.AsReadOnly(parentPath.Append(instance.Identity).ToArray());
                 var occurrence=new SceneCatalogOccurrence(SceneOwner,Revision,id,binding.CatalogIdentity,companion,node.Identity,path,world,
-                    node.Record.PayloadExtent,instance.FieldExtents["Catalog"],table);
+                    node.Record.PayloadExtent,instance.FieldExtents["Catalog"],table){ContainerWorld=local};
                 leases.Add(budget.Reserve(checked(4096L+path.Count*512L),"catalog occurrence ledger"));pending.Add(occurrence);
             }
             token.ThrowIfCancellationRequested();

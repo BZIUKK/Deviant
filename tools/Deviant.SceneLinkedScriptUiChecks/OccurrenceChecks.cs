@@ -3,6 +3,8 @@ using System.Numerics;
 using Deviant.Archives;
 using Deviant.Assets;
 using Deviant.Browser;
+using Deviant.Core;
+using System.Reflection;
 using Deviant.Formats.Containers;
 using Deviant.Formats.Scenes;
 
@@ -31,6 +33,7 @@ internal static class OccurrenceChecks
             Check(SceneCatalogOccurrenceLedger.TryCompose(Matrix4x4.CreateTranslation(1,0,0),Matrix4x4.CreateScale(2)*Matrix4x4.CreateTranslation(3,4,5),out var composed)&&composed.Translation==new Vector3(5,4,5),"exact row-vector nested transform composition");
             Check(!SceneCatalogOccurrenceLedger.TryCompose(Matrix4x4.CreateScale(float.MaxValue),Matrix4x4.CreateScale(2),out _),"finite inputs with overflowed composition refused");
             var perspective=Matrix4x4.Identity;perspective.M14=1;Check(!SceneCatalogOccurrenceLedger.TryCompose(perspective,Matrix4x4.Identity,out _),"non-affine placement refused");
+            CaptureChecks(Check);
             if(args.Length==0){Console.WriteLine($"PASS {passed} pure occurrence checks");return 0;}
             var snapshot=await new ArchiveReader().OpenAsync(args[0]);using var timeout=new CancellationTokenSource(TimeSpan.FromMinutes(2));var token=timeout.Token;
             foreach(var (ordinal,placedId,placedOrdinal,registryId,registryOrdinal) in new[]{(64905,2666,64906,2667,64904),(61016,1068,61017,1071,61015)})
@@ -57,5 +60,42 @@ internal static class OccurrenceChecks
             Console.WriteLine($"PASS {passed} occurrence checks");return 0;
         }
         catch(Exception e){Console.Error.WriteLine(e);return 1;}
+    }
+    private static void CaptureChecks(Action<bool,string> check)
+    {
+        var rev=new SourceRevision("capture-fixture","pinned");ResourceIdentity Id(long row,string? member=null)=>new(rev.IndexContentId,row,member);
+        var stamp=new FileStamp(true,"fixture",100,0,0,true);
+        var archive=new ArchiveSnapshot("fixture.idx",rev.IndexContentId,18,0,[],5,[new(0,29,0,1,0,0,100,0,"fixture"),new(1,3,0,10,0,100,100,0,"fixture"),new(2,29,0,2,0,200,100,0,"fixture"),new(3,3,0,11,0,300,100,0,"fixture"),new(4,29,0,3,0,400,100,0,"fixture")],[],stamp,rev.PhysicalSourceStamp,[]);
+        var type=typeof(SettledSceneCatalogEvidence).Assembly.GetType("Deviant.Browser.SceneCatalogTraversalCapture")!;
+        const BindingFlags flags=BindingFlags.Instance|BindingFlags.Public|BindingFlags.NonPublic;
+        object New(bool complete=true)=>Activator.CreateInstance(type,flags,null,[Id(0),rev,complete],null)!;
+        var accept=type.GetMethod("Accept",flags)!;var finish=type.GetMethod("Finish",flags)!;
+        SettledSceneCatalogEvidence Finish(object capture)=>(SettledSceneCatalogEvidence)finish.Invoke(capture,null)!;
+        ResourceIdentity Add(object capture,long owner,int entityId,int catalogRow,int catalogId,int companionRow,IReadOnlyList<ResourceIdentity> ancestors,Matrix4x4 local,Matrix4x4 world,bool valid=true)
+        {
+            var instanceId=Id(owner,$"entity{entityId}");var node=Id(owner,$"node{entityId}");var extent=new DecodedExtent(Id(owner),0,8);
+            var entity=new SceneEntityRecord(instanceId,2207,(uint)entityId,new(IdentifierNamespace.Native,entityId.ToString(),instanceId,2002),[],0,0,4,0,extent,new Dictionary<string,DecodedExtent>());
+            var reference=new ResourceReference(IdentifierNamespace.Native,catalogId.ToString(),instanceId,3);
+            var instance=new SceneCatalogInstance(instanceId,entity,"same name","same catalog label",reference,new Dictionary<string,DecodedExtent>{{"Catalog",extent}});
+            var table=new SourceExtent("fixture",catalogRow*100,20,new string('a',64));
+            var relationship=new AssetRelationship(node,AssetRelationshipKind.Container,"Catalog",reference with{Namespace=IdentifierNamespace.Archive},new(ReferenceStatus.Unique,[Id(catalogRow)]),new(valid,"fixture","fixture",table,extent));
+            accept.Invoke(capture,[archive,instance,node,extent,world,local,ancestors.Append(instanceId).ToArray(),Id(catalogRow),Id(companionRow),relationship,table,null]);
+            return instanceId;
+        }
+        var rootWorld=Matrix4x4.CreateScale(2)*Matrix4x4.CreateTranslation(10,3,4);var childLocal=Matrix4x4.CreateTranslation(1,2,3);
+        var capture=New();var a=Add(capture,0,1,1,10,2,[],rootWorld,rootWorld);var b=Add(capture,0,2,1,10,2,[],rootWorld,rootWorld);
+        Add(capture,2,3,3,11,4,[a],childLocal,childLocal*rootWorld);Add(capture,2,3,3,11,4,[b],childLocal,childLocal*rootWorld);
+        var result=Finish(capture);check(result.ScopeComplete&&result.Candidates.Count==4&&result.Find(11,Id(3)).Multiplicity==SceneCatalogOccurrenceMultiplicity.Multiple,"settled capture preserves same named catalog/leaf under two exact parent paths");
+        check(result.Candidates.Where(c=>c.InstancePath.Count==2).All(c=>c.ContainerWorld==childLocal&&c.World.Translation==new Vector3(12,7,10)),"settled nested world matches independent scaled translation");
+        var invalid=New();Add(invalid,2,3,3,11,4,[a],childLocal,childLocal*rootWorld);Add(invalid,0,1,1,10,2,[],rootWorld,rootWorld,false);
+        check(Finish(invalid) is {ScopeComplete:false,Unresolved:2,Candidates.Count:0},"unqualified parent and catalog relationship leave optional capture incomplete");
+        Add(capture,2,4,3,11,4,[a],childLocal,Matrix4x4.Identity);Add(capture,2,3,3,11,4,[a],childLocal,childLocal*rootWorld);
+        check(Finish(capture) is {ScopeComplete:false,Unresolved:2,Candidates.Count:4},"wrong composed matrix and duplicate path not captured");
+        var capped=New();for(int i=0;i<130;i++)Add(capped,0,100+i,1,10,2,[],rootWorld,rootWorld);
+        check(Finish(capped) is {Capped:true,ScopeComplete:false,Candidates.Count:128},"optional capture cap keeps qualified prefix and unknown remainder");
+        var branch=New(false);Add(branch,0,1,1,10,2,[],rootWorld,rootWorld);
+        check(Finish(branch) is {ScopeComplete:false,Unresolved:0,Candidates.Count:1},"settled branch evidence never claims complete scene");
+        using var model=new RenderAssetSnapshot(rev,new Dictionary<string,RenderMesh>(),[],new Dictionary<ResourceIdentity,RenderMaterial>(),new(Vector3.Zero,Vector3.One),[],[],new(0,0,0,0,0,0),[],new AssetMemoryBudget());
+        check(model.CatalogOccurrenceEvidence is null,"legacy, model, provisional and cached snapshots have no inferred catalog evidence");
     }
 }

@@ -143,6 +143,7 @@ public sealed class RenderAssetSnapshot : IDisposable
     public SourceRevision Revision { get; }
     public IReadOnlyDictionary<string, RenderMesh> Meshes { get; }
     public IReadOnlyList<RenderOccurrence> Occurrences { get; }
+    public SettledSceneCatalogEvidence? CatalogOccurrenceEvidence { get; internal init; }
     public IReadOnlyDictionary<ResourceIdentity, RenderMaterial> Materials { get; }
     public bool HasIncompleteMaterials { get; }
     public bool HasSkippedGeometry => Issues.Any(issue => issue.SkippedGeometryKey is not null);

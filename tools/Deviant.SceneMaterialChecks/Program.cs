@@ -182,6 +182,7 @@ internal static class Program
             saturatedForward+"void ExportPixel(vec3 color,float alpha,vec2 coord){out_color0.a=alpha;}"
         }) Check(!ForwardedOpacity(invalid).Qualified,"modified native coverage path remains unsupported");
         Console.WriteLine($"SYNTHETIC checks={count}");
+        if(args.Length==3&&args[0]=="--catalog-evidence"){await Actual(args[1],args[2],service,[64905],true);return;}
         if(args.Length>=2)
         {
             long[]? requested=null;
@@ -195,7 +196,7 @@ internal static class Program
             await Actual(args[0], args[1], service,requested);
         }
     }
-    static async Task Actual(string path,string scratch,AssetViewportService service,long[]? requested)
+    static async Task Actual(string path,string scratch,AssetViewportService service,long[]? requested,bool catalogEvidenceOnly=false)
     {
         SQLitePCL.Batteries_V2.Init();
         bool sweep=requested is not null;
@@ -268,9 +269,28 @@ internal static class Program
             var branch=section.Result.Value!.CatalogInstances.First();
             Console.WriteLine($"SCENE {ordinal} {section.Descriptor.Label} {branch.CatalogName}");
             phase="geometry";
-            using var rendered=await renderer.LoadAsync(new(section,branch.Identity,new GeometryBounds(new(-1),new(1)),sweep||ordinal==124463?SceneRenderScope.Scene:SceneRenderScope.Branch)
+            using var rendered=await renderer.LoadAsync(new(section,branch.Identity,new GeometryBounds(new(-1),new(1)),!catalogEvidenceOnly&&(sweep||ordinal==124463)?SceneRenderScope.Scene:SceneRenderScope.Branch)
                 {AllowLargeData=true,MaximumPreviewDimension=64},token:sceneToken);
             Console.WriteLine($"SCENE {ordinal} meshes={rendered.Meshes.Count} occurrences={rendered.Occurrences.Count} materials={rendered.Materials.Count} issues={rendered.Issues.Count}");
+            if(catalogEvidenceOnly)
+            {
+                await renderer.VerifyResidentAsync(rendered,sceneToken);
+                var evidence=rendered.CatalogOccurrenceEvidence??throw new Exception("Missing settled fresh occurrence evidence");
+                Check(evidence.SceneOwner==section.Result.Value.SourceContainer&&evidence.Revision==rendered.Revision&&!evidence.ScopeComplete,"actual settled exact branch scope");
+                Check(evidence.Candidates.Count>0&&evidence.Candidates.All(r=>r.InstancePath[0]==branch.Identity&&rendered.SourceExtents.Contains(r.CatalogTableExtent)),"actual catalog receipts are backed by verified resident source extents");
+                foreach(var row in evidence.Candidates)
+                {
+                    var parent=row.InstancePath.Count==1?null:evidence.Candidates.Single(r=>r.InstancePath.SequenceEqual(row.InstancePath.Take(row.InstancePath.Count-1)));
+                    Check(row.ContainerWorld is {} local&&SceneCatalogOccurrenceLedger.TryCompose(local,parent?.World??Matrix4x4.Identity,out var composed)&&composed==row.World,"actual independently retained container-world composed receipt");
+                    Console.WriteLine($"OCCURRENCE depth={row.InstancePath.Count} catalog={row.CatalogId}:{row.Catalog.Ordinal} companion={row.Companion.Ordinal} node={row.Node.Key} world={row.World.Translation} instance={string.Join(">",row.InstancePath.Select(p=>p.Key))}");
+                }
+                var actualRoot=evidence.Candidates.Single(r=>r.InstancePath.Count==1&&r.CatalogId==2666&&r.Catalog.Ordinal==64906&&r.Companion.Ordinal==64907&&r.Node.MemberPath=="dc-object/0/2002/394759");
+                var actualChild=evidence.Candidates.Single(r=>r.InstancePath.Count==2&&r.CatalogId==2664&&r.Catalog.Ordinal==64908&&r.Companion.Ordinal==64909&&r.Node.MemberPath=="dc-object/2/2002/394757");
+                Check(actualChild.InstancePath[0]==actualRoot.InstancePath[0]&&actualChild.InstancePath[1].MemberPath=="dc-object/4/2207/34332"&&actualChild.InstancePath[1].Ordinal==actualRoot.Companion.Ordinal&&actualChild.Node.Ordinal==actualRoot.Companion.Ordinal,"actual exact nested ENTCATLG catalog and NODE witness, not inferred from mesh or names");
+                Check(rendered.Occurrences.Count==435&&rendered.Meshes.Count==435&&rendered.Materials.Count==24,"actual existing healthy branch renderer output unchanged");
+                Console.WriteLine($"OCCURRENCE RESULT count={evidence.Candidates.Count} nested={evidence.Candidates.Count(r=>r.InstancePath.Count>1)} unresolved={evidence.Unresolved} capped={evidence.Capped}; scene geometry={rendered.Occurrences.Count}");
+                continue;
+            }
             if(sweep)
             {
                 Console.WriteLine($"SWEEP GEOMETRY {ordinal} skipped={rendered.HasSkippedGeometry} included={rendered.Coverage.IncludedOccurrences} parts={rendered.Coverage.RenderedParts} issues={string.Join(',',rendered.Issues.GroupBy(i=>i.Code).Select(g=>$"{g.Key}:{g.Count()}"))}");
@@ -318,7 +338,7 @@ internal static class Program
             if(!sweep&&ordinal==64905) Check(unavailable==0,"healthy scene no coverage-dependent omissions");
             if(sweep)Console.WriteLine($"SWEEP RESULT {ordinal} status={(rendered.HasSkippedGeometry||unavailable>0?"partial":"complete")} phase=materials");
             }
-            catch(Exception error) when(sweep)
+            catch(Exception error) when(sweep&&!catalogEvidenceOnly)
             {
                 var code=error is ArchiveException archiveError?archiveError.Code:error.GetType().Name;
                 Console.WriteLine($"SWEEP RESULT {ordinal} status={(error is OperationCanceledException?"bounded-stop":"failed")} phase={phase} code={code} message={error.Message}");

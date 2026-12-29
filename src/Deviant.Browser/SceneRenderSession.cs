@@ -303,7 +303,7 @@ public sealed class SceneRenderSession : IAsyncDisposable
                 ? node with { OccurrenceKey = null, Label = node.Label + " (invalid geometry skipped)" } : node).ToArray();
             return new(Revision, meshes, occurrences, materials, region, issues, hierarchy,
                 layout.Coverage with { RenderedParts = renderedParts }, distinctExtents, budget, [resources])
-            { AllowLargeMipSources = continuation.IsApproved };
+            { AllowLargeMipSources = continuation.IsApproved, CatalogOccurrenceEvidence = layout.CatalogOccurrenceEvidence };
         }
         catch
         {
@@ -462,6 +462,8 @@ public sealed class SceneRenderSession : IAsyncDisposable
         var hierarchy = new Dictionary<string, RenderHierarchyNode>(StringComparer.Ordinal);
         var work = new List<ContainerMetadata>();
         var traversedContainers = 0; var catalogInstanceCount = 0;
+        var catalogCapture = new SceneCatalogTraversalCapture(section.SourceContainer, Revision, request.Scope == SceneRenderScope.Scene);
+        catalogCapture.Unknown(section.Objects.Count(frame => frame.NativeType == SceneCatalogInstanceReader.NativeType) - section.CatalogInstances.Count);
         async Task CheckCatalogLimitAsync()
         {
             var code = SceneCatalogLimitCode(catalogInstanceCount, request.AllowLargeData || continuation?.IsApproved == true);
@@ -488,26 +490,36 @@ public sealed class SceneRenderSession : IAsyncDisposable
                 var branchBinding = request.Section.ReferencesByNode.GetValueOrDefault(branchNode.Identity)?
                     .FirstOrDefault(item => item.Kind == AssetRelationshipKind.Container && item.NavigationTarget is not null);
                 if (branchBinding?.NavigationTarget is not { } firstContainer)
-                { AddIssue(issues, new(root.Identity, "CatalogBindingMissing", "The selected branch has no verified catalog target.")); continue; }
-                var companion = await ResolveCompanionAsync(firstContainer, token).ConfigureAwait(false);
+                { catalogCapture.Unknown(); AddIssue(issues, new(root.Identity, "CatalogBindingMissing", "The selected branch has no verified catalog target.")); continue; }
+                var (companion, tableSha) = await ResolveCompanionAsync(firstContainer, token).ConfigureAwait(false);
                 if (companion is null)
-                { AddIssue(issues, new(firstContainer, "CatalogCompanionMissing", "The selected catalog has no unique type-29 companion.")); continue; }
+                { catalogCapture.Unknown(); AddIssue(issues, new(firstContainer, "CatalogCompanionMissing", "The selected catalog has no unique type-29 companion.")); continue; }
                 catalogInstanceCount++;
                 await CheckCatalogLimitAsync().ConfigureAwait(false);
                 TrackGraph(4096L + root.InstanceName.Length * 2L);
+                var exactRootNode = root.Entity.Node is { ResourceType: NodeRecordReader.NativeType } rootReference &&
+                    uint.TryParse(rootReference.Id, out var rootId) &&
+                    section.Objects.Where(frame => frame.NativeType == NodeRecordReader.NativeType && frame.NativeId == rootId).Take(2).Select(frame => frame.Identity).SequenceEqual([branchNode.Identity]) &&
+                    branchNode.TransformStatus == SceneTransformStatus.Available &&
+                    branchNode.WorldTransform is {} storedRoot && SceneTransformMath.TryRead(storedRoot, out var exactRootWorld) && exactRootWorld == branchWorld;
+                var rootExtent = branchBinding.Evidence.PhysicalExtent;
+                catalogCapture.Accept(snapshot, root, branchNode.Identity, exactRootNode ? branchNode.Record.PayloadExtent : null,
+                    branchWorld, exactRootNode ? branchWorld : null, [root.Identity], firstContainer, companion, branchBinding,
+                    tableSha is not null && rootExtent is not null && request.Section.Result.Extents.Contains(rootExtent) ? rootExtent : null, tableSha);
                 pending.Enqueue(new(companion, firstContainer, branchNode.Identity, branchWorld,
                     [root.Identity], [companion], 0, root.InstanceName));
             }
             catch (ArchiveException error) when (request.Scope == SceneRenderScope.Scene && !IsWorkloadLimit(error))
-            { AddIssue(issues, new(root.Identity, error.Code, error.Message)); }
+            { catalogCapture.Unknown(); AddIssue(issues, new(root.Identity, error.Code, error.Message)); }
         }
         while (pending.Count > 0)
         {
             token.ThrowIfCancellationRequested();
             var item = pending.Dequeue();
-            if (item.ContainerPath.Count != item.ContainerPath.Distinct().Count()) continue;
+            if (item.ContainerPath.Count != item.ContainerPath.Distinct().Count()) { catalogCapture.Unknown(); continue; }
             if (item.Depth > 64)
             {
+                catalogCapture.Unknown();
                 AddIssue(issues, new(item.Container, "CatalogDepthLimit", "Catalog traversal exceeded the depth limit."));
                 continue;
             }
@@ -523,7 +535,7 @@ public sealed class SceneRenderSession : IAsyncDisposable
             }
             catch (ArchiveException error) when (IsWorkloadLimit(error) || metadataCache is not null && error.Code == "SourceChanged") { throw; }
             catch (Exception error) when (error is ArchiveException or IOException or InvalidDataException)
-            { AddIssue(issues, new(item.Container, "ContainerUnavailable", error.Message)); continue; }
+            { catalogCapture.Unknown(); AddIssue(issues, new(item.Container, "ContainerUnavailable", error.Message)); continue; }
             try
             {
                 traversedContainers++;
@@ -548,6 +560,7 @@ public sealed class SceneRenderSession : IAsyncDisposable
                 }
                 TrackGraph(checked(metadata.SourceExtents.Count * 256L));
                 sourceExtents.AddRange(metadata.SourceExtents);
+                catalogCapture.Unknown(lease.Directory.Objects.Count(frame => frame.NativeType == SceneCatalogInstanceReader.NativeType) - metadata.NestedCatalogs.Count);
                 catalogInstanceCount += metadata.NestedCatalogs.Count;
                 await CheckCatalogLimitAsync().ConfigureAwait(false);
                 using var referenceScratch = ReserveGraphScratch(checked(64L * 1024 + lease.Directory.Objects.Count * 1024L));
@@ -557,13 +570,16 @@ public sealed class SceneRenderSession : IAsyncDisposable
                     var binding = await bindings.ResolveAsync(snapshot, lease.Directory, nested.NodeIdentity, nested.Instance, token, nativeResolver).ConfigureAwait(false);
                     if (!binding.Relationship.Evidence.Verified || binding.CompanionIdentity is not { } child)
                     {
+                        catalogCapture.Unknown();
                         AddIssue(issues, new(nested.Instance.Identity, "CatalogBindingUnavailable", binding.Diagnostic ?? "Catalog binding failed."));
                         continue;
                     }
                     TrackGraph(256);
                     sourceExtents.Add(binding.CatalogExtent!);
-                    if (item.ContainerPath.Contains(child)) continue;
+                    if (item.ContainerPath.Contains(child)) { catalogCapture.Unknown(); continue; }
                     TrackGraph(checked(4096L + (item.InstancePath.Count + item.ContainerPath.Count + 2L) * 128L));
+                    catalogCapture.Accept(snapshot, nested.Instance, nested.NodeIdentity, nested.QualifiedNodeExtent, nested.World, nested.QualifiedContainerWorld,
+                        [.. item.InstancePath, nested.Instance.Identity], binding.CatalogIdentity, child, binding.Relationship, binding.CatalogExtent);
                     pending.Enqueue(new(child, binding.CatalogIdentity, nested.NodeIdentity,
                         nested.World, [.. item.InstancePath, nested.Instance.Identity], [.. item.ContainerPath, child], item.Depth + 1,
                         nested.Instance.InstanceName));
@@ -577,7 +593,7 @@ public sealed class SceneRenderSession : IAsyncDisposable
         var finalHierarchy = hierarchy.Values.ToArray();
         return new(finalHierarchy, work, occurrenceRecords, issues, sourceExtents,
             new(testedOccurrences, occurrenceRecords.Count, outsideOccurrences, 0, traversedContainers, catalogInstanceCount),
-            graphMemory.Bytes, graphMemory.Transfer());
+            graphMemory.Bytes, graphMemory.Transfer()) { CatalogOccurrenceEvidence = catalogCapture.Finish() };
 
         void TrackGraph(long bytes)
         {
@@ -640,7 +656,14 @@ public sealed class SceneRenderSession : IAsyncDisposable
                     else
                     {
                         TrackGraph(4096L + instance.InstanceName.Length * 2L + instance.CatalogName.Length * 2L + owner.InstancePath.Count * 512L);
-                        nestedCatalogs.Add(new(instance.Identity, instance, instanceNode.Identity, Compose(instanceNode.WorldTransform, owner.OwnerWorld)));
+                        var instanceWorld = Compose(instanceNode.WorldTransform, owner.OwnerWorld);
+                        Matrix4x4 local=default;
+                        var exact = entity.Node is { ResourceType: NodeRecordReader.NativeType } nodeReference &&
+                            lodResolver.Resolve(nodeReference) is { Status: ReferenceStatus.Unique, Candidates.Count: 1 } nodeResolution &&
+                            nodeResolution.Candidates[0] == instanceNode.Identity &&
+                            SceneTransformMath.TryRead(instanceNode.WorldTransform, out local) &&
+                            SceneCatalogOccurrenceLedger.TryCompose(local, owner.OwnerWorld, out var verifiedWorld) && verifiedWorld == instanceWorld;
+                        nestedCatalogs.Add(new(instance.Identity, instance, instanceNode.Identity, instanceWorld, exact ? instanceNode.Record.PayloadExtent : null, exact ? local : null));
                     }
                 }
                 if (frame.NativeType != 2009) continue;
@@ -854,7 +877,7 @@ public sealed class SceneRenderSession : IAsyncDisposable
     }
 
     private sealed record CatalogWork(ResourceIdentity Container, ResourceIdentity CatalogIdentity, ResourceIdentity OwnerNode, Matrix4x4 OwnerWorld, IReadOnlyList<ResourceIdentity> InstancePath, IReadOnlyList<ResourceIdentity> ContainerPath, int Depth, string Label);
-    private sealed record NestedCatalog(ResourceIdentity Identity, SceneCatalogInstance Instance, ResourceIdentity NodeIdentity, Matrix4x4 World);
+    private sealed record NestedCatalog(ResourceIdentity Identity, SceneCatalogInstance Instance, ResourceIdentity NodeIdentity, Matrix4x4 World, DecodedExtent? QualifiedNodeExtent, Matrix4x4? QualifiedContainerWorld);
     private sealed record MeshSelection(ResourceIdentity MeshIdentity, int GroupIndex);
     private sealed record RenderOccurrenceRecord(string Key, ResourceIdentity Entity, ResourceIdentity Node, string Label, ResourceIdentity MeshIdentity, int GroupIndex, Matrix4x4 World, GeometryBounds Bounds, IReadOnlyList<ResourceIdentity> InstancePath, uint NativeFlags);
     private sealed record ContainerMetadata(ResourceIdentity ContainerLeaseIdentity, ResourceIdentity CatalogIdentity, Matrix4x4 OwnerWorld, IReadOnlyList<MeshSelection> Selections, IReadOnlyList<NestedCatalog> NestedCatalogs, IReadOnlyList<SourceExtent> SourceExtents);
@@ -874,17 +897,19 @@ public sealed class SceneRenderSession : IAsyncDisposable
         IReadOnlyList<RenderIssue> Issues, IReadOnlyList<SourceExtent> SourceExtents, RenderCoverage Coverage,
         long GraphBytes, IDisposable Reservation) : IDisposable
     {
+        public SettledSceneCatalogEvidence? CatalogOccurrenceEvidence { get; init; }
         private IDisposable? retained = Reservation;
         public IDisposable TakeReservation() => Interlocked.Exchange(ref retained, null)
             ?? throw new ObjectDisposedException(nameof(SceneLayoutData));
         public void Dispose() => Interlocked.Exchange(ref retained, null)?.Dispose();
     }
 
-    private async Task<ResourceIdentity?> ResolveCompanionAsync(ResourceIdentity catalogIdentity, CancellationToken token)
+    private async Task<(ResourceIdentity? Companion, string? VerifiedTableSha)> ResolveCompanionAsync(ResourceIdentity catalogIdentity, CancellationToken token)
     {
         var table = await references.ReadAsync(snapshot, catalogIdentity, token).ConfigureAwait(false);
         var links = table.Relationships.Where(item => item.Reference.ResourceType == 29 && item.NavigationTarget is not null).ToArray();
-        return links.Length == 1 ? links[0].NavigationTarget : null;
+        return (links.Length == 1 ? links[0].NavigationTarget : null,
+            table.Status == LocalizationReferenceReadStatus.Verified ? table.ReferenceTableSha256 : null);
     }
     private void ValidateRequest(SceneRenderRequest request)
     {
