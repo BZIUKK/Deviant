@@ -68,3 +68,19 @@ try{await inspector.ReadAsync(snapshot,id,282,1268,new CancellationToken(true));
 catch(OperationCanceledException){Assert(true,"honor cancellation");}
 try{await inspector.ReadAsync(snapshot,new("foreign",9187),282,1268);throw new InvalidOperationException("foreign index accepted");}
 catch(ArgumentException){Assert(true,"foreign revision rejected");}
+
+foreach(var (ordinal,offset,nextStart,nextEnd) in new[]{(238101,543,823,1195),(238437,550,829,1201)})
+{
+ var source=snapshot.Records.Single(r=>r.Ordinal==ordinal);
+ var bound=Math.Min(source.StoredSize,offset+1024*1024L);
+ var shot=await inspector.ReadAsync(snapshot,new(snapshot.IndexContentId,ordinal),offset,bound,allowPrefix:true);
+ var first=shot.Actions[0].Action;var second=shot.Actions[1].Action;
+ Assert(shot.Document.DeclaredActionCount==22&&first.TimeControl is {StoredDuration:33333.332f,FadeInTime:0,FadeOutTime:0,RatioTarget:.2f,UseSystemTimeRaw:0}&&first.TimeControl.RatioVariableKey1!=0&&first.TimeControl.RatioVariableKey2!=0,"actual 22-element TimeControl fields "+ordinal);
+ Assert(first.EndOffset+offset==nextStart&&second.StartOffset+offset==nextStart&&second.EndOffset+offset==nextEnd&&second.AnimationReference==new MovieTypedReference(2033,38257),"actual exact contiguous next play-animation reference "+ordinal);
+ Assert(!shot.Document.Complete&&shot.Actions.Count==9&&shot.Document.BlockedAction?.ClassId==0x1250&&shot.Document.ListEnd+offset==(ordinal==238101?3563:3569)&&shot.AliasEvidence is null,"partial list stops at next unqualified class, without fabricated trailer or later actions "+ordinal);
+ var soundRows=shot.Actions.Skip(5).ToArray();
+ Assert(soundRows.Length==4&&soundRows.Select(a=>a.Action.SoundControl?.SourceReference.Id).SequenceEqual(new uint?[]{15137,15140,15136,15139})&&soundRows.All(a=>a.Action.SoundControl?.Parameters.Single().StoredParameterName=="BRICK_VOLUME"&&a.SoundResolution?.Status==ReferenceStatus.Unique)&&soundRows.Select(a=>a.SoundResolution!.Candidates.Single().Ordinal).SequenceEqual(new long[]{238104,234154,238103,234153}),"actual four exact sound-action frames and typed archive identities "+ordinal);
+ Console.WriteLine(JsonSerializer.Serialize(new {ordinal,shot.Document.StoredMovieName,shot.Document.DeclaredActionCount,qualified=shot.Actions.Count,absoluteStop=shot.Document.ListEnd+offset,shot.Document.BlockedAction,first.TimeControl,clip=second.AnimationReference}));
+}
+if(args.Length>1&&args[1]=="--bulk")
+ await TimelineBulkCensus.RunAsync(snapshot);

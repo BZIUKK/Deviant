@@ -8,12 +8,12 @@ var reader=new MovieTimelineReader();
 var passed=0;
 void Check(bool v,string name){if(!v)throw new InvalidOperationException(name);Console.WriteLine($"PASS {name}");passed++;}
 void Reject(Action a,string name){try{a();}catch(InvalidDataException){Check(true,name);return;}throw new InvalidOperationException(name);}
-byte[] Fixture(uint cls=0x10bf,float end=3,bool optional=false,uint graphType=0,uint graphId=0)
+byte[] Fixture(uint cls=0x10bf,float end=3,bool optional=false,uint graphType=0,uint graphId=0,uint soundNestedCount=0)
 {
  using var m=new MemoryStream();using var w=new BinaryWriter(m);
  void T(ReadOnlySpan<byte> t,uint v){w.Write(t);w.Write(v);}
  T("MOV_MISC"u8,7);w.Write(0u);w.Write(new byte[29]);
- T("MOV_ELEM"u8,1);w.Write(1u);w.Write(cls);w.Write(cls==0xfba?6u:5u);
+ T("MOV_ELEM"u8,1);w.Write(1u);w.Write(cls);w.Write(cls is 0xfba or 0xfd8 or 0xfbd?6u:5u);
  T("COM_CONT"u8,6);w.Write(0u);T("LOADCONT"u8,2);
  T("SCRIPT  "u8,5);w.Write(1u);w.Write((byte)255);w.Write(new byte[5]);
  T("SC_FRM_W"u8,0);w.Write(new byte[12]);T("MOVIEABC"u8,6);
@@ -25,6 +25,8 @@ byte[] Fixture(uint cls=0x10bf,float end=3,bool optional=false,uint graphType=0,
   T("ANIM_CHK"u8,15);w.Write(2033u);w.Write(42u);w.Write(new byte[43]);w.Write(0u);
   w.Write(new byte[6]);w.Write(graphType);w.Write(graphId);w.Write(0u);w.Write((byte)0);w.Write(0u);w.Write(new byte[16]);w.Write(0u);
  }
+ if(cls==0xfd8){T("MTICOA__"u8,1);w.Write(33333.332f);w.Write(0f);w.Write(0f);w.Write(.2f);w.Write((byte)0);w.Write(0xAABBCCDDEEFF0011ul);w.Write(0x123456789ABCDEF0ul);}
+ if(cls==0xfbd){T("MSA_CHK_"u8,19);w.Write(1023u);w.Write(15137u);w.Write(new byte[67]);w.Write(1u);w.Write((byte)1);w.Write(12u);w.Write("BRICK_VOLUME"u8);w.Write(soundNestedCount);w.Write(0xA388D5F5u);w.Write(12u);w.Write("BRICK_VOLUME"u8);}
  w.Flush();return m.ToArray();
 }
 var sample=Fixture();var doc=reader.Decode(4288,sample,0);
@@ -41,6 +43,27 @@ var one=reader.DecodeAction(4288,withGraph,namedAction.StartOffset);
 Check(one.EndOffset==namedAction.EndOffset&&one.MotionGraphSource==namedAction.MotionGraphSource&&one.EncodedAction.Span.SequenceEqual(namedAction.EncodedAction.Span),"explicit single movie action shares exact native parser");
 Check(reader.Decode(4288,Fixture(cls:0xfba,graphType:2033,graphId:19),0).Actions.Single().MotionGraphSource==new MovieTypedReference(2033,19),"unknown typed graph source is preserved, not cast into graph namespace");
 Reject(()=>reader.DecodeAction(4288,withGraph[..^1],namedAction.StartOffset),"truncated explicit action rejected");
+var tc=Fixture(cls:0xfd8);Check(reader.Decode(4288,tc,0).Actions.Single().NativeClass=="TIME_CONTROL_ACTION","exact native TIME_CONTROL_ACTION v1 frame");
+var timeControl=reader.Decode(4288,tc,0).Actions.Single();
+Check(timeControl.TimeControl is {StoredDuration:33333.332f,FadeInTime:0,FadeOutTime:0,RatioTarget:.2f,UseSystemTimeRaw:0,RatioVariableKey1:0xAABBCCDDEEFF0011,RatioVariableKey2:0x123456789ABCDEF0}&&timeControl.TimeControl.PayloadOffset==tc.Length-33&&timeControl.EndOffset==tc.Length&&timeControl.AnimationReference is null,"time-control body exact 33 bytes, full raw keys/ratio/duration and no fabricated typed archive link");
+Reject(()=>reader.Decode(4288,tc[..^1],0),"truncated time-control key rejected");
+var wrongVersion=(byte[])tc.Clone();BinaryPrimitives.WriteUInt32LittleEndian(wrongVersion.AsSpan(tc.Length-37),2);Reject(()=>reader.Decode(4288,wrongVersion,0),"unqualified time-control version rejected");
+var nonFinite=(byte[])tc.Clone();BinaryPrimitives.WriteSingleLittleEndian(nonFinite.AsSpan(tc.Length-21),float.NaN);Reject(()=>reader.Decode(4288,nonFinite,0),"nonfinite time-control ratio rejected");
+var prefixBytes=tc.Concat(Fixture(cls:0xdead)[61..]).Concat(Fixture(cls:0xfba)[61..]).ToArray();BinaryPrimitives.WriteUInt32LittleEndian(prefixBytes.AsSpan(57),3);
+var prefix=reader.DecodePrefix(4288,prefixBytes,0);
+Check(!prefix.Complete&&prefix.DeclaredActionCount==3&&prefix.Actions.Count==1&&prefix.ListEnd==tc.Length&&prefix.BlockedAction is {Index:1,ClassId:0xdead}&&prefix.BlockedAction.Offset==tc.Length&&prefix.EncodedMovieList.Length==tc.Length,"partial list retains exact prefix and stops before unsupported action, never resynchronizes to later clip");
+Reject(()=>reader.Decode(4288,prefixBytes,0),"strict decode continues rejecting unknown list member");
+var truncatedPrefix=reader.DecodePrefix(4288,tc[..^1],0);Check(!truncatedPrefix.Complete&&truncatedPrefix.Actions.Count==0&&truncatedPrefix.BlockedAction is {Index:0,ClassId:0xfd8,Offset:61}&&truncatedPrefix.ListEnd==61,"partial malformed known action preserves only header and no incomplete fields");
+Check(reader.DecodePrefix(4288,tc,0).Complete,"complete prefix API agrees with strict parser");
+var soundFixture=Fixture(cls:0xfbd);Check(reader.Decode(4288,soundFixture,0).Actions.Single().NativeClass=="MOVIE_PLAY_SOUND_ACTION","exact MSA_CHK v19 zero nested curve action");
+var sound=reader.Decode(4288,soundFixture,0).Actions.Single();
+Check(sound.SoundControl is {SourceReference:{Type:1023,Id:15137},RawFixedFields.Length:67}&&sound.SoundControl.Parameters.Single() is {StoredFlag:1,StoredParameterName:"BRICK_VOLUME",NestedCurveCount:0,RawValue:0xA388D5F5,StoredLabel:"BRICK_VOLUME"}&&sound.EndOffset==soundFixture.Length,"sound typed reference, raw fields, exact zero-curve parameter extent");
+Reject(()=>reader.Decode(4288,Fixture(cls:0xfbd,soundNestedCount:1),0),"unqualified populated sound nested curves rejected rather than skipped");
+Reject(()=>reader.Decode(4288,soundFixture[..^1],0),"truncated sound parameter label rejected");
+Check(reader.DecodePrefix(4288,Fixture(cls:0xfbd,soundNestedCount:1),0).BlockedAction is {ClassId:0xfbd,Index:0},"partial known sound class with unsupported curve stops at its exact boundary");
+var bounded=reader.DecodePrefix(4288,tc,0,tc.Length-1);
+Check(!bounded.Complete&&bounded.BlockedAction?.ClassId==0xfd8&&bounded.Actions.Count==0,"explicit source end prevents consuming subsequent script data even when snapshot contains bytes");
+var badSoundVersion=(byte[])soundFixture.Clone();int soundTag=soundFixture.AsSpan().IndexOf("MSA_CHK_"u8);BinaryPrimitives.WriteUInt32LittleEndian(badSoundVersion.AsSpan(soundTag+8),18);Reject(()=>reader.Decode(4288,badSoundVersion,0),"unqualified sound version rejected");
 var reference=action.AnimationReference!.Value;
 Check(MovieTimelineReader.ResolveAnimation(reference,"idx",[new("idx",1,2033,42),new("idx",2,2212,42),new("other",3,2033,42)]).Candidates.Single().Ordinal==1,"typed unique excludes wrong namespace/type");
 Check(MovieTimelineReader.ResolveAnimation(reference,"idx",[]).Status==MovieReferenceStatus.Missing,"missing typed candidate");

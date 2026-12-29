@@ -10,7 +10,7 @@ namespace Deviant.Desktop;
 
 public partial class MovieTimelineInspectionView : UserControl
 {
-    public sealed record ActionRow(int Index,string ActionClass,string Start,string End,string Duration,string Reference,string ScriptName,string PrimaryAlias,string SecondaryAlias,string PrimaryNestedKey,string SecondaryNestedKey);
+    public sealed record ActionRow(int Index,string ActionClass,string Start,string End,string Duration,string Reference,string ScriptName,string PrimaryAlias,string SecondaryAlias,string PrimaryNestedKey,string SecondaryNestedKey,string SourceExtent,string Parameters);
     public sealed record TimelineRow(string Label,double Left,double Width,string Range);
     private ArchiveSnapshot? snapshot;
     private CancellationTokenSource? cancellation;
@@ -37,12 +37,12 @@ public partial class MovieTimelineInspectionView : UserControl
         Cancel();Clear();var source=snapshot;if(source is null)return;
         if(!Try(OrdinalBox.Text,out var ordinal)||!Try(StartBox.Text,out var from)||!Try(EndBox.Text,out var to)||to<=from)
         {MovieStatus.Text="Enter nonnegative decimal ordinal and start/end offsets; end must follow start.";return;}
-        var own=cancellation=new CancellationTokenSource();var current=generation;
+        var own=cancellation=new CancellationTokenSource();var current=generation;var allowPrefix=AllowPrefix.IsChecked==true;
         InspectButton.IsEnabled=false;MovieStatus.Text="Reading explicit movie range.";
         try
         {
             var result=await Task.Run(()=>new MovieTimelineInspector().ReadAsync(source,
-                new ResourceIdentity(source.IndexContentId,ordinal),from,to,own.Token),own.Token);
+                new ResourceIdentity(source.IndexContentId,ordinal),from,to,own.Token,allowPrefix),own.Token);
             if(current!=generation||own.IsCancellationRequested||!ReferenceEquals(snapshot,source))return;
             Render(result);
         }
@@ -58,11 +58,13 @@ public partial class MovieTimelineInspectionView : UserControl
     private static string F(float value)=>value.ToString("G9",CultureInfo.InvariantCulture);
     private static string Link(MovieTimelineLinkedAction linked)
     {
-        if(linked.Action.AnimationReference is not {} reference)return "—";
-        var prefix=$"{reference.Type}:{reference.Id}";
-        return linked.AnimationResolution is {Status:ReferenceStatus.Unique,Candidates.Count:1} resolution ?
+        var reference=linked.Action.AnimationReference??linked.Action.SoundControl?.SourceReference;
+        if(reference is not {} typed)return "-";
+        var resolved=linked.Action.SoundControl is not null?linked.SoundResolution:linked.AnimationResolution;
+        var prefix=$"{typed.Type}:{typed.Id}";
+        return resolved is {Status:ReferenceStatus.Unique,Candidates.Count:1} resolution ?
             $"{prefix} → archive ordinal {resolution.Candidates[0].Ordinal}" :
-            $"{prefix} → {linked.AnimationResolution?.Status.ToString()??"Unresolved"}";
+            $"{prefix} → {resolved?.Status.ToString()??"Unresolved"}";
     }
     private static string Alias(MovieAliasResolution? resolution,ulong? key)
     {
@@ -87,14 +89,21 @@ public partial class MovieTimelineInspectionView : UserControl
         };
         return $"0x{nested.Key:X16} / Context: {contextLabel}";
     }
+    private static string Parameters(MovieTimelineAction a)=>a.TimeControl is {} t?
+        $"Duration {F(t.StoredDuration)}; FadeInTime {F(t.FadeInTime)}; FadeOutTime {F(t.FadeOutTime)}; RatioTarget {F(t.RatioTarget)}; UseSystemTime raw {t.UseSystemTimeRaw}; RatioVariable keys 0x{t.RatioVariableKey1:X16} / 0x{t.RatioVariableKey2:X16} (not archive identities)":
+        a.SoundControl is {} sound?$"Raw fixed fields {sound.RawFixedFields.Length} bytes; parameters {sound.Parameters.Count}: "+string.Join("; ",sound.Parameters.Select(p=>$"{p.StoredParameterName??"unknown"}/{p.StoredLabel??"unknown"}, flag {p.StoredFlag}, raw 0x{p.RawValue:X8}, nested {p.NestedCurveCount?.ToString()??"absent"}")):
+        a.MotionGraphSource is {} g?$"MotionGraphSource {g.Type}:{g.Id}":"-";
     private void Render(MovieTimelineInspection result)
     {
-        MovieStatus.Text=$"Resource {result.Source.Ordinal}: verified {result.Actions.Count:N0} actions, bytes [{result.RangeStart}, {result.RangeEnd}).";
+        var d=result.Document;
+        MovieStatus.Text=$"Resource {result.Source.Ordinal}, {d.StoredMovieName??"unnamed movie"}: {result.Actions.Count:N0}/{d.DeclaredActionCount:N0} qualified contiguous actions, bytes [{result.RangeStart}, {result.RangeStart+d.ListEnd}).";
+        if(d.BlockedAction is {} stop)MovieStatus.Text+=$" Stopped before action {stop.Index} at byte {result.RangeStart+stop.Offset}: {stop.Diagnostic}. Remaining declared actions are unknown; no resynchronization or full timeline claim.";
         ActionRows.ItemsSource=result.Actions.Select(item=> new ActionRow(item.Action.Index,item.Action.NativeClass,
             F(item.Action.StoredStart),F(item.Action.StoredEnd),
             item.Action.StoredDuration is {} duration?F(duration):"— (sentinel/invalid interval)",Link(item),item.Action.StoredScriptName??"",
             Alias(item.PrimaryAlias,item.Action.StoredAliasKeys?.Primary),Alias(item.SecondaryAlias,item.Action.StoredAliasKeys?.Secondary),
-            AliasTarget(item.PrimaryAlias),AliasTarget(item.SecondaryAlias))).ToArray();
+            AliasTarget(item.PrimaryAlias),AliasTarget(item.SecondaryAlias),
+            $"[{result.RangeStart+item.Action.StartOffset}, {result.RangeStart+item.Action.EndOffset})",Parameters(item.Action))).ToArray();
         if(result.AliasEvidence is {} aliases)MovieStatus.Text+=" "+aliases.Diagnostic;
         var finite=result.Actions.Where(a=>a.Action.StoredDuration.HasValue).ToArray();
         if(finite.Length==0){TimelineStatus.Text="No qualified finite intervals to plot.";return;}

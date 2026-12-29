@@ -11,11 +11,17 @@ public sealed record MovieReferenceResolution(MovieTypedReference Reference,Movi
 
 public readonly record struct MovieAnimationAliasKeys(ulong Primary,ulong Secondary,ulong ParentEntity=0);
 
+public sealed record MovieTimeControl(float StoredDuration,float FadeInTime,float FadeOutTime,float RatioTarget,byte UseSystemTimeRaw,ulong RatioVariableKey1,ulong RatioVariableKey2,int PayloadOffset);
+public sealed record MovieSoundParameter(byte StoredFlag,string? StoredParameterName,uint? NestedCurveCount,uint RawValue,string? StoredLabel);
+public sealed record MovieSoundControl(MovieTypedReference SourceReference,ReadOnlyMemory<byte> RawFixedFields,IReadOnlyList<MovieSoundParameter> Parameters,int PayloadOffset);
+public sealed record MovieTimelineBlock(int Index,int Offset,uint? ClassId,uint? Sections,string Diagnostic);
 public sealed record MovieTimelineAction(int Index,int StartOffset,int EndOffset,uint ClassId,string NativeClass,
     uint SectionCount,float StoredStart,float StoredMiddleUnknown,float StoredEnd,
     float? StoredDuration,MovieTypedReference? AnimationReference,ReadOnlyMemory<byte> EncodedAction)
 {
     public string? StoredScriptName { get; init; }
+    public MovieTimeControl? TimeControl { get; init; }
+    public MovieSoundControl? SoundControl { get; init; }
     // The role of the second alias varies; preserve both values without assuming scene or attachment semantics.
     public MovieAnimationAliasKeys? StoredAliasKeys { get; init; }
     // ANIM v15 runtime+0x118, named MotionGraphSource by the native property writer.
@@ -24,11 +30,17 @@ public sealed record MovieTimelineAction(int Index,int StartOffset,int EndOffset
 }
 
 public sealed record MovieTimelineDocument(int MovieOffset,int ListOffset,int ListEnd,
-    IReadOnlyList<MovieTimelineAction> Actions,ReadOnlyMemory<byte> EncodedMovieList,string ListSha256);
+    IReadOnlyList<MovieTimelineAction> Actions,ReadOnlyMemory<byte> EncodedMovieList,string ListSha256)
+{
+    public int DeclaredActionCount { get; init; }
+    public string? StoredMovieName { get; init; }
+    public MovieTimelineBlock? BlockedAction { get; init; }
+    public bool Complete=>BlockedAction is null&&Actions.Count==DeclaredActionCount;
+}
 
 /// <summary>
 /// Exact contiguous MOV_MISC v7/MOV_ELEM v1 subset, no tag scans.
-/// Qualified native classes: MOVIE_PLAY_ANIM_ACTION and MOVIE_GO_TO_MOVIE_CONDITION.
+/// Qualified native classes: MOVIE_PLAY_ANIM_ACTION, MOVIE_GO_TO_MOVIE_CONDITION TIME_CONTROL_ACTION and the qualified empty nested-curve subset of MOVIE_PLAY_SOUND_ACTION.
 /// Serialized field widths proven by native callbacks; middle field/sentinels and
 /// time units are not asserted. No playback semantics or unknown-class skipping.
 /// </summary>
@@ -46,20 +58,43 @@ public sealed class MovieTimelineReader
         if(type!=ScriptResourceType)throw new ArgumentException("Expected script type 4288.",nameof(type));
         if(input.Length>MaximumInputBytes||movieOffset<0||movieOffset>input.Length)
             throw new InvalidDataException("Invalid bounded movie source extent.");
-        var data=input.ToArray();
-        var c=new Cursor(data,movieOffset);
-        c.Tag("MOV_MISC"u8,7);c.String();c.Take(29);
+        return ReadList(input.ToArray(),movieOffset,input.Length,false,token);
+    }
+    /// <summary>Explicit bounded prefix inspection: stops at the first unqualified action without resynchronizing.</summary>
+    public MovieTimelineDocument DecodePrefix(uint type,byte[] input,int movieOffset,CancellationToken token=default)
+    {
+        return DecodePrefix(type,input,movieOffset,input?.Length??0,token);
+    }
+    public MovieTimelineDocument DecodePrefix(uint type,byte[] input,int movieOffset,int sourceEnd,CancellationToken token=default)
+    {
+        ArgumentNullException.ThrowIfNull(input);token.ThrowIfCancellationRequested();
+        if(type!=ScriptResourceType)throw new ArgumentException("Expected script type 4288.",nameof(type));
+        if(input.Length>MaximumBulkInputBytes||movieOffset<0||sourceEnd<movieOffset||sourceEnd>input.Length)throw new InvalidDataException("Invalid bounded movie source extent.");
+        return ReadList(input,movieOffset,sourceEnd,true,token);
+    }
+    private static MovieTimelineDocument ReadList(byte[] data,int movieOffset,int sourceEnd,bool partial,CancellationToken token)
+    {
+        var c=new Cursor(data,movieOffset,sourceEnd);
+        c.Tag("MOV_MISC"u8,7);var movieName=OptionalText(c.String());c.Take(29);
         var listOffset=c.Position;c.Tag("MOV_ELEM"u8,1);
         var count=c.Count("Movie element");
         var list=new List<MovieTimelineAction>(count);
+        MovieTimelineBlock? blocked=null;var prefixEnd=c.Position;
         for(var index=0;index<count;index++)
         {
-            list.Add(ReadAction(data,c,index,token));
+            var start=c.Position;
+            try{list.Add(ReadAction(data,c,index,token));prefixEnd=c.Position;}
+            catch(InvalidDataException error) when(partial)
+            {
+                uint? cls=sourceEnd-start>=4?BinaryPrimitives.ReadUInt32LittleEndian(data.AsSpan(start)):null;
+                uint? sections=sourceEnd-start>=8?BinaryPrimitives.ReadUInt32LittleEndian(data.AsSpan(start+4)):null;
+                blocked=new(index,start,cls,sections,error.Message);break;
+            }
         }
         token.ThrowIfCancellationRequested();
-        var encoded=data.AsMemory(movieOffset,c.Position-movieOffset);
-        return new(movieOffset,listOffset,c.Position,list.AsReadOnly(),encoded,
-            Convert.ToHexString(SHA256.HashData(encoded.Span)).ToLowerInvariant());
+        var encoded=data.AsMemory(movieOffset,prefixEnd-movieOffset);
+        return new(movieOffset,listOffset,prefixEnd,list.AsReadOnly(),encoded,
+            Convert.ToHexString(SHA256.HashData(encoded.Span)).ToLowerInvariant()){DeclaredActionCount=count,BlockedAction=blocked,StoredMovieName=movieName};
     }
     /// <summary>Read exactly one explicitly located movie action, without assuming an enclosing movie list layout.</summary>
     public MovieTimelineAction DecodeAction(uint type,ReadOnlySpan<byte> input,int actionOffset,CancellationToken token=default)
@@ -87,11 +122,13 @@ public sealed class MovieTimelineReader
         var label=cls switch{
                 0xfba when sections==6=>"MOVIE_PLAY_ANIM_ACTION",
                 0x10bf when sections==5=>"MOVIE_GO_TO_MOVIE_CONDITION",
+                0xfd8 when sections==6=>"TIME_CONTROL_ACTION",
+                0xfbd when sections==6=>"MOVIE_PLAY_SOUND_ACTION",
                 _=>throw new InvalidDataException($"Unsupported movie action class 0x{cls:X} / {sections} sections at byte {start}.")
         };
         c.Tag("COM_CONT"u8,6);c.Zero(4,"nested COM_CONT references");
         c.Tag("LOADCONT"u8,2);
-        c.Tag("SCRIPT  "u8,5);var nameBytes=c.String();string? scriptName=null;try{scriptName=new System.Text.UTF8Encoding(false,true).GetString(nameBytes);}catch(System.Text.DecoderFallbackException){/* optional malformed name remains unknown */}c.Zero(4,"SCRIPT data");c.Zero(1,"SCRIPT properties");
+        c.Tag("SCRIPT  "u8,5);var scriptName=OptionalText(c.String());c.Zero(4,"SCRIPT data");c.Zero(1,"SCRIPT properties");
         c.Tag("SC_FRM_W"u8,0);c.Zero(4,"SC_FRM_W nested objects");c.Take(8);
         c.Tag("MOVIEABC"u8,6);
         var from=c.Finite();var middle=c.Finite();var to=c.Finite();
@@ -99,12 +136,44 @@ public sealed class MovieTimelineReader
         var optional=c.Count("MOVIEABC optional");
         for(var i=0;i<optional;i++){token.ThrowIfCancellationRequested();c.Take(28);c.String();}
         (MovieTypedReference Reference,MovieAnimationAliasKeys Keys,MovieTypedReference? Graph,int? GraphOffset)? animation=cls==0xfba?ReadAnimation(c):null;
+        var timeControl=cls==0xfd8?ReadTimeControl(c):null;
+        var soundControl=cls==0xfbd?ReadSoundControl(c,token):null;
         var dur=to-from;
         float? duration=from>=0&&to>=from&&float.IsFinite(dur)?dur:null;
         return new(index,start,c.Position,cls,label,sections,from,middle,to,duration,animation?.Reference,
                 data.AsMemory(start,c.Position-start))
-                {StoredScriptName=scriptName,StoredAliasKeys=animation?.Keys,MotionGraphSource=animation?.Graph,MotionGraphSourceOffset=animation?.GraphOffset};
+                {StoredScriptName=scriptName,StoredAliasKeys=animation?.Keys,MotionGraphSource=animation?.Graph,MotionGraphSourceOffset=animation?.GraphOffset,TimeControl=timeControl,SoundControl=soundControl};
 
+    }
+    private static string? OptionalText(ReadOnlySpan<byte> bytes)
+    {
+        try{return new System.Text.UTF8Encoding(false,true).GetString(bytes);}
+        catch(System.Text.DecoderFallbackException){return null;}
+    }
+    private static MovieTimeControl ReadTimeControl(Cursor c)
+    {
+        c.Tag("MTICOA__"u8,1);var offset=c.Position;
+        return new(c.Finite(),c.Finite(),c.Finite(),c.Finite(),c.Take(1)[0],
+            BinaryPrimitives.ReadUInt64LittleEndian(c.Take(8)),BinaryPrimitives.ReadUInt64LittleEndian(c.Take(8)),offset);
+    }
+    private static MovieSoundControl ReadSoundControl(Cursor c,CancellationToken token)
+    {
+        c.Tag("MSA_CHK_"u8,19);var offset=c.Position;
+        // Native reader 0x140ADD2A0: typed pair, 67 fixed-width bytes (semantics unqualified), count.
+        var reference=new MovieTypedReference(c.Word(),c.Word());var raw=c.Take(67).ToArray();
+        var count=c.Count("MSA_CHK parameters");var parameters=new List<MovieSoundParameter>(count);
+        for(var i=0;i<count;i++)
+        {
+            token.ThrowIfCancellationRequested();var flag=c.Take(1)[0];string? name=null;uint? nested=null;
+            if(flag==1)
+            {
+                name=OptionalText(c.String());nested=c.Word();
+                if(nested!=0)throw new InvalidDataException("Unqualified populated MSA_CHK nested curve collection.");
+            }
+            // Native flag!=1 takes no nested data; keep the raw flag, do not interpret it.
+            var value=c.Word();var label=OptionalText(c.String());parameters.Add(new(flag,name,nested,value,label));
+        }
+        return new(reference,raw,parameters.AsReadOnly(),offset);
     }
     private static (MovieTypedReference Reference,MovieAnimationAliasKeys Keys,MovieTypedReference? Graph,int? GraphOffset) ReadAnimation(Cursor c)
     {
@@ -130,12 +199,12 @@ public sealed class MovieTimelineReader
         var status=matches.Length switch{0=>MovieReferenceStatus.Missing,1=>MovieReferenceStatus.Unique,_=>MovieReferenceStatus.Ambiguous};
         return new(reference,status,Array.AsReadOnly(matches));
     }
-    private sealed class Cursor(byte[] data,int offset)
+    private sealed class Cursor(byte[] data,int offset,int? limit=null)
     {
         public int Position {get;private set;}=offset;
         public ReadOnlySpan<byte> Take(int n)
         {
-            if(n<0||n>data.Length-Position)throw new InvalidDataException($"Truncated movie record at byte {Position}.");
+            if(n<0||n>(limit??data.Length)-Position)throw new InvalidDataException($"Truncated movie record at byte {Position}.");
             var b=data.AsSpan(Position,n);Position+=n;return b;
         }
         public uint Word()=>BinaryPrimitives.ReadUInt32LittleEndian(Take(4));

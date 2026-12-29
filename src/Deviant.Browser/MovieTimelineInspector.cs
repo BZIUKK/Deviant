@@ -7,6 +7,7 @@ namespace Deviant.Browser;
 public sealed record MovieTimelineLinkedAction(MovieTimelineAction Action,
     ReferenceResolution? AnimationResolution)
 {
+    public ReferenceResolution? SoundResolution { get; init; }
     public MovieAliasResolution? PrimaryAlias { get; init; }
     public MovieAliasResolution? SecondaryAlias { get; init; }
 }
@@ -21,7 +22,7 @@ public sealed record MovieTimelineInspection(ResourceIdentity Source, SourceRevi
 public sealed class MovieTimelineInspector
 {
     public async Task<MovieTimelineInspection> ReadAsync(ArchiveSnapshot snapshot,ResourceIdentity identity,
-        long rangeStart,long rangeEnd,CancellationToken token=default)
+        long rangeStart,long rangeEnd,CancellationToken token=default,bool allowPrefix=false)
     {
         ArgumentNullException.ThrowIfNull(snapshot);ArgumentNullException.ThrowIfNull(identity);
         token.ThrowIfCancellationRequested();
@@ -33,19 +34,21 @@ public sealed class MovieTimelineInspector
             throw new InvalidDataException("Movie range is not inside an available type 4288 script.");
         var resolver=new ArchiveResourceResolver(snapshot);
         var data=await resolver.ReadAsync(identity,rangeStart,checked((int)(rangeEnd-rangeStart)),token).ConfigureAwait(false);
-        var document=new MovieTimelineReader().Decode(row.Type,data,0,token);
-        if(document.ListEnd!=data.Length)
+        var reader=new MovieTimelineReader();
+        var document=allowPrefix?reader.DecodePrefix(row.Type,data,0,token):reader.Decode(row.Type,data,0,token);
+        if(!allowPrefix&&document.ListEnd!=data.Length)
             throw new InvalidDataException($"Movie list ended at byte {rangeStart+document.ListEnd}; explicit end was {rangeEnd}.");
         var revision=new SourceRevision(snapshot.IndexContentId,snapshot.PhysicalSourceStamp);
         MovieAliasEvidence? aliases=null;
-        var remaining=row.StoredSize-rangeEnd;
-        if(remaining>0&&remaining<=MovieTimelineReader.MaximumInputBytes)
+        var verifiedEnd=rangeStart+document.ListEnd;
+        var remaining=row.StoredSize-verifiedEnd;
+        if(document.Complete&&remaining>0&&remaining<=MovieTimelineReader.MaximumInputBytes)
         {
             try
             {
-                var trailer=await resolver.ReadAsync(identity,rangeEnd,checked((int)remaining),token).ConfigureAwait(false);
+                var trailer=await resolver.ReadAsync(identity,verifiedEnd,checked((int)remaining),token).ConfigureAwait(false);
                 var volume=snapshot.Volumes.Single(v=>v.Package==row.Package);
-                aliases=MovieAliasEvidenceReader.ReadTrailer(trailer,identity,revision,rangeEnd,[new SourceExtent(volume.RelativeName,row.Offset,row.StoredSize)],token);
+                aliases=MovieAliasEvidenceReader.ReadTrailer(trailer,identity,revision,verifiedEnd,[new SourceExtent(volume.RelativeName,row.Offset,row.StoredSize)],token);
             }
             catch(Exception error) when(error is IOException or ArchiveException)
             {
@@ -66,6 +69,7 @@ public sealed class MovieTimelineInspector
             }
             results.Add(new(action,resolution)
             {
+                SoundResolution=action.SoundControl is {} sound&&sound.SourceReference.Type!=0&&sound.SourceReference.Id!=0?resolver.Resolve(new(IdentifierNamespace.Archive,sound.SourceReference.Id.ToString(System.Globalization.CultureInfo.InvariantCulture),identity,sound.SourceReference.Type)):null,
                 PrimaryAlias=action.StoredAliasKeys is {} keys?aliases?.Resolve(keys.Primary):null,
                 SecondaryAlias=action.StoredAliasKeys is {} keys2?aliases?.Resolve(keys2.Secondary):null
             });

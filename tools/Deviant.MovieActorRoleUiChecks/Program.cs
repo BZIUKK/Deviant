@@ -17,6 +17,23 @@ class Program
   app.Resources.MergedDictionaries.Add(new ResourceDictionary{Source=new Uri("pack://application:,,,/Deviant;component/ControlStyles.xaml",UriKind.Absolute)});
   dispatcher.BeginInvoke(async()=>{try{
    var snapshot=await new ArchiveReader().OpenAsync(args[0]);var budget=new AssetMemoryBudget();var view=new AnimationRecordView();await view.LoadAsync(snapshot,default,budget);
+   if(args.Length>1&&args[1]=="--timeline")
+   {
+    var timeline=(MovieTimelineInspectionView)view.FindName("MovieTimelineInspector");
+    var ordinal=(TextBox)timeline.FindName("OrdinalBox");var start=(TextBox)timeline.FindName("StartBox");var end=(TextBox)timeline.FindName("EndBox");
+    var inspect=(Button)timeline.FindName("InspectButton");var partial=(CheckBox)timeline.FindName("AllowPrefix");
+    var status=(TextBlock)timeline.FindName("MovieStatus");var rows=(DataGrid)timeline.FindName("ActionRows");
+    async Task Inspect(){inspect.RaiseEvent(new RoutedEventArgs(Button.ClickEvent));for(int i=0;!inspect.IsEnabled&&i<300;i++)await Task.Delay(20);if(!inspect.IsEnabled)throw new Exception("Timeline inspector timed out");}
+    ordinal.Text="238101";start.Text="543";end.Text="3571";await Inspect();
+    if(rows.ItemsSource is not null||!status.Text.Contains("Unsupported movie action class"))throw new Exception("Strict timeline incorrectly accepted unknown action");
+    partial.IsChecked=true;await Inspect();
+    var actual=(rows.ItemsSource??throw new Exception("Timeline rows unavailable")).Cast<MovieTimelineInspectionView.ActionRow>().ToArray();
+    if(actual.Length!=9||actual[0].ActionClass!="TIME_CONTROL_ACTION"||!actual[0].Parameters.Contains("RatioTarget 0.200000003")||actual[0].SourceExtent!="[614, 823)"||actual[1].SourceExtent!="[823, 1195)"||!actual[1].Reference.StartsWith("2033:38257")||actual[5].ActionClass!="MOVIE_PLAY_SOUND_ACTION"||!actual[5].Reference.Contains("1023:15137")||!actual[5].Parameters.Contains("BRICK_VOLUME")||actual[5].SourceExtent!="[2307, 2621)"||!status.Text.Contains("9/22")||!status.Text.Contains("3563")||!status.Text.Contains("Remaining declared actions are unknown"))throw new Exception("Actual bounded chase timeline row/status mismatch: "+status.Text+" first "+actual.FirstOrDefault());
+    ordinal.Text="9187";start.Text="282";end.Text="1268";partial.IsChecked=false;await Inspect();
+    if((rows.ItemsSource??throw new Exception("Timeline rows unavailable")).Cast<MovieTimelineInspectionView.ActionRow>().Count()!=3||!status.Text.Contains("3/3"))throw new Exception("Existing exact SWAT list regressed");
+    await view.ClearAsync();if(rows.ItemsSource is not null||budget.UsedBytes!=0)throw new Exception("Timeline clear retained rows or budget");await view.DisposeAsync();
+    Console.WriteLine("Actual hidden chase timeline strict/prefix/legacy UI passed.");exit=0;return;
+   }
    var roles=view.ScriptRoles;
    await roles.LoadScriptsAsync([9187,234473,238087,320161]);
    if(roles.VisibleRows.Count!=25||roles.VisibleRows.Any(r=>r.Character!="Unresolved"))throw new Exception("Actual scoped role data or ownership distinction failed.");
