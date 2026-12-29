@@ -15,6 +15,9 @@ public partial class SceneView
     private CancellationTokenSource? linkedCancel;
     private Task linkedTask=Task.CompletedTask;
     private bool linkedScriptsActive;
+    private CancellationTokenSource? storedTargetCensusCancel;
+    private Task storedTargetCensusTask=Task.CompletedTask;
+    private long storedTargetCensusGeneration;
     private SceneGameObjectRegistryProgress? linkedProgress;
     private IReadOnlyList<SceneScriptGameObjectLink> linkedRows=[];
     private LinkedScriptRow[] linkedFiltered=[];
@@ -78,11 +81,13 @@ public partial class SceneView
     {
         timelineCancel?.Cancel();try{await timelineTask;}catch(OperationCanceledException){}
         linkedCancel?.Cancel();try{await linkedTask;}catch(OperationCanceledException){}
+        await CancelStoredTargetCensusAsync();
         if(releaseIndex){linkedIndex?.Dispose();linkedIndex=null;linkedCensus=null;ClearLinkedScriptsScene();}
     }
     private void ClearLinkedScriptsScene()
     {
         if(LinkedScriptRowsList is null)return;
+        CancelStoredTargetCensus();
         ClearLinkedTimelines();
         linkedRows=[];linkedFiltered=[];linkedPage=0;LinkedScriptRowsList.ItemsSource=null;LinkedScriptDetails.Text="";
         LinkedScriptStatus.Text="Load a scene to inspect its stored script aliases.";UpdateLinkedButtons();
@@ -95,10 +100,70 @@ public partial class SceneView
         {
             linkedRows=linkedIndex.LinksForDecodedScene(document);
             LinkedScriptStatus.Text=$"{linkedRows.Count:N0} stored script references. Select one to find its cutscenes. These are scene references, not proof of playback.";
-            FilterLinkedScripts();
+            FilterLinkedScripts(); QueueStoredTargetCensus();
         }
         catch(Exception error){linkedIndex.Dispose();linkedIndex=null;linkedCensus=null;LinkedScriptStatus.Text=$"Stored link index invalidated: {error.Message}";}
         UpdateLinkedButtons();
+    }
+    private void CancelStoredTargetCensus()
+    {
+        storedTargetCensusGeneration++;
+        storedTargetCensusCancel?.Cancel();
+        storedTargetCensusCancel=null;UpdateLinkedButtons();
+    }
+    private async Task CancelStoredTargetCensusAsync()
+    {
+        CancelStoredTargetCensus();
+        try{await storedTargetCensusTask;}catch(OperationCanceledException){}
+    }
+    private void QueueStoredTargetCensus()
+    {
+        CancelStoredTargetCensus();
+        if(LinkedScriptStatus is null||linkedIndex is not {} index||section is not {} currentSection||
+            currentSection.Result.Value is not {} document||session is not {} currentSession)return;
+        var rows=linkedRows;var previous=storedTargetCensusTask;
+        var resident=!renderLoadingActive&&CurrentRenderSnapshot is {} source&&CanRetainScene(source,requireIdle:false)?source:null;
+        LinkedScriptStatus.Text=$"{rows.Count:N0} stored script references. Checking distinct authored targets...";
+        var own=CancellationTokenSource.CreateLinkedTokenSource(lifetime.Token);
+        storedTargetCensusCancel=own;var generation=storedTargetCensusGeneration;UpdateLinkedButtons();
+        storedTargetCensusTask=RunStoredTargetCensusAsync(previous,index,currentSection,document,currentSession,rows,resident,own,generation);
+    }
+    private async Task RunStoredTargetCensusAsync(Task previous,SceneGameObjectRegistryIndex index,SceneLoadedSection currentSection,
+        SceneSectionDocument document,ISceneCatalogSession currentSession,IReadOnlyList<SceneScriptGameObjectLink> rows,
+        RenderAssetSnapshot? resident,CancellationTokenSource cancellation,long generation)
+    {
+        bool Current()=>generation==storedTargetCensusGeneration&&ReferenceEquals(storedTargetCensusCancel,cancellation)&&
+            ReferenceEquals(index,linkedIndex)&&ReferenceEquals(currentSection,section)&&ReferenceEquals(document,section?.Result.Value)&&
+            ReferenceEquals(currentSession,session)&&ReferenceEquals(rows,linkedRows)&&
+            (resident is null?CurrentRenderSnapshot is null||renderLoadingActive||!CanRetainScene(CurrentRenderSnapshot,requireIdle:false):
+                !renderLoadingActive&&ReferenceEquals(resident,CurrentRenderSnapshot)&&CanRetainScene(resident,requireIdle:false));
+        try
+        {
+            await previous;cancellation.Token.ThrowIfCancellationRequested();
+            if(!Current())return;
+            index.EnsureCurrent(currentSession.Snapshot);
+            using var lease=resident?.AcquireLease();
+            var budget=resident?.MemoryBudget??LinkedScriptBudgetProvider?.Invoke()??new AssetMemoryBudget();
+            var result=await Task.Run(()=>SceneStoredTargetCensusReader.ReadCurrent(rows,currentSection,
+                currentSession.Snapshot,resident,budget,cancellation.Token),cancellation.Token);
+            cancellation.Token.ThrowIfCancellationRequested();
+            if(!Current())return;
+            index.EnsureCurrent(currentSession.Snapshot);
+            LinkedScriptStatus.Text=result.DisplayText;
+        }
+        catch(OperationCanceledException)
+        {
+            if(Current())LinkedScriptStatus.Text=$"{rows.Count:N0} stored script references. Stored target check cancelled; no placement totals retained.";
+        }
+        catch(Exception)
+        {
+            if(Current())LinkedScriptStatus.Text=$"{rows.Count:N0} stored script references. Stored target verification unavailable.";
+        }
+        finally
+        {
+            if(ReferenceEquals(storedTargetCensusCancel,cancellation)){storedTargetCensusCancel=null;UpdateLinkedButtons();}
+            cancellation.Dispose();
+        }
     }
     private void FilterLinkedScripts()
     {
@@ -112,14 +177,14 @@ public partial class SceneView
     {
         if(IndexLinkedScriptsButton is null||OpenLinkedScriptButton is null||LinkedScriptRowsList is null||LinkedScriptNext is null)return;
         IndexLinkedScriptsButton.IsEnabled=section?.Result.Value is not null&&!linkedScriptsActive&&linkedIndex is null;
-        CancelLinkedScriptsButton.IsEnabled=linkedScriptsActive;LinkedScriptPrevious.IsEnabled=linkedPage>0;LinkedScriptNext.IsEnabled=(linkedPage+1)*LinkedPageSize<linkedFiltered.Length;
+        CancelLinkedScriptsButton.IsEnabled=linkedScriptsActive||storedTargetCensusCancel is not null;LinkedScriptPrevious.IsEnabled=linkedPage>0;LinkedScriptNext.IsEnabled=(linkedPage+1)*LinkedPageSize<linkedFiltered.Length;
         OpenLinkedScriptButton.IsEnabled=!linkedScriptsActive&&OpenLinkedScriptProvider is not null&&LinkedScriptRowsList.SelectedItem is LinkedScriptRow;
         if(FindLinkedTimelinesButton is not null)FindLinkedTimelinesButton.IsEnabled=!linkedScriptsActive&&timelineCancel is null&&LinkedScriptRowsList.SelectedItem is LinkedScriptRow;
         if(FindLinkedAnimationsButton is not null)FindLinkedAnimationsButton.IsEnabled=!linkedScriptsActive&&!linkedCutsceneOpening&&timelineCancel is null&&OpenLinkedCutsceneProvider is not null&&
             timelineResult is {} result&&LinkedScriptRowsList.SelectedItem is LinkedScriptRow script&&ReferenceEquals(result.Link,script.Link)&&LinkedTimelineList.SelectedItem is LinkedTimelineRow timeline&&result.Timelines.Any(t=>ReferenceEquals(t,timeline.Timeline));
     }
     private async void IndexLinkedScripts_Click(object sender,RoutedEventArgs e)=>await IndexSceneLinkedScriptsAsync();
-    private void CancelLinkedScripts_Click(object sender,RoutedEventArgs e){linkedCancel?.Cancel();timelineCancel?.Cancel();}
+    private void CancelLinkedScripts_Click(object sender,RoutedEventArgs e){linkedCancel?.Cancel();timelineCancel?.Cancel();storedTargetCensusCancel?.Cancel();}
     private void LinkedScriptSearch_Changed(object sender,TextChangedEventArgs e)=>FilterLinkedScripts();
     private void LinkedScriptPrevious_Click(object sender,RoutedEventArgs e){if(linkedPage>0){linkedPage--;ShowLinkedPage();}}
     private void LinkedScriptNext_Click(object sender,RoutedEventArgs e){if((linkedPage+1)*LinkedPageSize<linkedFiltered.Length){linkedPage++;ShowLinkedPage();}}

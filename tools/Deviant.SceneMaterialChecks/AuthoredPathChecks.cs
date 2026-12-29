@@ -94,7 +94,18 @@ internal static class AuthoredPathChecks
                 "navigating to foreign scene does not retain old script target");
             check(SceneStoredTargetPresentation.Create(link with{Alias=alias with{NestedKey=alias.NestedKey with{Context=new(MovieAliasTargetContextStatus.Numeric,1,ValueOffset:1)}}},section,snapshot,resident)==SceneStoredTargetPresentation.Unknown,
                 "foreign alias context cannot claim old target");
-            // Exercise the actual WPF text binding in a hidden, non-presented SceneView.
+            var repeatedLink=link with{Alias=alias with{Key=2,StoredName="second stored alias"},Script=new(snapshot.IndexContentId,232195)};
+            SceneScriptGameObjectLink[] retainedLinks=[link,repeatedLink];
+            var census=SceneStoredTargetCensusReader.ReadCurrent(retainedLinks,section,snapshot,resident,budget,token);
+            check(census is {ReferenceCount:2,DistinctDeclarations:1,AuthoredTargets:1,VerifiedTargets:1,Partial:false}&&
+                census.DisplayText.Contains("1 verified in this loaded view"),"actual same-witness bulk census deduplicates aliases and retains exact verified target");
+            var unknown=SceneStoredTargetCensusReader.ReadCurrent(retainedLinks,section,snapshot,null,budget,token);
+            check(unknown is {ReferenceCount:2,AuthoredTargets:1,VerifiedTargets:null}&&unknown.DisplayText.Contains("verification unavailable"),
+                "actual same-witness census without resident is unknown, not zero placements");
+            var staleCensus=SceneStoredTargetCensusReader.ReadCurrent(retainedLinks,section,snapshot with{PhysicalSourceStamp="stale"},resident,budget,token);
+            check(staleCensus.VerifiedTargets is null&&staleCensus.Notice is not null,"actual stale revision refuses published counts");
+            var denied=SceneStoredTargetCensusReader.ReadCurrent(retainedLinks,section,snapshot,resident,new AssetMemoryBudget(1),token);
+            check(denied.VerifiedTargets is null&&denied.Notice?.Contains("memory budget")==true,"optional census budget denial cannot interrupt rendering");            // Exercise the actual WPF text binding in a hidden, non-presented SceneView.
             // Full GPU render tree realization is deliberately not required or claimed.
             if(Application.Current is null)
             {
@@ -116,10 +127,53 @@ internal static class AuthoredPathChecks
                 check(details.Text=="","hidden deselection clears previous qualified target");
                 list.SelectedItem=selected;
                 check(details.Text.StartsWith(SceneStoredTargetPresentation.Unknown.Text)&&!details.Text.Contains("Stored NODE verified"),"hidden navigation back does not reuse stale qualified text");
+                // Exercise the production summary task and its cancellation/generation barriers
+                // using the already loaded real section/registry, with no view/GPU or source load.
+                var type=typeof(SceneView);
+                void Set(string field,object? value)=>type.GetField(field,Private)!.SetValue(view,value);
+                Task Pending()=>(Task)type.GetField("storedTargetCensusTask",Private)!.GetValue(view)!;
+                void Queue()=>type.GetMethod("QueueStoredTargetCensus",Private)!.Invoke(view,null);
+                var status=(TextBlock)view.FindName("LinkedScriptStatus");
+                view.LinkedScriptBudgetProvider=()=>budget;
+                Set("session",new RetainedSectionFixture(snapshot,section));Set("section",section);
+                Set("linkedIndex",registry);Set("linkedRows",retainedLinks);
+                try
+                {
+                    Queue();await Pending();
+                    check(status.Text.Contains("2 stored script references")&&status.Text.Contains("1 distinct known authored targets")&&
+                        status.Text.Contains("verification unavailable"),"actual retained rows feed the hidden existing summary without a resident view");
+                    var gate=new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+                    Set("storedTargetCensusTask",gate.Task);Queue();var pending=Pending();
+                    ((CancellationTokenSource)type.GetField("storedTargetCensusCancel",Private)!.GetValue(view)!).Cancel();
+                    gate.SetResult();await pending;
+                    check(status.Text.Contains("cancelled")&&!status.Text.Contains("1 verified"),"hidden census cancellation publishes no placement totals");
+                    gate=new(TaskCreationOptions.RunContinuationsAsynchronously);
+                    Set("storedTargetCensusTask",gate.Task);Queue();pending=Pending();
+                    type.GetMethod("ClearLinkedScriptsScene",Private)!.Invoke(view,null);gate.SetResult();await pending;
+                    check(status.Text.StartsWith("Load a scene")&&!status.Text.Contains("distinct known authored targets"),
+                        "hidden scene navigation rejects old census completion");
+                }
+                finally{Set("linkedIndex",null);Set("session",null);Set("section",null);}
             }
             finally{await view.DisposeAsync();}
             source.EnsureUnchanged();registry.EnsureCurrent(snapshot);
         }
         check(budget.UsedBytes==before,"authored fixture admission leases released");
+    }
+    private sealed class RetainedSectionFixture(ArchiveSnapshot snapshot,SceneLoadedSection section):ISceneCatalogSession
+    {
+        public ArchiveSnapshot Snapshot=>snapshot;
+        public SourceRevision Revision=>section.Result.Revision;
+        public SceneDiscoveryProgress Progress=>new(false,1,1,1,false);
+        public event EventHandler? Updated{add{} remove{}}
+        public Task DiscoverMoreAsync(CancellationToken token=default)=>throw new InvalidOperationException("No discovery in retained fixture.");
+        public Task<SceneCatalogPage> QueryAsync(string? search=null,long offset=0,int limit=100,CancellationToken token=default)
+            =>throw new InvalidOperationException("No query in retained fixture.");
+        public Task<SceneLoadedSection> LoadAsync(ResourceIdentity identity,CancellationToken token=default)
+            =>throw new InvalidOperationException("No load in retained fixture.");
+        public Task RevalidateAsync(SceneLoadedSection value,CancellationToken token=default)=>Task.CompletedTask;
+        public Task ExportMetadataAsync(SceneLoadedSection value,string destination,CancellationToken token=default)=>throw new NotSupportedException();
+        public void CancelDiscovery(){}
+        public ValueTask DisposeAsync()=>ValueTask.CompletedTask;
     }
 }

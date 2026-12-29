@@ -143,6 +143,45 @@ Check(ProjectCaptured(captured with {AuthoredTerminals=[compactTerminal with {In
 Check(ProjectCaptured(captured with {AuthoredTerminals=[compactTerminal with {Revision=new("fixture","foreign")}]}).Status==SceneAuthoredPathStatus.Malformed,"stale terminal receipt refused");
 Check(ProjectCaptured(captured with {AuthoredTerminals=[compactTerminal with {NodeReferenceExtent=new(terminalBody,0,4)}]}).Status==SceneAuthoredPathStatus.Malformed,"bad typed NODE reference width refused");
 Check(ProjectCaptured(captured with {AuthoredTerminals=[compactTerminal with {ContainerWorld=Matrix4x4.CreateTranslation(float.PositiveInfinity,0,0)}]}).Status==SceneAuthoredPathStatus.Malformed,"nonfinite terminal receipt refused");
+var censusRoot=projectionGroup.Objects[0];var censusChild=projectionGroup.Objects[1];
+MovieAliasEntry CensusAlias(ulong target,ulong aliasKey=1,ulong context=0)=>
+    new(aliasKey,"alias "+aliasKey,1){NestedKey=new(MovieAliasNestedKeyStatus.Unique,target,1)
+        {Context=new(MovieAliasTargetContextStatus.Numeric,context,ValueOffset:1)}};
+SceneScriptGameObjectLink CensusLink(GameObjectRegistryGroup g,GameObjectRegistryObject child,ulong aliasKey=1,ulong context=0)=>
+    new(new("fixture",30+(long)aliasKey),rev,new string('a',64),0,new string('b',64),CensusAlias(child.Guid,aliasKey,context),
+        GameObjectRegistryStatus.Unique,child,g,null,censusRoot,rootReceipt);
+var linkA=CensusLink(projectionGroup,censusChild);var repeatedAlias=CensusLink(projectionGroup,censusChild,2);
+SceneStoredTargetCensus Census(IReadOnlyList<SceneScriptGameObjectLink> links,SettledSceneCatalogEvidence? e=null,int targets=4096,int refs=20000)=>
+    SceneStoredTargetCensusReader.Analyze(links,scene,rev,e,[physical],targets,refs);
+var repeated=Census([linkA,repeatedAlias],captured);
+Check(repeated is {ReferenceCount:2,DistinctDeclarations:1,AuthoredTargets:1,VerifiedTargets:1,Partial:false},
+    "bulk retained census counts multiple aliases separately, exact declaration once");
+var foreignContext=CensusLink(projectionGroup,censusChild,3,1);
+Check(Census([linkA,repeatedAlias,foreignContext],captured) is {ReferenceCount:3,DistinctDeclarations:1,VerifiedTargets:1,UnqualifiedReferences:1},
+    "bulk census excludes foreign alias context without hiding unknown references");
+var noResident=Census([linkA,repeatedAlias]);
+Check(noResident is {AuthoredTargets:1,VerifiedTargets:null}&&noResident.DisplayText.Contains("verification unavailable")&&!noResident.DisplayText.Contains("0 verified"),
+    "missing resident remains unknown, not false zero");
+Check(Census([linkA],captured with{Revision=new("fixture","stale")}).VerifiedTargets is null,"stale settled evidence remains unknown");
+Check(Census([linkA],captured with{AuthoredTerminalsCapped=true}).VerifiedTargets is null,"capped settled evidence remains unknown");
+var rootLink=CensusLink(projectionGroup,censusRoot,4);
+Check(Census([linkA,rootLink],captured) is {DistinctDeclarations:2,AuthoredTargets:1,NoAuthoredPath:1,VerifiedTargets:1},
+    "distinct full root/child declarations are not conflated");
+var targetCap=Census([linkA,rootLink],captured,targets:1);
+Check(targetCap is {Partial:true,CheckedReferences:1,ReferenceCount:2,DistinctDeclarations:1}&&targetCap.DisplayText.Contains("partial check"),
+    "distinct target cap explicitly leaves remaining references partial");
+Check(Census([linkA,repeatedAlias],captured,refs:1) is {Partial:true,ReferenceCount:2,CheckedReferences:1},"reference cap explicit");
+var conflictGroup=projectionGroup with{Source=projectionGroup.Source with{PayloadSha256=new string('c',64)}};
+Check(Census([linkA,CensusLink(conflictGroup,censusChild,2)],captured) is {Ambiguous:1,AuthoredTargets:0,VerifiedTargets:0},
+    "conflicting exact identity never chooses first authored path");
+var malformedChild=censusChild with{AuthoredPathStatus=GameObjectAuthoredPathStatus.Malformed,AuthoredPath=null};
+var malformedGroup=projectionGroup with{Objects=[censusRoot,malformedChild]};
+Check(Census([CensusLink(malformedGroup,malformedChild)],captured) is {Malformed:1,AuthoredTargets:0,VerifiedTargets:0},"malformed declaration classified separately");
+var unsupportedChild=censusChild with{AuthoredPath=censusChild.AuthoredPath! with{Entries=[censusChild.AuthoredPath!.Entries[0] with{Type=999},..censusChild.AuthoredPath.Entries.Skip(1)]}};
+var unsupportedGroup=projectionGroup with{Objects=[censusRoot,unsupportedChild]};
+Check(Census([CensusLink(unsupportedGroup,unsupportedChild)],captured) is {AuthoredTargets:1,UnsupportedTargets:1,VerifiedTargets:0},"unsupported exact authored type stays unverified");
+try{SceneStoredTargetCensusReader.Analyze([linkA],scene,rev,captured,[physical],token:new CancellationToken(true));throw new InvalidOperationException("census cancellation ignored");}
+catch(OperationCanceledException){Check(true,"pre-cancelled bulk census publishes no result");}
 var actor=Parse(Group(Entity(rootGuid,Catalog(component:0x02DCBF62),true))).Objects.Single();
 Check(actor.CharacterCatalog?.CatalogId==42&&actor.Catalog is null,"native GC_CHARACTER exact typed catalog distinct from scene GC_MESH");
 Check(Parse(Group(Entity(rootGuid,Catalog(duplicate:true,component:0x02DCBF62)))).Objects.Single().CharacterCatalog is null,"ambiguous character catalog rejected");

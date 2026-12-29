@@ -258,7 +258,8 @@ public partial class SceneView
             ? SceneViewport.Viewport.Camera?.CloneCurrentValue() as HelixToolkit.Wpf.SharpDX.PerspectiveCamera : null;
         LoadRegionButton.IsEnabled = false;
         activityTerminalStage = null;
-        renderLoadingActive = true; RefreshEventTargetOrigins(); RefreshLinkedTargetDetails();
+        renderLoadingActive = true; RefreshEventTargetOrigins(); RefreshLinkedTargetDetails(); CancelStoredTargetCensus();
+        if(linkedIndex is not null)LinkedScriptStatus.Text=$"{linkedRows.Count:N0} stored script references. Loaded-view verification pending.";
         renderLoadingStage = "Reading scene";
         renderLoadingCompleted = renderLoadingTotal = 0;
         renderLoadingTotalKnown = false;
@@ -266,6 +267,7 @@ public partial class SceneView
         UpdateLoadingProgress();
         try
         {
+            await CancelStoredTargetCensusAsync();
             if (BackgroundDrainProvider is { } drain) await drain(cancellation.Token);
             // Whole-scene bounds are derived from the source. The first request
             // uses provisional bounds, subsequent requests carry the actual bounds.
@@ -462,7 +464,7 @@ public partial class SceneView
             provisionalLease?.Dispose();
             if (generation == renderGeneration)
             {
-                renderLoadingActive = false; RefreshEventTargetOrigins(); RefreshTransformPreview(); RefreshLinkedTargetDetails();
+                renderLoadingActive = false; RefreshEventTargetOrigins(); RefreshTransformPreview(); RefreshLinkedTargetDetails(); QueueStoredTargetCensus();
                 UpdateLoadingProgress();
                 UpdateRegionButtons();
             }
@@ -587,6 +589,7 @@ public partial class SceneView
 
     private async Task ReleaseRenderSnapshotAsync()
     {
+        await CancelStoredTargetCensusAsync();
         try { await SceneViewport.UnloadAsync(); }
         finally
         {
@@ -603,6 +606,7 @@ public partial class SceneView
                 lastSuccessfulSceneRenderRequest = null;
                 lastSuccessfulRenderBudget = null;
                 RefreshLinkedTargetDetails();
+                if(linkedIndex is not null)LinkedScriptStatus.Text=$"{linkedRows.Count:N0} stored script references. Loaded-view verification unavailable.";
             }
         }
     }
