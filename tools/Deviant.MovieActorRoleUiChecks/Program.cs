@@ -368,7 +368,7 @@ class Program
     var batchRows=new Dictionary<int,CinematicCutsceneActionClock>();
     var batchPlan=new List<(double Start,double End,int?[] Expected)>();
     long batchExplicitUpper=0,batchModelExtentSum=0;
-    if(args.Contains("--batch-manifest")||args.Contains("--batch-lazy-alternate")||args.Contains("--refusal-diagnostics"))
+    if(args.Contains("--batch-manifest")||args.Contains("--batch-lazy-alternate")||args.Contains("--refusal-diagnostics")||args.Contains("--coverage-check"))
     {
       if(alternate.Entry.Script.Ordinal!=274040||alternate.Entry.ListStart!=24581||alternate.Entry.DisplayName!="mCyc_2"||alternate.Entry.Activity is not {} activity)throw new Exception("Exact batch source changed; do not substitute.");
       var allActions=activity.Actions.ToDictionary(a=>a.ActionIndex);
@@ -441,7 +441,7 @@ class Program
       cutsceneList.SelectedItem=cutsceneList.Items.Cast<CinematicAnimationLibraryView.CutsceneChoice>().Single(r=>ReferenceEquals(r.Entry,alternate.Entry));
       bool qualifiedAlternate=false;view.ScriptRoles.SequenceProvider=async(request,ct)=>{
         if(!ReferenceEquals(request.Entry,alternate.Entry))throw new Exception("Alternate source substituted.");
-        bool batchMode=args.Contains("--batch-lazy-alternate"),diagnoseRefusals=args.Contains("--refusal-diagnostics");using var batchDeadline=CancellationTokenSource.CreateLinkedTokenSource(ct);if(batchMode||diagnoseRefusals)batchDeadline.CancelAfter(TimeSpan.FromSeconds(diagnoseRefusals?60:180));var batchWatch=System.Diagnostics.Stopwatch.StartNew();var runToken=batchDeadline.Token;
+        bool batchMode=args.Contains("--batch-lazy-alternate"),diagnoseRefusals=args.Contains("--refusal-diagnostics"),checkMode=args.Contains("--coverage-check");using var batchDeadline=CancellationTokenSource.CreateLinkedTokenSource(ct);if(batchMode||diagnoseRefusals||checkMode)batchDeadline.CancelAfter(TimeSpan.FromSeconds(diagnoseRefusals?60:180));var batchWatch=System.Diagnostics.Stopwatch.StartNew();var runToken=batchDeadline.Token;
         await using var refs=new CatalogReferenceProvider(snapshot,budget);
         await using var catalog=new TextureCatalogSession(snapshot,new SourceRevision(snapshot.IndexContentId,snapshot.PhysicalSourceStamp),referenceProvider:refs);
         using var pause=catalog.PauseBackgroundDiscovery();await using var texture=new NativeTextureSession(catalog);var models=new NativeModelSession(texture,budget);
@@ -535,10 +535,39 @@ class Program
             if(!back.HasQualifiedActors||back.Slots.Where((s,i)=>s?.Clip!=seq.Actors[i].Request.Clip).Any())throw new Exception("Backward seek retained stale alternate source.");
           Console.WriteLine($"PASS exact adjacent lazy mCyc_2 transition {nextBoundary:R}..{nextEnd:R}, clips274051/274049, exact finite vertices, same retained actor meshes and one alternate each.");
         }
-        bool holdAlternate=false;var enteredAlternate=new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);var releaseAlternate=new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
-        await using var window=new CutsceneSequencePreviewWindow(seq,null,runToken,(i,s,t)=>{t.ThrowIfCancellationRequested();if(!ReferenceEquals(s,seq.Actors[i].Model))throw new Exception("Wrong alternate displayed model.");return Task.CompletedTask;},async(i,p,t)=>{if(holdAlternate&&i==1){enteredAlternate.TrySetResult();await releaseAlternate.Task;}t.ThrowIfCancellationRequested();return true;});
+        bool holdAlternate=false,failCoverageSource=false;var enteredAlternate=new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);var releaseAlternate=new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        await using var window=new CutsceneSequencePreviewWindow(seq,null,runToken,(i,s,t)=>{t.ThrowIfCancellationRequested();if(!ReferenceEquals(s,seq.Actors[i].Model))throw new Exception("Wrong alternate displayed model.");return Task.CompletedTask;},async(i,p,t)=>{if(holdAlternate&&i==1){enteredAlternate.TrySetResult();await releaseAlternate.Task;}t.ThrowIfCancellationRequested();if(failCoverageSource)throw new Deviant.Core.ArchiveException("SourceChanged","Simulated hidden fixture source change.");return true;});
         await window.InitializeAsync();await window.SeekAsync(seq.Start-seq.KnownStart+seq.Duration*.75);await window.SeekAsync(seq.Start-seq.KnownStart+seq.Duration*.25);
         if(window.IsVisible||window.PublicationPending||window.PublishedSourceSeconds.Count!=seq.Actors.Count)throw new Exception("Alternate hidden shared clock not published.");
+        if(checkMode)
+        {
+          if(seq.Actors.Count!=2||seq.Actors.Any(a=>a.Request.SourceRig.Ordinal!=40338||a.Request.Catalog.Ordinal!=40337)||!seq.Actors.Select(a=>a.Request.Role.ObjectGuid).Order().SequenceEqual(new ulong?[]{0x1D87215463A612B2UL,0xF24F0AE586E8F279UL}))throw new Exception("Coverage test exact role/model identity changed.");
+          using(var limited=await seq.CheckCoverageAsync(token:runToken,maximumSpans:1))
+          {if(limited.Complete||limited.TotalIntervals!=26||limited.CheckedIntervals!=1||limited.PartialReason!="Interval limit reached."||Math.Abs(limited.VerifiedCommonSeconds-nextBoundary)>1e-8||!budget.CategoryUsage.ContainsKey("cutscene coverage check metadata"))throw new Exception("Coverage interval cap or retained result ledger wrong.");}
+          using(var limited=await seq.CheckCoverageAsync(token:runToken,maximumActions:1))
+          {if(limited.Complete||limited.CheckedIntervals!=0||limited.PartialReason!="Action limit reached."||limited.VerifiedCommonSeconds!=0)throw new Exception("Coverage action cap ignored.");}
+          using(var preCancelled=await seq.CheckCoverageAsync(token:new CancellationToken(true)))
+          {if(preCancelled.Complete||preCancelled.CheckedIntervals!=0||preCancelled.PartialReason!="Cancelled.")throw new Exception("Coverage pre-cancel was not partial.");}
+          if(budget.CategoryUsage.ContainsKey("cutscene coverage check metadata"))throw new Exception("Capped coverage result retained ledger after disposal.");
+          var button=window.CoverageCheckButton;double restoreTime=window.PublishedTimelineSeconds??throw new Exception("Coverage prior frame absent.");
+          var priorClips=window.PublishedActorClips.ToArray();if(!button.IsEnabled)throw new Exception("Coverage button unavailable after preview.");
+          button.RaiseEvent(new RoutedEventArgs(Button.ClickEvent));var cancelTask=window.CoverageCheckTask??throw new Exception("Coverage button did not start check.");
+          for(int i=0;i<500&&window.CoverageCheckActive&&(window.CoverageProgress?.CheckedIntervals??0)<1;i++)await Task.Delay(10,runToken);
+          if(!window.CoverageCheckActive||(window.CoverageProgress?.CheckedIntervals??0)<1||!window.PublicationPending)throw new Exception("Coverage progress or pending barrier unavailable.");
+          try{await window.SeekAsync(restoreTime-seq.KnownStart);throw new Exception("Concurrent preview seek accepted during coverage.");}catch(InvalidOperationException e)when(e.Message.Contains("coverage check")){}
+          button.RaiseEvent(new RoutedEventArgs(Button.ClickEvent));await cancelTask.WaitAsync(TimeSpan.FromSeconds(30),runToken);
+          var cancelled=window.LastCoverageCheck??throw new Exception("Cancelled coverage did not report partial result.");
+          if(cancelled.Complete||cancelled.CheckedIntervals<1||cancelled.CheckedIntervals>=26||cancelled.PartialReason!="Cancelled."||window.CoverageCheckActive||!button.IsEnabled||window.PublicationPending||window.PublishedTimelineSeconds!=restoreTime||!window.PublishedActorClips.SequenceEqual(priorClips)||!window.CoverageCheckStatus.Contains("Partial"))throw new Exception("Coverage cancel did not restore prior exact preview or label only checked intervals.");
+          Console.WriteLine($"PASS WPF coverage cancel after {cancelled.CheckedIntervals}/26 intervals, restore exact prior time and clips, concurrent scrub refused.");
+          button.RaiseEvent(new RoutedEventArgs(Button.ClickEvent));var retry=window.CoverageCheckTask??throw new Exception("Coverage retry did not start.");await retry.WaitAsync(TimeSpan.FromSeconds(180),runToken);
+          var result=window.LastCoverageCheck??throw new Exception("Coverage retry result absent.");
+          if(!result.Complete||result.TotalIntervals!=26||result.CheckedIntervals!=26||Math.Abs(result.VerifiedCommonSeconds-242.76665625)>1e-8||Math.Abs(result.VerifiedActorSeconds-486.899984375)>1e-8||result.RejectedSlots!=0||result.UnboundSlots!=1||result.UncheckedIntervals!=0||Math.Abs(result.CandidateCommonSeconds-242.76665625)>1e-8||window.PublicationPending||window.PublishedTimelineSeconds!=restoreTime||!window.PublishedActorClips.SequenceEqual(priorClips)||seq.Actors.Any(a=>a.RetainedAlternateClipCount>1)||!window.CoverageCheckStatus.Contains("1 unbound"))throw new Exception("Actual coverage retry summary or restore disagrees with verified batch.");
+          Console.WriteLine($"PASS WPF Check animation coverage: {result.CheckedIntervals}/{result.TotalIntervals}, common {result.VerifiedCommonSeconds:R}s, actor-seconds {result.VerifiedActorSeconds:R}, rejected {result.RejectedSlots}, unbound {result.UnboundSlots}; exact prior time/clip restored, same models and cache bound.");
+          failCoverageSource=true;
+          try{await window.SeekAsync(restoreTime-seq.KnownStart);throw new Exception("Simulated source change accepted.");}catch(Deviant.Core.ArchiveException e)when(e.Code=="SourceChanged"){}
+          if(window.LastCoverageCheck is not null||button.IsEnabled||!window.ActorTilesBlank||!window.PublicationPending||window.PublishedActorClips.Any(c=>c is not null)||!window.CoverageCheckStatus.Contains("source changed")||budget.CategoryUsage.ContainsKey("cutscene coverage check metadata"))throw new Exception("Source change retained stale coverage summary, tile or ledger.");
+          Console.WriteLine("PASS simulated source-changed receipt invalidates prior checked result/tiles and releases coverage ledger; original source untouched.");
+        }
         if(batchMode)
         {
           if(seq.Actors.Count!=2||seq.Actors.Any(a=>a.Request.SourceRig.Ordinal!=40338||a.Request.Catalog.Ordinal!=40337)||!seq.Actors.Select(a=>a.Request.Role.ObjectGuid).Order().SequenceEqual(new ulong?[]{0x1D87215463A612B2UL,0xF24F0AE586E8F279UL})||budget.MaximumBytes!=2L*1024*1024*1024)throw new Exception("Batch actual actor/model/budget identity changed; no alternate read.");
@@ -616,7 +645,7 @@ class Program
       };
       try{cutsceneList.SelectedItem=null;cutsceneList.SelectedItem=cutsceneList.Items.Cast<CinematicAnimationLibraryView.CutsceneChoice>().Single(r=>ReferenceEquals(r.Entry,alternate.Entry));var button=(Button)library.FindName("PreviewCutscene");if(!button.IsEnabled)throw new Exception("Ranked alternate button unavailable.");button.RaiseEvent(new RoutedEventArgs(Button.ClickEvent));while(library.IsProcessing)await Task.Delay(20);if(!qualifiedAlternate)throw new Exception("Ranked alternate actual admission refused: "+library.ActivityStatus);}
       finally{view.ScriptRoles.SequenceProvider=null;}
-      if(args.Contains("--batch-lazy-alternate")||args.Contains("--refusal-diagnostics")){await view.ClearAsync();if(budget.UsedBytes!=0)throw new Exception("Batch workspace ledger did not clear.");await view.DisposeAsync();Console.WriteLine("PASS batch all clip, model, timeline and workspace leases released to zero.");exit=0;return;}
+      if(args.Contains("--batch-lazy-alternate")||args.Contains("--refusal-diagnostics")||args.Contains("--coverage-check")){await view.ClearAsync();if(budget.UsedBytes!=0)throw new Exception("Batch workspace ledger did not clear.");await view.DisposeAsync();Console.WriteLine("PASS batch all clip, model, timeline and workspace leases released to zero.");exit=0;return;}
     }
     actorFilter.IsChecked=false;await WaitCutsceneSearch();if(cutsceneList.Items.Cast<CinematicAnimationLibraryView.CutsceneChoice>().Any(r=>r.Opportunity is not null))throw new Exception("Ordinary search no longer alphabetical.");
     Console.WriteLine("PASS optional task-first ranked filter, exact result identity, name search, ordinary return and no reread.");

@@ -75,7 +75,7 @@ public sealed class AuthoredCinematicClipRequest
         ResourceRecord Record(ResourceIdentity id,uint type)
         {if(id.IndexContentId!=Revision.IndexContentId||id.MemberPath is not null||id.Ordinal<0||id.Ordinal>=source.Records.Count||source.Records[(int)id.Ordinal] is not {Validity:ResourceValidity.Valid} row||row.Type!=type)throw new InvalidDataException("Exact authored source identity unavailable.");return row;}
     }
-    private void EnsureCurrent(ArchiveSnapshot source)
+    internal void EnsureCurrent(ArchiveSnapshot source)
     {
         var p=new FileRevisionProvider();
         if(Revision!=new SourceRevision(source.IndexContentId,source.PhysicalSourceStamp)||p.Capture(source.IndexPath)!=source.IndexStamp||p.Capture(Path.ChangeExtension(source.IndexPath,".dep"))!=dependencyStamp||

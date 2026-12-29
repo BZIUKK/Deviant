@@ -33,7 +33,7 @@ public sealed class CinematicSequenceRequest
 }
 
 /// <summary>Two or three isolated authored character poses within one exact common action interval; not scene placement.</summary>
-public sealed class CinematicSequenceSession : IDisposable
+public sealed partial class CinematicSequenceSession : IDisposable
 {
     public sealed class Actor : IDisposable
     {
@@ -101,6 +101,8 @@ public sealed class CinematicSequenceSession : IDisposable
     private sealed record Candidate(AuthoredCinematicClipRequest Request,AuthoredCinematicSegmentSpec Spec,int Index,bool FullClear);
     private sealed record Occurrence(Actor Actor,AuthoredCinematicSegment Segment,int Index);
     private sealed record Span(double Start,double End,Occurrence? First,Occurrence? Second,string? FirstUnavailable=null,string? SecondUnavailable=null,Occurrence? Third=null,string? ThirdUnavailable=null);
+    private readonly ArchiveSnapshot sessionSource;
+    private readonly AssetMemoryBudget sessionBudget;
     private readonly Span primary;
     private readonly IReadOnlyList<Span> spans;
     private sealed record LazySpan(double Start,double End,Candidate?[] Candidates);
@@ -124,8 +126,8 @@ public sealed class CinematicSequenceSession : IDisposable
     public int UnspecifiedEnds=>timeline?.UnspecifiedEnds??0;
     private readonly CinematicTimelinePreview? timeline;
     private IDisposable? retention;
-    private CinematicSequenceSession(string name,Actor[] actors,Span primary,IReadOnlyList<Span> spans,CinematicTimelinePreview? timeline,IDisposable retention)
-    {Name=name;Actors=Array.AsReadOnly(actors);Start=primary.Start;End=primary.End;this.primary=primary;this.spans=spans;Coverage=Array.AsReadOnly(spans.Where(s=>s.First is not null&&s.Second is not null).Select(s=>new CoverageInterval(s.Start,s.End,s.First!.Index,s.Second!.Index)).ToArray());RoleCoverage=Array.AsReadOnly(spans.Select(s=>new RoleCoverageInterval(s.Start,s.End,s.First?.Index,s.Second?.Index,s.FirstUnavailable,s.SecondUnavailable,s.Third?.Index,s.ThirdUnavailable)).ToArray());this.timeline=timeline;this.retention=retention;}
+    private CinematicSequenceSession(ArchiveSnapshot source,AssetMemoryBudget budget,string name,Actor[] actors,Span primary,IReadOnlyList<Span> spans,CinematicTimelinePreview? timeline,IDisposable retention)
+    {sessionSource=source;sessionBudget=budget;Name=name;Actors=Array.AsReadOnly(actors);Start=primary.Start;End=primary.End;this.primary=primary;this.spans=spans;Coverage=Array.AsReadOnly(spans.Where(s=>s.First is not null&&s.Second is not null).Select(s=>new CoverageInterval(s.Start,s.End,s.First!.Index,s.Second!.Index)).ToArray());RoleCoverage=Array.AsReadOnly(spans.Select(s=>new RoleCoverageInterval(s.Start,s.End,s.First?.Index,s.Second?.Index,s.FirstUnavailable,s.SecondUnavailable,s.Third?.Index,s.ThirdUnavailable)).ToArray());this.timeline=timeline;this.retention=retention;}
 
     public static async Task<CinematicSequenceSession> OpenAsync(ArchiveSnapshot source,CinematicSequenceRequest request,ICatalogReferenceProvider provider,NativeModelSession models,AssetMemoryBudget budget,CancellationToken token=default,int maximumActors=3)
     {
@@ -207,7 +209,7 @@ public sealed class CinematicSequenceSession : IDisposable
                         }
                     }
                     var expanded=timeline is null?new[]{primary}:await ExpandAsync(source,candidates,plan,primary,budget,token).ConfigureAwait(false);
-                    var owned=new CinematicSequenceSession(entry.DisplayName,third is null?[first,second]:[first,second,third],primary,expanded,timeline,retention);
+                    var owned=new CinematicSequenceSession(source,budget,entry.DisplayName,third is null?[first,second]:[first,second,third],primary,expanded,timeline,retention);
                     // Prove all admitted actual pose frames before returning any session to the renderer.
                     using(var frame=owned.Sample(0,token)){}using(var frame=owned.Sample(owned.Duration*.5,token)){}
                     if(timeline is not null)owned.PrepareLazyPlan(source,candidates,plan,budget,token);
@@ -364,8 +366,11 @@ public sealed class CinematicSequenceSession : IDisposable
     {
         token.ThrowIfCancellationRequested();ObjectDisposedException.ThrowIf(retention is null,this);
         if(Interlocked.CompareExchange(ref sampling,1,0)!=0)throw new InvalidOperationException("Stored cutscene sampling must be serialized.");
-        try
-        {
+        try{return await SampleStoredClockCoreAsync(elapsed,token,true).ConfigureAwait(false);}
+        finally{Volatile.Write(ref sampling,0);}
+    }
+    private async Task<Frame> SampleStoredClockCoreAsync(double elapsed,CancellationToken token,bool recordCoverage)
+    {
             var baseline=SampleStoredClock(elapsed,token);
             var interval=lazySpans.FirstOrDefault(s=>s.Start<=baseline.TimelineSeconds&&baseline.TimelineSeconds<s.End);
             if(interval is null||lazySource is not {} source||lazyBudget is not {} budget)return baseline;
@@ -389,14 +394,12 @@ public sealed class CinematicSequenceSession : IDisposable
                     {reasons[i]="Exact alternate pose unavailable.";}
                 }
                 token.ThrowIfCancellationRequested();foreach(var actor in Actors)actor.Clip.EnsureUnchanged();foreach(var clip in sampledAlternates)clip?.EnsureUnchanged();token.ThrowIfCancellationRequested();
-                foreach(var member in qualified)verifiedAlternates.Add(member);
+                if(recordCoverage)foreach(var member in qualified)verifiedAlternates.Add(member);
                 var first=slots.FirstOrDefault(s=>s is not null);var stored=baseline.Stored;
                 var actorFrame=stored is null||first is null?null:new CinematicTimelinePreview.Frame(time,first.SourceSeconds,first.ActionIndex,stored.Shot,stored.Markers,stored.Camera);
                 return new(time,slots,reasons,actorFrame,stored);
             }
             catch{foreach(var slot in slots)slot?.Pose.Dispose();throw;}
-        }
-        finally{Volatile.Write(ref sampling,0);}
     }
     private static string Hash(ReadOnlySpan<byte> bytes)=>Convert.ToHexString(SHA256.HashData(bytes)).ToLowerInvariant();
     public void Dispose(){if(Interlocked.Exchange(ref retention,null) is not {} lease)return;try{timeline?.Dispose();foreach(var actor in Actors)actor.Dispose();}finally{lazyRetention?.Dispose();lazyRetention=null;lazySpans=[];verifiedAlternates.Clear();lease.Dispose();}}

@@ -2,6 +2,7 @@ using System.Windows;
 using System.Windows.Controls;
 using Deviant.Assets;
 using Deviant.Browser;
+using Deviant.Core;
 
 namespace Deviant.Desktop;
 
@@ -16,7 +17,11 @@ public sealed class CutsceneSequencePreviewWindow : Window,IAsyncDisposable
     private readonly CancellationTokenRegistration closeRegistration;
     private readonly AnimationPlaybackController controller;
     private readonly Slider slider;
-    private readonly Button play;
+    private readonly Button play,checkCoverage;
+    private readonly TextBlock coverageStatus;
+    private CancellationTokenSource? coverageCancellation;
+    private Task? coverageTask;
+    private bool sourceInvalid;
     private readonly Border shield;
     private readonly Grid coverage;
     private int shownAlternateCount;
@@ -27,6 +32,12 @@ public sealed class CutsceneSequencePreviewWindow : Window,IAsyncDisposable
     private ulong serial;
     private Task? initialization;
     public bool PublicationPending=>pending;
+    public Button CoverageCheckButton=>checkCoverage;
+    public Task? CoverageCheckTask=>coverageTask;
+    public bool CoverageCheckActive=>coverageCancellation is not null;
+    public string CoverageCheckStatus=>coverageStatus.Text;
+    public CinematicSequenceSession.CoverageCheckProgress? CoverageProgress {get;private set;}
+    public CinematicSequenceSession.CoverageCheckResult? LastCoverageCheck {get;private set;}
     public bool ActorTilesBlank=>Enumerable.Range(0,viewports.Length).All(TileIsBlank);
     public bool TileIsBlank(int index)=>shield.Visibility==Visibility.Visible||tileShields[index].Visibility==Visibility.Visible;
     public double? PublishedTimelineSeconds {get;private set;}
@@ -52,11 +63,14 @@ public sealed class CutsceneSequencePreviewWindow : Window,IAsyncDisposable
         head.Children.Add(new TextBlock{Text=sequence.Name,FontSize=21,FontWeight=FontWeights.SemiBold});
         head.Children.Add(new TextBlock{Text=$"{sequence.Actors.Count} qualified character roles in one common interval ({sequence.Start:0.###}–{sequence.End:0.###} s). Separately framed source models, not scene placement or full cutscene playback.",TextWrapping=TextWrapping.Wrap});
         var footer=new StackPanel{Margin=new Thickness(0,8,0,0)};DockPanel.SetDock(footer,Dock.Bottom);root.Children.Add(footer);
-        play=new Button{Content="Play",IsEnabled=false,HorizontalAlignment=HorizontalAlignment.Left};footer.Children.Add(play);
+        var actions=new WrapPanel();footer.Children.Add(actions);
+        play=new Button{Content="Play",IsEnabled=false,HorizontalAlignment=HorizontalAlignment.Left,Margin=new Thickness(0,0,8,0)};actions.Children.Add(play);
+        checkCoverage=new Button{Content="Check animation coverage",IsEnabled=false,HorizontalAlignment=HorizontalAlignment.Left,ToolTip="Validate exact stored motions for selected actors (bounded and cancellable)."};actions.Children.Add(checkCoverage);
         slider=new Slider{Maximum=sequence.KnownDuration,Minimum=0,IsEnabled=false};footer.Children.Add(slider);
         coverage=new Grid{Height=7,Margin=new Thickness(0,0,0,4)};coverage.SetResourceReference(Panel.BackgroundProperty,"ControlBackground");
         RefreshCoverage();footer.Children.Add(coverage);
         footer.Children.Add(new TextBlock{Text=(sequence.HasStoredClock?$"Known stored clock {sequence.KnownStart:0.###}-{sequence.KnownEnd:0.###} s"+(sequence.UnspecifiedEnds>0?$"; {sequence.UnspecifiedEnds} stored action end(s) unspecified.":"."):"Stored clock extent unavailable; showing verified overlap only.")+" Solid: all displayed roles. Light: partial roles. Unshaded: not yet qualified or unresolved. Exact clips load on demand; no inferred blends.",TextWrapping=TextWrapping.Wrap,Margin=new Thickness(0,0,0,4)});
+        coverageStatus=new TextBlock{TextWrapping=TextWrapping.Wrap,Margin=new Thickness(0,0,0,4)};footer.Children.Add(coverageStatus);
         status=new TextBlock{Text="Preparing exact actor poses…",TextWrapping=TextWrapping.Wrap};footer.Children.Add(status);
         camera=new TextBlock{TextWrapping=TextWrapping.Wrap};footer.Children.Add(new Expander{Header="Stored camera values",IsExpanded=false,Content=camera});
         var grid=new Grid();for(int i=0;i<viewports.Length;i++)grid.ColumnDefinitions.Add(new(){Width=new GridLength(1,GridUnitType.Star)});root.Children.Add(grid);
@@ -75,34 +89,86 @@ public sealed class CutsceneSequencePreviewWindow : Window,IAsyncDisposable
         controller.Failed+=(_,error)=>ShowFailure(error);
         slider.ValueChanged+=async(_,e)=>{if(refreshing||!slider.IsEnabled)return;try{await SeekAsync(e.NewValue);}catch(OperationCanceledException){}catch(Exception error){ShowFailure(error);}};
         play.Click+=(_,_)=>{if(controller.IsPlaying)controller.Pause();else controller.Play();};
+        checkCoverage.Click+=async(_,_)=>{if(coverageCancellation is {} active){active.Cancel();return;}if(disposed||sourceInvalid)return;coverageTask=RunCoverageCheckAsync();await coverageTask;};
         Loaded+=async(_,_)=>{try{await InitializeAsync();}catch(OperationCanceledException){}catch(Exception error){ShowFailure(error);}};
         Closing+=(_,_)=>{if(!disposed)lifetime.Cancel();};
         closeRegistration=token.Register(()=>Dispatcher.BeginInvoke(()=>{if(!disposed&&IsVisible)Close();}));
     }
     private void RefreshCoverage()
     {
-        coverage.Children.Clear();coverage.ColumnDefinitions.Clear();
-        var primary=sequence.RoleCoverage;var alternate=sequence.VerifiedAlternateCoverage;
-        var points=primary.SelectMany(s=>new[]{s.Start,s.End}).Concat(alternate.SelectMany(s=>new[]{s.Start,s.End})).Append(sequence.KnownStart).Append(sequence.KnownEnd).Distinct().Order().ToArray();
+        coverage.Children.Clear();coverage.ColumnDefinitions.Clear();if(sourceInvalid)return;
+        var primary=sequence.RoleCoverage;var alternate=sequence.VerifiedAlternateCoverage;var checkedIntervals=LastCoverageCheck?.Intervals??[];
+        var points=primary.SelectMany(s=>new[]{s.Start,s.End}).Concat(alternate.SelectMany(s=>new[]{s.Start,s.End})).Concat(checkedIntervals.SelectMany(s=>new[]{s.Start,s.End})).Append(sequence.KnownStart).Append(sequence.KnownEnd).Distinct().Order().ToArray();
         for(int n=0;n+1<points.Length;n++)
         {
             double at=points[n],width=points[n+1]-at;if(width<=0)continue;
             var initial=primary.FirstOrDefault(s=>s.Start<=at&&at<s.End);var active=new bool[viewports.Length];
             if(initial is not null){active[0]=initial.FirstAction is not null;active[1]=initial.SecondAction is not null;if(active.Length==3)active[2]=initial.ThirdAction is not null;}
             foreach(var s in alternate.Where(s=>s.Start<=at&&at<s.End))active[s.ActorIndex]=true;
+            if(checkedIntervals.FirstOrDefault(s=>s.Start<=at&&at<s.End) is {} checkedSpan)for(int i=0;i<active.Length;i++)active[i]=checkedSpan.Verified[i];
             int verified=active.Count(a=>a),col=coverage.ColumnDefinitions.Count;coverage.ColumnDefinitions.Add(new(){Width=new GridLength(width,GridUnitType.Star)});
             if(verified>0){var shade=new Border{Opacity=verified==viewports.Length?1:.25+.5*verified/viewports.Length};shade.SetResourceReference(Border.BackgroundProperty,"AccentBrush");Grid.SetColumn(shade,col);coverage.Children.Add(shade);}
         }
         shownAlternateCount=sequence.VerifiedAlternateActionCount;
     }
+    private async Task RunCoverageCheckAsync()
+    {
+        double restore=controller.Position;
+        controller.Pause();
+        using var own=CancellationTokenSource.CreateLinkedTokenSource(lifetime.Token);coverageCancellation=own;
+        play.IsEnabled=slider.IsEnabled=false;checkCoverage.Content="Cancel coverage check";
+        LastCoverageCheck?.Dispose();LastCoverageCheck=null;CoverageProgress=null;coverageStatus.Text="Preparing selected actor coverage check.";RefreshCoverage();
+        CinematicSequenceSession.CoverageCheckResult? pendingResult=null;
+        try
+        {
+            // Cancel/settle any in-flight frame first; the checker then owns the same clock gate.
+            await controller.SeekAsync(restore);lifetime.Token.ThrowIfCancellationRequested();
+            pending=true;shield.Visibility=Visibility.Visible;shieldText.Text="Checking animation coverage.";
+            PublishedTimelineSeconds=null;PublishedSourceSeconds=[];PublishedActorSlots=new float?[viewports.Length];PublishedActorClips=new ResourceIdentity?[viewports.Length];PublishedActorActions=new int?[viewports.Length];PublishedUnavailableReasons=new string?[viewports.Length];PublishedShot=null;
+            var progress=new Progress<CinematicSequenceSession.CoverageCheckProgress>(p=>{
+                if(disposed||!ReferenceEquals(coverageCancellation,own))return;
+                CoverageProgress=p;coverageStatus.Text=$"Checking animation coverage: {p.CheckedIntervals}/{p.TotalIntervals} intervals.";
+            });
+            pendingResult=await Task.Run(()=>sequence.CheckCoverageAsync(progress,own.Token));
+            if(disposed||lifetime.IsCancellationRequested)return;
+            sequence.EnsureCoverageSourceCurrent();
+            // Restore the exact previously requested time even after a partial or cancelled check.
+            await controller.SeekAsync(restore);
+            sequence.EnsureCoverageSourceCurrent();
+            LastCoverageCheck=pendingResult;pendingResult=null;CoverageProgress=new(LastCoverageCheck.CheckedIntervals,LastCoverageCheck.TotalIntervals);
+            coverageStatus.Text=DescribeCoverage(LastCoverageCheck);RefreshCoverage();
+        }
+        catch(ArchiveException error)when(error.Code=="SourceChanged"){ShowFailure(error);}
+        catch(OperationCanceledException)when(lifetime.IsCancellationRequested){}
+        catch(Exception error)
+        {
+            if(disposed||lifetime.IsCancellationRequested)return;
+            LastCoverageCheck?.Dispose();LastCoverageCheck=null;CoverageProgress=null;coverageStatus.Text="Coverage check unavailable: "+error.Message;
+            try{await controller.SeekAsync(restore);}catch(OperationCanceledException)when(lifetime.IsCancellationRequested){}catch(Exception restoreError){ShowFailure(restoreError);}
+        }
+        finally
+        {
+            pendingResult?.Dispose();
+            if(ReferenceEquals(coverageCancellation,own))coverageCancellation=null;
+            if(!disposed&&!lifetime.IsCancellationRequested)
+            {checkCoverage.Content="Check animation coverage";play.IsEnabled=slider.IsEnabled=checkCoverage.IsEnabled=!sourceInvalid;}
+        }
+    }
+    private static string DescribeCoverage(CinematicSequenceSession.CoverageCheckResult value)
+    {
+        string heading=value.Complete?"Coverage checked":$"Partial coverage check ({value.PartialReason??"Incomplete"})";
+        return $"{heading}: {value.CheckedIntervals}/{value.TotalIntervals} intervals; shared motion {value.VerifiedCommonSeconds:0.##}/{value.CandidateCommonSeconds:0.##} s of retained candidates. "+
+            string.Join(" | ",value.Roles.Select(r=>$"{r.Label}: {r.VerifiedSeconds:0.##}/{r.CandidateSeconds:0.##} s verified"))+
+            $". {value.RejectedSlots} rejected, {value.UnboundSlots} unbound, {value.UncheckedIntervals} unchecked. Isolated source poses, not scene placement.";
+    }
     public Task InitializeAsync()=>initialization??=InitializeCoreAsync();
     private async Task InitializeCoreAsync()
     {
         initializing=true;
-        try{for(int i=0;i<viewports.Length;i++)await load(i,sequence.Actors[i].Model,lifetime.Token);await controller.SeekAsync(sequence.Start-sequence.KnownStart);lifetime.Token.ThrowIfCancellationRequested();slider.IsEnabled=play.IsEnabled=true;}
+        try{for(int i=0;i<viewports.Length;i++)await load(i,sequence.Actors[i].Model,lifetime.Token);await controller.SeekAsync(sequence.Start-sequence.KnownStart);lifetime.Token.ThrowIfCancellationRequested();slider.IsEnabled=play.IsEnabled=checkCoverage.IsEnabled=true;}
         finally{initializing=false;}
     }
-    public Task SeekAsync(double elapsed)=>controller.SeekAsync(elapsed);
+    public async Task SeekAsync(double elapsed){if(CoverageCheckActive)throw new InvalidOperationException("Animation coverage check is active.");if(sourceInvalid)throw new InvalidOperationException("Preview source changed; reopen the cutscene.");try{await controller.SeekAsync(elapsed);}catch(ArchiveException error)when(error.Code=="SourceChanged"){ShowFailure(error);throw;}}
     private async Task UpdateFrameAsync(double elapsed,bool _,CancellationToken token)
     {
         using var linked=CancellationTokenSource.CreateLinkedTokenSource(token,lifetime.Token);token=linked.Token;
@@ -127,11 +193,11 @@ public sealed class CutsceneSequencePreviewWindow : Window,IAsyncDisposable
         async Task<bool> UploadAsync(int index){var slot=frame.Slots[index]!;return await upload(index,new(slot.Pose.Revision,current,slot.Pose.Primitives),token);}
     }
     private static string StoredStatus(CinematicTimelinePreview.StoredFrame? stored)=>stored is {} t?$"\n{t.Shot}"+(t.Markers.Length==0?"":$" | {t.Markers}"):"\nShared shot timing unavailable.";
-    private void ShowFailure(Exception e){if(disposed)return;LastFailure=e.Message;controller.Pause();pending=true;shield.Visibility=Visibility.Visible;shieldText.Text="Preview unavailable";status.Text=e.Message;camera.Text="Camera values unavailable.";PublishedTimelineSeconds=null;PublishedSourceSeconds=[];PublishedActorSlots=new float?[viewports.Length];PublishedActorClips=new ResourceIdentity?[viewports.Length];PublishedActorActions=new int?[viewports.Length];PublishedUnavailableReasons=new string?[viewports.Length];PublishedShot=null;}
+    private void ShowFailure(Exception e){if(disposed)return;if(e is ArchiveException {Code:"SourceChanged"}){sourceInvalid=true;LastCoverageCheck?.Dispose();LastCoverageCheck=null;CoverageProgress=null;coverageCancellation?.Cancel();coverageStatus.Text="Coverage source changed. Reopen the cutscene to check again.";RefreshCoverage();play.IsEnabled=slider.IsEnabled=checkCoverage.IsEnabled=false;}LastFailure=e.Message;controller.Pause();pending=true;shield.Visibility=Visibility.Visible;shieldText.Text="Preview unavailable";status.Text=e.Message;camera.Text="Camera values unavailable.";PublishedTimelineSeconds=null;PublishedSourceSeconds=[];PublishedActorSlots=new float?[viewports.Length];PublishedActorClips=new ResourceIdentity?[viewports.Length];PublishedActorActions=new int?[viewports.Length];PublishedUnavailableReasons=new string?[viewports.Length];PublishedShot=null;}
     public async ValueTask DisposeAsync()
     {
         if(disposed)return;disposed=true;lifetime.Cancel();
-        try{try{if(initializing&&initialization is {} init)await init;}catch(OperationCanceledException){}catch(Exception error){System.Diagnostics.Debug.WriteLine(error.Message);}finally{await controller.DisposeAsync();}}
-        finally{try{foreach(var viewport in viewports)await viewport.DisposeAsync();}finally{closeRegistration.Dispose();lifetime.Dispose();}}
+        try{try{coverageCancellation?.Cancel();if(coverageTask is {} checking)await checking;if(initializing&&initialization is {} init)await init;}catch(OperationCanceledException){}catch(Exception error){System.Diagnostics.Debug.WriteLine(error.Message);}finally{await controller.DisposeAsync();}}
+        finally{try{LastCoverageCheck?.Dispose();LastCoverageCheck=null;foreach(var viewport in viewports)await viewport.DisposeAsync();}finally{closeRegistration.Dispose();lifetime.Dispose();}}
     }
 }
