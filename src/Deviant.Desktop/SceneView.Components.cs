@@ -105,6 +105,12 @@ public partial class SceneView
             var preview = card.UnknownBytes.Span[..Math.Min(32,card.UnknownBytes.Length)];
             text.AppendLine(Convert.ToHexString(preview) + (preview.Length < card.UnknownBytes.Length ? " …" : ""));
         }
+        if(card.CameraProfile is {} camera)
+        {
+            text.AppendLine().AppendLine("Stored CAMERA v20 optics, focus and exposure parameters; no inferred units or camera motion:");
+            text.AppendLine($"Body {camera.BodyExtent.Offset}+{camera.BodyExtent.Length}; unknown bytes {camera.UnknownExtent.Offset}+{camera.UnknownExtent.Length}");
+            foreach(var field in camera.Fields)text.AppendLine($"{field.Name}: {(field.Float is {} f?f.ToString("G9",System.Globalization.CultureInfo.InvariantCulture):$"0x{field.Raw:X}")} (raw 0x{field.Raw:X8}) @ {field.Extent.Offset}");
+        }
         if(card.LightProfile is {} light)
         {
             text.AppendLine().AppendLine($"Stored light {light.Name} · {light.SubclassTag} v{light.SubclassVersion} ({(light.SubclassQualified?"qualified":"raw subclass")})");

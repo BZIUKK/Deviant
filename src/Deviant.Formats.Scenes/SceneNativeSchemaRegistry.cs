@@ -4,7 +4,7 @@ using Deviant.Assets;
 
 namespace Deviant.Formats.Scenes;
 
-public enum SceneComponentFieldDecoder { None,ParticleEmitter,TransformFlag,ParticleEmitterProfile,LightProfile }
+public enum SceneComponentFieldDecoder { None,ParticleEmitter,TransformFlag,ParticleEmitterProfile,LightProfile,CameraProfile }
 public enum SceneSchemaCapability { RawMetadata,GenericPrefix,TypedFields }
 public sealed record SceneNativeClassLayer(string Tag,uint Version)
 {
@@ -30,6 +30,7 @@ public static class SceneNativeSchemaRegistry
         [(2207,"COM_CONT:6/LOADCONT:2/ENTITY  :7/ENTCATLG:2",4)]="ENTCATLG v2 (name/catalog pair)",
         [(2202,"SCN_GLBL:17",1)]="SCN_GLBL v17 (typed references, raw payload)",
         [(2193,"FX_EVNT_:3",1)]="FX_EVNT v3 (event records and opaque bytecode)",
+        [(2007,"COM_CONT:6/LOADCONT:2/ENTITY  :7/CAMERA__:20",4)]="CAMERA v20 (stored optics and exposure properties)",
         [(2048,"COM_CONT:6/LOADCONT:2/ENTITY  :7/LIGHTABC:25/SPTLIGHT:33",5)]="LIGHTABC v25 / SPTLIGHT v33 (stored light fields)",
         [(2049,"COM_CONT:6/LOADCONT:2/ENTITY  :7/LIGHTABC:25/PTLIGHT_:28",5)]="LIGHTABC v25 / PTLIGHT v28 (stored light fields)",
         [(2050,"COM_CONT:6/LOADCONT:2/ENTITY  :7/LIGHTABC:25/DIRLIGHT:30",5)]="LIGHTABC v25 / DIRLIGHT v30 (stored light fields)",
@@ -40,7 +41,7 @@ public static class SceneNativeSchemaRegistry
     {
         if(classes==5&&serializedTag=="LIGHTABC"&&version==25&&SceneLightReader.IsLightType(nativeType))return SceneComponentFieldDecoder.LightProfile;
         if(classes!=4||!Typed.ContainsKey((nativeType,$"COM_CONT:6/LOADCONT:2/ENTITY  :7/{serializedTag}:{version}",(int)classes)))return SceneComponentFieldDecoder.None;
-        return nativeType switch{2220=>SceneComponentFieldDecoder.ParticleEmitter,2064=>SceneComponentFieldDecoder.TransformFlag,2019=>SceneComponentFieldDecoder.ParticleEmitterProfile,_=>SceneComponentFieldDecoder.None};
+        return nativeType switch{2220=>SceneComponentFieldDecoder.ParticleEmitter,2064=>SceneComponentFieldDecoder.TransformFlag,2019=>SceneComponentFieldDecoder.ParticleEmitterProfile,2007=>SceneComponentFieldDecoder.CameraProfile,_=>SceneComponentFieldDecoder.None};
     }
     public static SceneNativeSchemaProfile Describe(SceneNativeSchemaKey key)
     {

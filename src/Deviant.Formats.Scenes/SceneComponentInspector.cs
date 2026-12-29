@@ -92,7 +92,7 @@ public sealed class SceneComponentInspector
         var references = new List<SceneComponentReference>(5);
         var diagnostics = new List<string>();
         var particleProfiles=new List<SceneParticleRelatedProfile>();
-        SceneLightProfile? lightProfile=null;
+        SceneLightProfile? lightProfile=null;SceneCameraProfile? cameraProfile=null;
         SceneEntityRecord? entity = null;
         string? tag = null; uint? version = null; DecodedExtent? header = null;
         byte? transform = null; DecodedExtent? transformExtent = null;
@@ -132,6 +132,11 @@ public sealed class SceneComponentInspector
                             else diagnostics.Add("ParticleReferenceTypeUnsupported");
                         }
                     }
+                    else if(decoder==SceneComponentFieldDecoder.CameraProfile)
+                    {
+                        try{cameraProfile=SceneCameraReader.Read(frame,revision,token);unknownAt=checked((int)(cameraProfile.UnknownExtent.Offset-frame.PayloadExtent.Offset));}
+                        catch(InvalidDataException error){diagnostics.Add($"Camera {frame.NativeType}/{frame.NativeId}: {error.Message}");}
+                    }
                     else if(decoder==SceneComponentFieldDecoder.LightProfile)
                     {
                         try{lightProfile=SceneLightReader.Read(frame,revision,token);if(SceneLightReader.HasConditionalTextureValues(lightProfile.Reference.Type,lightProfile.Reference.Id))AddEdge("Light stored reference",checked((int)(lightProfile.Reference.Extent.Offset-frame.PayloadExtent.Offset)));unknownAt=checked((int)(lightProfile.UnknownExtent.Offset-frame.PayloadExtent.Offset));if(!lightProfile.SubclassQualified)diagnostics.Add("Light subclass version unsupported; base fields retained, subclass raw.");}
@@ -158,7 +163,7 @@ public sealed class SceneComponentInspector
 
         return new(frame.Identity,revision,frame.NativeType,frame.NativeId,frame,entity,tag,version,header,
             references.AsReadOnly(),transform,transformExtent,At(unknownAt,bytes.Length-unknownAt),
-            payload[unknownAt..],diagnostics.AsReadOnly()){ParticleProfiles=particleProfiles.AsReadOnly(),LightProfile=lightProfile};
+            payload[unknownAt..],diagnostics.AsReadOnly()){ParticleProfiles=particleProfiles.AsReadOnly(),LightProfile=lightProfile,CameraProfile=cameraProfile};
 
         SceneParticleProfile? ReadParticle(NativeObjectFrame source,string relationship)
         {
