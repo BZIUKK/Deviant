@@ -234,6 +234,16 @@ public sealed class SceneGameObjectRegistryIndex:IDisposable
         }
     }
 
+    /// <summary>Resolve a qualified caller's stored alias target only within this exact revision, never by name.</summary>
+    public GameObjectRegistryResolution ResolveStoredAlias(MovieAliasEntry alias,SourceRevision revision)
+    {
+        ObjectDisposedException.ThrowIf(disposed,this);ArgumentNullException.ThrowIfNull(alias);ArgumentNullException.ThrowIfNull(revision);
+        if(revision!=Revision)return new(GameObjectRegistryStatus.Foreign,null,null,null,null);
+        return alias.NestedKey is {Status:MovieAliasNestedKeyStatus.Unique,Key:{} key}
+            ?graph!.Resolve(key,alias.NestedKey.Context,revision)
+            :new(GameObjectRegistryStatus.ContextUnavailable,null,null,null,null);
+    }
+    public bool IsQualifiedSceneCatalog(uint id)=>sceneRoots.ContainsKey(id);
     public async Task<IReadOnlyList<SceneScriptGameObjectLink>> ReadScriptAsync(long ordinal,CancellationToken token=default)
     {
         EnsureCurrent(snapshot);token.ThrowIfCancellationRequested();

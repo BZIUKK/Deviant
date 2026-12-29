@@ -8,7 +8,7 @@ public sealed record GameObjectRegistryCatalog(uint CatalogId,DecodedExtent Type
 public sealed record GameObjectRegistryChildPath(string StoredPath,ulong MeshGuid,MovieAliasTargetContextEvidence Context,
     DecodedExtent PathExtent,DecodedExtent MeshGuidExtent);
 public sealed record GameObjectRegistryObject(ResourceIdentity GroupIdentity,uint GroupNativeId,ulong Guid,ulong? ParentGuid,
-    string? StoredLabel,DecodedExtent GuidExtent,GameObjectRegistryCatalog? Catalog,GameObjectRegistryChildPath? ChildPath);
+    string? StoredLabel,DecodedExtent GuidExtent,GameObjectRegistryCatalog? Catalog,GameObjectRegistryChildPath? ChildPath){public GameObjectRegistryCatalog? CharacterCatalog{get;init;}}
 public sealed record GameObjectRegistryGroup(ResourceIdentity Identity,SourceRevision Revision,uint NativeId,SourceExtent Source,
     string? StoredName,string? GroupGuidText,IReadOnlyList<GameObjectRegistryObject> Objects,bool Complete,IReadOnlyList<string> Diagnostics);
 public sealed record GameObjectRegistryCollectionMember(uint Type,uint Id,DecodedExtent Extent);
@@ -31,7 +31,7 @@ public static class GameObjectRegistryReader
         AttributesField=0x08FD4173,PropertiesField=0x06CCD6A3,IdHashField=0x04F8E898,
         TypeHashField=0x0069ED58,TypeField=0x0005C065,IdField=0x000004F4,
         ObjectIdField=0x090BADA4,ContextField=0x0A65ACB4,ValueField=0x005C83B5;
-    private const ulong MeshComponent=0x0B941A38,ComInstanceAttribute=0x000106C5,CatalogAttribute=0x098A8317,
+    private const ulong MeshComponent=0x0B941A38,CharacterComponent=0x02DCBF62,ComInstanceAttribute=0x000106C5,CatalogAttribute=0x098A8317,
         ScriptObjectReference=0x0FCB7055,DynamicEntityPath=0x0B859988,QdTransform=0x080E6D0D,
         StringAttribute=0x048DDB57,GameObjectAttribute=0x050DC364,MeshAttribute=0x00053C98;
 
@@ -65,7 +65,7 @@ public static class GameObjectRegistryReader
             }
             ulong? parent=Signed(One(obj,ParentGuidField),out var parentValue)?parentValue:null;
             var label=Text(One(obj,LabelField));
-            GameObjectRegistryCatalog? catalog=null;GameObjectRegistryChildPath? childPath=null;
+            GameObjectRegistryCatalog? catalog=null,characterCatalog=null;GameObjectRegistryChildPath? childPath=null;
             var mesh=Match(obj,ComponentsField,[(IdHashField,MeshComponent)]);
             if(mesh is not null)
             {
@@ -76,6 +76,19 @@ public static class GameObjectRegistryReader
                     if(Signed(type,out ulong t)&&t==3&&Signed(id,out ulong c)&&c is >0 and <=uint.MaxValue&&
                         type!.ValueExtent is { } te&&id!.ValueExtent is { } ie)
                         catalog=new((uint)c,te,ie);
+                }
+            }
+            // GC_CHARACTER registration and Catalog metadata prove a separate authored character catalog.
+            // Never conflate this with GC_MESH scene-root lookup.
+            var character=Match(obj,ComponentsField,[(IdHashField,CharacterComponent)]);
+            if(character is not null)
+            {
+                var attribute=Match(character,AttributesField,[(TypeHashField,ComInstanceAttribute),(IdHashField,CatalogAttribute)]);
+                if(attribute is not null)
+                {
+                    var type=One(attribute,TypeField);var id=One(attribute,IdField);
+                    if(Signed(type,out ulong t)&&t==3&&Signed(id,out ulong c)&&c is >0 and <=uint.MaxValue&&type!.ValueExtent is {} te&&id!.ValueExtent is {} ie)
+                        characterCatalog=new((uint)c,te,ie);
                 }
             }
             var reference=Match(obj,ComponentsField,[(IdHashField,ScriptObjectReference)]);
@@ -94,7 +107,7 @@ public static class GameObjectRegistryReader
                         childPath=new(stored,mg,ReadContext(context,token),pe,me);
                 }
             }
-            records.Add(new(identity,nativeId,key,parent,label,guid.ValueExtent,catalog,childPath));
+            records.Add(new(identity,nativeId,key,parent,label,guid.ValueExtent,catalog,childPath){CharacterCatalog=characterCatalog});
         }
         return new(identity,revision,nativeId,physical,Text(One(root,NameField)),Text(One(root,GuidField)),
             records.AsReadOnly(),diagnostics.Count==0,diagnostics.AsReadOnly());

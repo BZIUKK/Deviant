@@ -32,11 +32,11 @@ byte[] Entity(ulong guid,byte[] component,bool extra=false)
     if(extra)fields.Add(String(0xCAFEBABE,"harmless optional"));
     return Object(fields.ToArray());
 }
-byte[] Catalog(uint id=42,bool duplicate=false)
+byte[] Catalog(uint id=42,bool duplicate=false,ulong component=0x0B941A38,uint nativeType=3)
 {
-    var fields=new List<byte[]>{Number(0x0069ED58,0x106C5),Number(0x04F8E898,0x098A8317),Number(0x0005C065,3,1),Number(0x000004F4,id,4)};
+    var fields=new List<byte[]>{Number(0x0069ED58,0x106C5),Number(0x04F8E898,0x098A8317),Number(0x0005C065,nativeType,1),Number(0x000004F4,id,4)};
     if(duplicate)fields.Add(Number(0x000004F4,id+1,4));
-    return Object(Number(0x04F8E898,0x0B941A38),Array(0x08FD4173,Object(fields.ToArray())));
+    return Object(Number(0x04F8E898,component),Array(0x08FD4173,Object(fields.ToArray())));
 }
 byte[] Child(ulong root,string context="")
 {
@@ -60,6 +60,12 @@ GameObjectRegistryGroup Parse(byte[] bytes)=>GameObjectRegistryReader.ReadGroup(
 var fixture=Parse(Group(Entity(rootGuid,Catalog(),true),Entity(childGuid,Child(rootGuid))));
 Check(fixture.Objects.Count==2 && fixture.Objects[0].Guid==rootGuid && fixture.Objects[0].Catalog?.CatalogId==42,"exact full-width object and typed GC_MESH Catalog");
 Check(fixture.Objects[1].ChildPath is {MeshGuid:var g,Context.Identifier:0,StoredPath:"Some_Stored_Path"}&&g==rootGuid,"exact child path and explicit Mesh object context");
+var actor=Parse(Group(Entity(rootGuid,Catalog(component:0x02DCBF62),true))).Objects.Single();
+Check(actor.CharacterCatalog?.CatalogId==42&&actor.Catalog is null,"native GC_CHARACTER exact typed catalog distinct from scene GC_MESH");
+Check(Parse(Group(Entity(rootGuid,Catalog(duplicate:true,component:0x02DCBF62)))).Objects.Single().CharacterCatalog is null,"ambiguous character catalog rejected");
+Check(Parse(Group(Entity(rootGuid,Catalog(component:0x02DCBF62,nativeType:29)))).Objects.Single().CharacterCatalog is null,"unsupported character catalog type rejected");
+Check(Parse(Group(Entity(rootGuid,Catalog(component:0xABCDEF)))).Objects.Single().CharacterCatalog is null,"unrelated component does not acquire character catalog");
+Check(fixture.Objects[0].CharacterCatalog is null,"existing mesh catalog remains separate");
 Check(fixture.Objects[1].Catalog is null,"child path never becomes own catalog or NODE binding");
 Check(Parse(Group(Entity(rootGuid,Catalog(42,true)))).Objects.Single().Catalog is null,"duplicate required Catalog field not selected");
 Check(Parse(Group(Entity(childGuid,Child(rootGuid,"foreign")))).Objects.Single().ChildPath?.Context.Identifier!=0,"nonlocal path context retained without substituting local");

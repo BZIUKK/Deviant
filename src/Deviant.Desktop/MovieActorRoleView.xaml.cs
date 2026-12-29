@@ -24,12 +24,12 @@ public partial class MovieActorRoleView : UserControl
     public bool IsProcessing=>itemWindowProcessing||cancellation is not null||active.Any(t=>!t.IsCompleted);
     public void Bind(ArchiveSnapshot? source,AssetMemoryBudget? memory=null)
     {
-        Cancel();ClearRows();bulkIndex?.Dispose();bulkIndex=null;snapshot=source;budget=source is null?null:memory??new AssetMemoryBudget();selectedRawClip=null;scopeClip=null;updating=true;
+        Cancel();ClearRows();bulkIndex?.Dispose();bulkIndex=null;ReleaseRegistryRoles();snapshot=source;budget=source is null?null:memory??new AssetMemoryBudget();selectedRawClip=null;scopeClip=null;updating=true;
         try{ScriptOrdinals.Text=Filter="";OtherUses.IsChecked=false;OtherUses.IsEnabled=false;}
         finally{updating=false;}UpdateButtons();RoleStatus.Text=source is null?"Open an archive first.":"Index all cinematic action candidates, select a top-level archive clip, or enter explicit script ordinals. No lookup runs at startup.";
     }
     public void SetSelectedClip(ResourceIdentity? clip){selectedRawClip=clip;UpdateButtons();}
-    private void UpdateButtons(){if(IndexAll is not null)IndexAll.IsEnabled=snapshot is not null&&cancellation is null;FindSelected.IsEnabled=snapshot is not null&&selectedRawClip is not null&&cancellation is null;ReadScripts.IsEnabled=snapshot is not null&&cancellation is null;OpenClip.IsEnabled=SelectedClipIdentity is not null&&OpenClipProvider is not null;UpdateStoredItemButton();}
+    private void UpdateButtons(){if(IndexAll is not null)IndexAll.IsEnabled=snapshot is not null&&cancellation is null;FindSelected.IsEnabled=snapshot is not null&&selectedRawClip is not null&&cancellation is null;ReadScripts.IsEnabled=snapshot is not null&&cancellation is null;OpenClip.IsEnabled=SelectedClipIdentity is not null&&OpenClipProvider is not null;UpdateStoredItemButton();UpdateRegistryRoleButton();}
     public Task LoadScriptsAsync(IReadOnlyList<long> ordinals,CancellationToken token=default)=>LoadAsync(ordinals,null,token);
     public Task LoadSelectedClipAsync(CancellationToken token=default)=>selectedRawClip is {} clip?LoadAsync(null,clip,token):Task.CompletedTask;
     private async Task LoadAsync(IReadOnlyList<long>? ordinals,ResourceIdentity? clip,CancellationToken token)

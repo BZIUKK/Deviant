@@ -198,7 +198,7 @@ public sealed class SceneNativeSchemaIndex:IDisposable
         if(environments!=1||!qualifiedEnvironment)throw new InvalidDataException("Scene root lacks one exact SCN_GLBL v17 environment.");
         return summaries;
     }
-    private sealed class LogicalSource
+    internal sealed class LogicalSource
     {
         private sealed record Segment(long Logical,long Physical,int Stored,int Decoded,bool Compressed);
         private readonly Func<long,int,CancellationToken,Task<byte[]>> read;private Segment[] segments=[];private int cached=-1;private byte[] cache=[];private long decoded,suffix;
