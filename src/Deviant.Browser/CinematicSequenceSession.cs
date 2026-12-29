@@ -43,8 +43,10 @@ public sealed class CinematicSequenceSession : IDisposable
         public IReadOnlyList<float> SourceSeconds {get;}
         public IReadOnlyList<ModelAnimationFrame> Poses {get;}
         public CinematicTimelinePreview.Frame? Timeline {get;}
-        internal Frame(double time,float[] source,ModelAnimationFrame[] poses,CinematicTimelinePreview.Frame? timeline)
-        {TimelineSeconds=time;SourceSeconds=Array.AsReadOnly(source);Poses=Array.AsReadOnly(poses);Timeline=timeline;}
+        public CinematicTimelinePreview.StoredFrame? Stored {get;}
+        public bool HasQualifiedActors=>Poses.Count==2;
+        internal Frame(double time,float[] source,ModelAnimationFrame[] poses,CinematicTimelinePreview.Frame? timeline,CinematicTimelinePreview.StoredFrame? stored)
+        {TimelineSeconds=time;SourceSeconds=Array.AsReadOnly(source);Poses=Array.AsReadOnly(poses);Timeline=timeline;Stored=stored;}
         public void Dispose(){foreach(var pose in Poses)pose.Dispose();}
     }
     public IReadOnlyList<Actor> Actors {get;}
@@ -52,6 +54,11 @@ public sealed class CinematicSequenceSession : IDisposable
     public double Start {get;}
     public double End {get;}
     public double Duration=>End-Start;
+    public double KnownStart=>timeline?.KnownStart??Start;
+    public double KnownEnd=>timeline?.KnownEnd??End;
+    public double KnownDuration=>KnownEnd-KnownStart;
+    public bool HasStoredClock=>timeline is not null;
+    public int UnspecifiedEnds=>timeline?.UnspecifiedEnds??0;
     private readonly CinematicTimelinePreview? timeline;
     private IDisposable? retention;
     private CinematicSequenceSession(string name,Actor[] actors,double start,double end,CinematicTimelinePreview? timeline,IDisposable retention)
@@ -144,12 +151,28 @@ public sealed class CinematicSequenceSession : IDisposable
     {
         ObjectDisposedException.ThrowIf(retention is null,this);token.ThrowIfCancellationRequested();
         if(!double.IsFinite(elapsed)||elapsed<0||elapsed>Duration)throw new ArgumentOutOfRangeException(nameof(elapsed));
-        double time=Math.Min(Start+elapsed,Math.BitDecrement(End));var poses=new List<ModelAnimationFrame>();var times=new List<float>();
+        return SampleAt(Math.Min(Start+elapsed,Math.BitDecrement(End)),token);
+    }
+    /// <summary>Whole known stored clock; outside the proven actor interval publish no poses.</summary>
+    public Frame SampleStoredClock(double elapsed,CancellationToken token=default)
+    {
+        ObjectDisposedException.ThrowIf(retention is null,this);token.ThrowIfCancellationRequested();
+        if(!double.IsFinite(elapsed)||elapsed<0||elapsed>KnownDuration)throw new ArgumentOutOfRangeException(nameof(elapsed));
+        double actorStart=Start-KnownStart,actorEnd=End-KnownStart;
+        double time=elapsed==actorStart?Start:elapsed==actorEnd?End:elapsed==KnownDuration?KnownEnd:Math.Clamp(KnownStart+elapsed,KnownStart,KnownEnd);
+        if(elapsed>=actorStart&&elapsed<actorEnd)return SampleAt(Math.Clamp(time,Start,Math.BitDecrement(End)),token);
+        foreach(var actor in Actors){token.ThrowIfCancellationRequested();actor.Clip.EnsureUnchanged();}
+        var stored=timeline?.SampleStored(time);token.ThrowIfCancellationRequested();
+        return new(time,[],[],null,stored);
+    }
+    private Frame SampleAt(double time,CancellationToken token)
+    {
+        var poses=new List<ModelAnimationFrame>();var times=new List<float>();
         try
         {
             foreach(var actor in Actors){token.ThrowIfCancellationRequested();actor.Clip.EnsureUnchanged();var local=actor.Segment.SourceSeconds(time-actor.Segment.TimelineStart);times.Add(local);poses.Add(actor.Clip.CreateFrame(local,true,token));}
             token.ThrowIfCancellationRequested();foreach(var actor in Actors)actor.Clip.EnsureUnchanged();
-            return new(time,times.ToArray(),poses.ToArray(),timeline?.Sample(Actors[0].Segment,time-Actors[0].Segment.TimelineStart));
+            return new(time,times.ToArray(),poses.ToArray(),timeline?.Sample(Actors[0].Segment,time-Actors[0].Segment.TimelineStart),timeline?.SampleStored(time));
         }
         catch{foreach(var pose in poses)pose.Dispose();throw;}
     }

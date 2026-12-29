@@ -19,10 +19,11 @@ public sealed class CutsceneSequencePreviewWindow : Window,IAsyncDisposable
     private readonly Button play;
     private readonly Border shield;
     private readonly TextBlock status,shieldText,camera;
-    private bool refreshing,initializing,disposed;
+    private bool refreshing,initializing,disposed,pending=true;
     private ulong serial;
     private Task? initialization;
-    public bool PublicationPending=>shield.Visibility==Visibility.Visible;
+    public bool PublicationPending=>pending;
+    public bool ActorTilesBlank=>shield.Visibility==Visibility.Visible;
     public double? PublishedTimelineSeconds {get;private set;}
     public IReadOnlyList<float> PublishedSourceSeconds {get;private set;}=[];
     public string? PublishedShot {get;private set;}
@@ -42,7 +43,13 @@ public sealed class CutsceneSequencePreviewWindow : Window,IAsyncDisposable
         head.Children.Add(new TextBlock{Text=$"Two qualified character roles in one common interval ({sequence.Start:0.###}–{sequence.End:0.###} s). Separately framed source models, not scene placement or full cutscene playback.",TextWrapping=TextWrapping.Wrap});
         var footer=new StackPanel{Margin=new Thickness(0,8,0,0)};DockPanel.SetDock(footer,Dock.Bottom);root.Children.Add(footer);
         play=new Button{Content="Play",IsEnabled=false,HorizontalAlignment=HorizontalAlignment.Left};footer.Children.Add(play);
-        slider=new Slider{Maximum=sequence.Duration,Minimum=0,IsEnabled=false};footer.Children.Add(slider);
+        slider=new Slider{Maximum=sequence.KnownDuration,Minimum=0,IsEnabled=false};footer.Children.Add(slider);
+        var coverage=new Grid{Height=7,Margin=new Thickness(0,0,0,4)};coverage.SetResourceReference(Panel.BackgroundProperty,"ControlBackground");
+        coverage.ColumnDefinitions.Add(new(){Width=new GridLength(Math.Max(0,sequence.Start-sequence.KnownStart),GridUnitType.Star)});
+        coverage.ColumnDefinitions.Add(new(){Width=new GridLength(sequence.Duration,GridUnitType.Star)});
+        coverage.ColumnDefinitions.Add(new(){Width=new GridLength(Math.Max(0,sequence.KnownEnd-sequence.End),GridUnitType.Star)});
+        var qualified=new Border();qualified.SetResourceReference(Border.BackgroundProperty,"AccentBrush");Grid.SetColumn(qualified,1);coverage.Children.Add(qualified);footer.Children.Add(coverage);
+        footer.Children.Add(new TextBlock{Text=(sequence.HasStoredClock?$"Known stored clock {sequence.KnownStart:0.###}-{sequence.KnownEnd:0.###} s"+(sequence.UnspecifiedEnds>0?$"; {sequence.UnspecifiedEnds} stored action end(s) unspecified.":"."):"Stored clock extent unavailable; showing verified overlap only.")+$" Shaded: verified actor interval {sequence.Start:0.###}-{sequence.End:0.###} s. Other times have no qualified two-actor pose.",TextWrapping=TextWrapping.Wrap,Margin=new Thickness(0,0,0,4)});
         status=new TextBlock{Text="Preparing two exact actor poses…",TextWrapping=TextWrapping.Wrap};footer.Children.Add(status);
         camera=new TextBlock{TextWrapping=TextWrapping.Wrap};footer.Children.Add(new Expander{Header="Stored camera values",IsExpanded=false,Content=camera});
         var grid=new Grid();grid.ColumnDefinitions.Add(new(){Width=new GridLength(1,GridUnitType.Star)});grid.ColumnDefinitions.Add(new(){Width=new GridLength(1,GridUnitType.Star)});root.Children.Add(grid);
@@ -54,7 +61,7 @@ public sealed class CutsceneSequencePreviewWindow : Window,IAsyncDisposable
         }
         shieldText=new TextBlock{Text="Preparing both actor frames…",HorizontalAlignment=HorizontalAlignment.Center,VerticalAlignment=VerticalAlignment.Center};
         shield=new Border{Child=shieldText,Visibility=Visibility.Visible};shield.SetResourceReference(Border.BackgroundProperty,"WindowBackground");Grid.SetColumnSpan(shield,2);grid.Children.Add(shield);
-        controller=new AnimationPlaybackController(Dispatcher,sequence.Duration,UpdateFrameAsync){Loop=false};
+        controller=new AnimationPlaybackController(Dispatcher,sequence.KnownDuration,UpdateFrameAsync){Loop=false};
         controller.Changed+=(_,_)=>{if(disposed)return;refreshing=true;try{if(!controller.FramePending)slider.Value=controller.PublishedPosition;play.Content=controller.IsPlaying?"Pause":"Play";}finally{refreshing=false;}};
         controller.Failed+=(_,error)=>ShowFailure(error);
         slider.ValueChanged+=async(_,e)=>{if(refreshing||!slider.IsEnabled)return;try{await SeekAsync(e.NewValue);}catch(OperationCanceledException){}catch(Exception error){ShowFailure(error);}};
@@ -67,30 +74,39 @@ public sealed class CutsceneSequencePreviewWindow : Window,IAsyncDisposable
     private async Task InitializeCoreAsync()
     {
         initializing=true;
-        try{for(int i=0;i<2;i++)await load(i,sequence.Actors[i].Model,lifetime.Token);await controller.SeekAsync(0);lifetime.Token.ThrowIfCancellationRequested();slider.IsEnabled=play.IsEnabled=true;}
+        try{for(int i=0;i<2;i++)await load(i,sequence.Actors[i].Model,lifetime.Token);await controller.SeekAsync(sequence.Start-sequence.KnownStart);lifetime.Token.ThrowIfCancellationRequested();slider.IsEnabled=play.IsEnabled=true;}
         finally{initializing=false;}
     }
     public Task SeekAsync(double elapsed)=>controller.SeekAsync(elapsed);
     private async Task UpdateFrameAsync(double elapsed,bool _,CancellationToken token)
     {
         using var linked=CancellationTokenSource.CreateLinkedTokenSource(token,lifetime.Token);token=linked.Token;
-        shield.Visibility=Visibility.Visible;shieldText.Text="Preparing both actor frames…";status.Text="Updating synchronized preview…";camera.Text="Camera values pending.";
+        pending=true;shield.Visibility=Visibility.Visible;shieldText.Text="Preparing both actor frames…";status.Text="Updating synchronized preview…";camera.Text="Camera values pending.";
         PublishedTimelineSeconds=null;PublishedSourceSeconds=[];PublishedShot=null;
-        using var frame=await Task.Run(()=>sequence.Sample(elapsed,token),token);
+        using var frame=await Task.Run(()=>sequence.SampleStoredClock(elapsed,token),token);
         token.ThrowIfCancellationRequested();ulong current=++serial;
+        // A gap has a qualified stored clock, never a held actor pose. The opaque shared cover remains.
+        if(!frame.HasQualifiedActors)
+        {
+            PublishedTimelineSeconds=frame.TimelineSeconds;PublishedSourceSeconds=[];PublishedShot=frame.Stored?.Shot;PublishedSequence=current;
+            status.Text=$"Stored cutscene {frame.TimelineSeconds:0.###} / {sequence.KnownEnd:0.###} s | Actor poses unavailable at this time."+StoredStatus(frame.Stored);
+            camera.Text=frame.Stored?.Camera?.Describe()??"Stored camera values unavailable for this shot/time.";
+            shieldText.Text="No qualified two-actor pose at this time.";LastFailure=null;pending=false;return;
+        }
         // Keep the visual barrier present until both independently owned tiles report a frame.
         var first=UploadAsync(0);
         var second=UploadAsync(1);
         var accepted=await Task.WhenAll(first,second);token.ThrowIfCancellationRequested();
         if(accepted.Any(a=>!a)||current!=serial)throw new InvalidOperationException("Both actor tiles did not accept the shared frame.");
-        PublishedTimelineSeconds=frame.TimelineSeconds;PublishedSourceSeconds=frame.SourceSeconds.ToArray();PublishedShot=frame.Timeline?.Shot;PublishedSequence=current;
-        status.Text=$"Cutscene {frame.TimelineSeconds:0.###} / {sequence.End:0.###} s | {sequence.Actors[0].Label}: {frame.SourceSeconds[0]:0.###} s | {sequence.Actors[1].Label}: {frame.SourceSeconds[1]:0.###} s"+
-            (frame.Timeline is {} t?$"\n{t.Shot}"+(t.Markers.Length==0?"":$" | {t.Markers}"):"\nShared shot timing unavailable.");
-        camera.Text=frame.Timeline?.Camera?.Describe()??"Stored camera values unavailable for this shot/time.";
-        LastFailure=null;shield.Visibility=Visibility.Collapsed;
+        PublishedTimelineSeconds=frame.TimelineSeconds;PublishedSourceSeconds=frame.SourceSeconds.ToArray();PublishedShot=frame.Stored?.Shot;PublishedSequence=current;
+        status.Text=$"Stored cutscene {frame.TimelineSeconds:0.###} / {sequence.KnownEnd:0.###} s | {sequence.Actors[0].Label}: {frame.SourceSeconds[0]:0.###} s | {sequence.Actors[1].Label}: {frame.SourceSeconds[1]:0.###} s"+
+            StoredStatus(frame.Stored);
+        camera.Text=frame.Stored?.Camera?.Describe()??"Stored camera values unavailable for this shot/time.";
+        LastFailure=null;pending=false;shield.Visibility=Visibility.Collapsed;
         async Task<bool> UploadAsync(int index)=>await upload(index,new(frame.Poses[index].Revision,current,frame.Poses[index].Primitives),token);
     }
-    private void ShowFailure(Exception e){if(disposed)return;LastFailure=e.Message;controller.Pause();shield.Visibility=Visibility.Visible;shieldText.Text="Preview unavailable";status.Text=e.Message;camera.Text="Camera values unavailable.";PublishedTimelineSeconds=null;PublishedSourceSeconds=[];PublishedShot=null;}
+    private static string StoredStatus(CinematicTimelinePreview.StoredFrame? stored)=>stored is {} t?$"\n{t.Shot}"+(t.Markers.Length==0?"":$" | {t.Markers}"):"\nShared shot timing unavailable.";
+    private void ShowFailure(Exception e){if(disposed)return;LastFailure=e.Message;controller.Pause();pending=true;shield.Visibility=Visibility.Visible;shieldText.Text="Preview unavailable";status.Text=e.Message;camera.Text="Camera values unavailable.";PublishedTimelineSeconds=null;PublishedSourceSeconds=[];PublishedShot=null;}
     public async ValueTask DisposeAsync()
     {
         if(disposed)return;disposed=true;lifetime.Cancel();

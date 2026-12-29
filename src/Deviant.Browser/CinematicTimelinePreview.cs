@@ -11,14 +11,18 @@ public sealed class CinematicTimelinePreview : IDisposable
 {
     public sealed record Track(int Index, string Label, double Start, double End, bool IsShot,bool IsMarker,StoredCameraProfile? Camera=null);
     public sealed record Frame(double TimelineSeconds, float SourceSeconds, int ActorOccurrence, string Shot, string Markers,StoredCameraSample? Camera);
+    public sealed record StoredFrame(double TimelineSeconds,string Shot,string Markers,StoredCameraSample? Camera);
     private readonly IReadOnlyList<Track> tracks;
     private IDisposable? retention;
     private IDisposable? cameraRetention;
     private readonly MoviePhysicalTiming actorClock;
     public string Name { get; }
     public int ActorOccurrence { get; }
-    private CinematicTimelinePreview(string name,int occurrence,MoviePhysicalTiming actorClock,IReadOnlyList<Track> tracks,IDisposable retained,IDisposable? cameraRetained)
-    {Name=name;ActorOccurrence=occurrence;this.actorClock=actorClock;this.tracks=tracks;retention=retained;cameraRetention=cameraRetained;}
+    public double KnownStart {get;}
+    public double KnownEnd {get;}
+    public int UnspecifiedEnds {get;}
+    private CinematicTimelinePreview(string name,int occurrence,MoviePhysicalTiming actorClock,IReadOnlyList<Track> tracks,IDisposable retained,IDisposable? cameraRetained,double knownStart,double knownEnd,int unspecifiedEnds)
+    {Name=name;ActorOccurrence=occurrence;this.actorClock=actorClock;this.tracks=tracks;retention=retained;cameraRetention=cameraRetained;KnownStart=knownStart;KnownEnd=knownEnd;UnspecifiedEnds=unspecifiedEnds;}
     public static async Task<CinematicTimelinePreview?> TryOpenAsync(ArchiveSnapshot source,CinematicCutsceneEntry entry,CinematicActionReference actor,AssetMemoryBudget budget,CancellationToken token=default)
     {
         try{return await OpenAsync(source,entry,actor,budget,token).ConfigureAwait(false);}
@@ -65,7 +69,11 @@ public sealed class CinematicTimelinePreview : IDisposable
                 }
             }
             token.ThrowIfCancellationRequested();
-            return new(entry.DisplayName,exact.Index,exact.PhysicalTiming,Array.AsReadOnly(tracks),retained,cameraRetained);
+            var clocks=doc.Actions.Select(a=>a.PhysicalTiming).ToArray();
+            // Known finite authored extents only, not a proof of total runtime movie duration.
+            var bounds=tracks.SelectMany(t=>new[]{t.Start,t.End}).ToArray();
+            if(bounds.Length==0)throw new InvalidDataException("Known stored timeline extent unavailable.");
+            return new(entry.DisplayName,exact.Index,exact.PhysicalTiming,Array.AsReadOnly(tracks),retained,cameraRetained,bounds.Min(),bounds.Max(),clocks.Count(c=>c.EndSeconds is null));
         }
         catch{cameraRetained?.Dispose();retained.Dispose();throw;}
 
@@ -76,11 +84,19 @@ public sealed class CinematicTimelinePreview : IDisposable
         if(segment.TimelineStart!=actorClock.StartSeconds||segment.TimelineEnd!=actorClock.EndSeconds)
             throw new InvalidDataException("Selected occurrence clock changed.");
         double t=segment.TimelineStart+elapsed;
+        float source=segment.SourceSeconds(elapsed);
+        var stored=SampleStored(t);
+        return new(t,source,ActorOccurrence,stored.Shot,stored.Markers,stored.Camera);
+    }
+    public StoredFrame SampleStored(double t)
+    {
+        ObjectDisposedException.ThrowIf(retention is null,this);
+        if(!double.IsFinite(t)||t<KnownStart||t>KnownEnd)throw new ArgumentOutOfRangeException(nameof(t));
         // Stored action intervals (not the curve key envelope); no selection guessed at overlap.
         var shots=tracks.Where(a=>a.IsShot&&a.Start<=t&&t<a.End).Take(2).ToArray();
         var markers=tracks.Where(a=>a.IsMarker&&a.Index!=ActorOccurrence&&a.Start<=t&&(t<a.End||a.Start==a.End&&a.Start==t)).Take(8)
             .Select(a=>$"{a.Label} ({a.Start:0.###}-{a.End:0.###} s)");
-        return new(t,segment.SourceSeconds(elapsed),ActorOccurrence,shots.Length==1?shots[0].Label:shots.Length==0?"No stored shot at this time":"Overlapping shots; runtime choice unresolved",string.Join("; ",markers),shots.Length==1?shots[0].Camera?.Sample(t):null);
+        return new(t,shots.Length==1?shots[0].Label:shots.Length==0?"No stored shot at this time":"Overlapping shots; runtime choice unresolved",string.Join("; ",markers),shots.Length==1?shots[0].Camera?.Sample(t):null);
     }
     private static string Safe(string? s,string fallback)=>string.IsNullOrWhiteSpace(s)||s.Any(char.IsControl)?fallback:s.Length>128?s[..128]:s;
     private static string Label(MovieTimelineAction a)=>a.Shot is {} shot

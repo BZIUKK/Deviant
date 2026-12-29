@@ -424,22 +424,42 @@ class Program
         }
       }
       try{using var cancelled=sequence.Sample(0,new CancellationToken(true));throw new Exception("Sequence cancellation ignored.");}catch(OperationCanceledException){}
+      if(!sequence.HasStoredClock||sequence.KnownStart!=0||sequence.KnownEnd<=sequence.End||sequence.UnspecifiedEnds!=1)throw new Exception("Actual complete stored timeline finite extent/unspecified end lost.");
+      double actorOffset=sequence.Start-sequence.KnownStart,actorEnd=sequence.End-sequence.KnownStart,gapTime=3.56766650390625-sequence.KnownStart;
+      using(var before=sequence.SampleStoredClock(Math.BitDecrement(actorOffset)))if(before.HasQualifiedActors||before.SourceSeconds.Count!=0||before.Stored is null)throw new Exception("Pose before verified actor start.");
+      using(var at=sequence.SampleStoredClock(actorOffset))if(!at.HasQualifiedActors||at.TimelineSeconds!=sequence.Start||at.Stored?.Shot!="Crane NEW")throw new Exception("Exact actor/shot start boundary incorrect.");
+      using(var last=sequence.SampleStoredClock(Math.BitDecrement(actorEnd)))if(!last.HasQualifiedActors||last.TimelineSeconds>=sequence.End)throw new Exception("Last qualified half-open actor interval unavailable.");
+      using(var after=sequence.SampleStoredClock(actorEnd))if(after.HasQualifiedActors||after.TimelineSeconds!=sequence.End||after.Stored?.Shot!="Crane NEW")throw new Exception("Actor coverage end retained stale pose or lost stored shot.");
+      using(var gap=sequence.SampleStoredClock(gapTime))if(gap.HasQualifiedActors||gap.Poses.Count!=0||gap.SourceSeconds.Count!=0||gap.Stored?.Shot!="2 SHOT"||gap.Stored.Camera is null)throw new Exception("Unqualified gap lost exact stored camera/shot or invented actor pose.");
+      using(var end=sequence.SampleStoredClock(sequence.KnownDuration))if(end.HasQualifiedActors||end.TimelineSeconds!=sequence.KnownEnd)throw new Exception("Known finite endpoint inferred actor continuation.");
+      try{using var cancelled=sequence.SampleStoredClock(gapTime,new CancellationToken(true));throw new Exception("Gap cancellation ignored.");}catch(OperationCanceledException){}
+      Console.WriteLine($"PASS exact finite stored clock {sequence.KnownStart:R}..{sequence.KnownEnd:R}, {sequence.UnspecifiedEnds} unspecified end, verified half-open actor start/end and gap-only camera.");
       var entered=new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);var release=new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
       bool hold=false,fail=false;var uploaded=new List<(int Actor,ulong Sequence)>();
       await using var window=new CutsceneSequencePreviewWindow(sequence,null,seqToken,
         (actor,model,ct)=>{ct.ThrowIfCancellationRequested();if(!ReferenceEquals(model,sequence.Actors[actor].Model))throw new Exception("Mismatched exact tiled model.");return Task.CompletedTask;},
         async(actor,pose,ct)=>{if(hold&&actor==1){entered.TrySetResult();await release.Task;}ct.ThrowIfCancellationRequested();if(fail&&actor==1)return false;uploaded.Add((actor,pose.Sequence));return true;});
       await window.InitializeAsync();if(window.IsVisible||window.PublicationPending||window.PublishedTimelineSeconds!=sequence.Start||window.PublishedSourceSeconds.Count!=2)throw new Exception("Hidden two-tile initial frame not jointly published.");
-      hold=true;var forward=window.SeekAsync(sequence.Duration*.8);
+      hold=true;var forward=window.SeekAsync(actorOffset+sequence.Duration*.8);
       try{
         await entered.Task.WaitAsync(TimeSpan.FromSeconds(5));
         if(!window.PublicationPending||window.PublishedTimelineSeconds is not null||window.PublishedSourceSeconds.Count!=0)throw new Exception("One actor upload published before both receipts.");
-        hold=false;var backward=window.SeekAsync(sequence.Duration*.2);release.TrySetResult();await Task.WhenAll(forward,backward);
+        hold=false;var backward=window.SeekAsync(actorOffset+sequence.Duration*.2);release.TrySetResult();await Task.WhenAll(forward,backward);
       }finally{release.TrySetResult();}
       using(var expected=sequence.Sample(sequence.Duration*.2))if(window.PublicationPending||window.PublishedTimelineSeconds!=expected.TimelineSeconds||!window.PublishedSourceSeconds.SequenceEqual(expected.SourceSeconds)||window.PublishedShot!=expected.Timeline?.Shot||uploaded.Where(a=>a.Sequence==window.PublishedSequence).Select(a=>a.Actor).Distinct().Count()!=2)throw new Exception("Backward seek published mixed actor/shot generations.");
-      fail=true;try{await window.SeekAsync(sequence.Duration*.4);throw new Exception("Partial tile rejection accepted.");}catch(InvalidOperationException e)when(e.Message.Contains("Both actor tiles")){}
+      fail=true;try{await window.SeekAsync(actorOffset+sequence.Duration*.4);throw new Exception("Partial tile rejection accepted.");}catch(InvalidOperationException e)when(e.Message.Contains("Both actor tiles")){}
       if(!window.PublicationPending||window.PublishedTimelineSeconds is not null)throw new Exception("Rejected tile exposed partial publication.");
-      fail=false;await window.SeekAsync(sequence.Duration*.3);if(window.PublicationPending||window.PublishedSourceSeconds.Count!=2)throw new Exception("Qualified shared preview did not recover after a rejected tile.");
+      fail=false;await window.SeekAsync(actorOffset+sequence.Duration*.3);if(window.PublicationPending||window.PublishedSourceSeconds.Count!=2)throw new Exception("Qualified shared preview did not recover after a rejected tile.");
+      var beforeGapUploads=uploaded.Count;await window.SeekAsync(gapTime);
+      if(window.PublicationPending||!window.ActorTilesBlank||window.PublishedTimelineSeconds!=gapTime+sequence.KnownStart||window.PublishedSourceSeconds.Count!=0||window.PublishedShot!="2 SHOT"||uploaded.Count!=beforeGapUploads)throw new Exception("Backward gap exposed stale actor tile or failed to publish stored shot.");
+      await window.SeekAsync(actorOffset);if(window.PublicationPending||window.ActorTilesBlank||window.PublishedSourceSeconds.Count!=2)throw new Exception("Return from gap did not restore both exact actors.");
+      entered=new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);release=new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+      hold=true;var late=window.SeekAsync(actorOffset+sequence.Duration*.7);
+      try{await entered.Task.WaitAsync(TimeSpan.FromSeconds(5));hold=false;var backGap=window.SeekAsync(gapTime);release.TrySetResult();await Task.WhenAll(late,backGap);}
+      finally{release.TrySetResult();}
+      if(window.PublicationPending||!window.ActorTilesBlank||window.PublishedSourceSeconds.Count!=0||window.PublishedShot!="2 SHOT"||uploaded.Any(a=>a.Sequence==window.PublishedSequence))throw new Exception("Late actor upload reappeared across backward gap.");
+      Console.WriteLine("PASS delayed actor frame invalidated by backward gap; stored shot publishes with both tiles blank and no actor upload receipt.");
+      await window.SeekAsync(actorEnd);if(window.PublicationPending||!window.ActorTilesBlank||window.PublishedSourceSeconds.Count!=0||window.PublishedShot!="Crane NEW")throw new Exception("Actor end boundary did not blank both tiles.");
       Console.WriteLine("PASS hidden two-tile shared publication barrier: delayed/rejected actor cannot expose mixed frame; backward seek and recovery exact.");
       Console.WriteLine($"PASS actual simultaneous stored actor overlap {sequence.Name} {sequence.Start:R}..{sequence.End:R}: {string.Join(" + ",sequence.Actors.Select(a=>$"{a.Label} key {a.Request.Action.Keys.Primary:X} clip {a.Request.Clip.Ordinal} rig {a.Request.SourceRig.Ordinal}"))}; forward/backward source vertices independently matched.");
       };
