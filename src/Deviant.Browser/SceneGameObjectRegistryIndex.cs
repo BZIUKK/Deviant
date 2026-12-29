@@ -243,6 +243,14 @@ public sealed class SceneGameObjectRegistryIndex:IDisposable
             ?graph!.Resolve(key,alias.NestedKey.Context,revision)
             :new(GameObjectRegistryStatus.ContextUnavailable,null,null,null,null);
     }
+    internal CinematicAuthoredPathResult ResolveCinematicAuthoredPath(MovieAliasEntry alias,GameObjectRegistryResolution resolution,SourceRevision revision)
+    {
+        ObjectDisposedException.ThrowIf(disposed,this);
+        if(revision!=Revision)return new(CinematicAuthoredPathStatus.RegistryUnqualified);
+        return CinematicAuthoredPathEvidenceReader.Resolve(alias,resolution,revision,
+            (guid,context,current)=>graph!.Resolve(guid,context,current),
+            id=>sceneRoots.GetValueOrDefault(id));
+    }
     public bool IsQualifiedSceneCatalog(uint id)=>sceneRoots.ContainsKey(id);
     public async Task<IReadOnlyList<SceneScriptGameObjectLink>> ReadScriptAsync(long ordinal,CancellationToken token=default)
     {

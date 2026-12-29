@@ -226,6 +226,56 @@ Check(coll.Members.Count==2&&coll.Members[0].Type==19000&&coll.Members[1].Type==
 Reject(()=>GameObjectRegistryReader.ReadCollection(collectionBytes[..^1],new("fixture",2),rev,9,new("game.dat",0,collectionBytes.Length-1)),"truncated collection rejected");
 var localContext=new MovieAliasTargetContextEvidence(MovieAliasTargetContextStatus.Text,0,"",1);
 var unavailable=new MovieAliasTargetContextEvidence(MovieAliasTargetContextStatus.Unavailable);
+var roleRootReceipt=rootReceipt with{DependencyPairExtent=rootReceipt.DependencyPairExtent with{Length=20}};
+var authoredGraph=new GameObjectRegistryGraph(rev,[projectionGroup],[coll]);
+var roleAlias=CensusAlias(childGuid);
+CinematicAuthoredPathResult RolePath(MovieAliasEntry a,GameObjectRegistryGraph g,SourceRevision revision,GameObjectSceneRoot? root)
+{
+    var childResolution=g.Resolve(a.NestedKey.Key??0,a.NestedKey.Context,revision);
+    return CinematicAuthoredPathEvidenceReader.Resolve(a,childResolution,revision,g.Resolve,id=>root?.CatalogId==id?root:null);
+}
+var rolePath=RolePath(roleAlias,authoredGraph,rev,roleRootReceipt);
+Check(rolePath is {Status:CinematicAuthoredPathStatus.QualifiedSceneRoot,Evidence:{} roleEvidence}&&
+    roleEvidence.Child.Guid==childGuid&&roleEvidence.Child.Collection==coll.Identity&&roleEvidence.Child.MembershipExtent.Length==8&&
+    roleEvidence.Root?.Mesh.Guid==rootGuid&&roleEvidence.Root.Scene==roleRootReceipt&&
+    roleEvidence.Path.Entries.Select(e=>e.Id).SequenceEqual(new uint[]{12095,34332,34333})&&!roleEvidence.RuntimePlacementVerified,
+    "cinematic role retains pointer-free exact typed path, child and mesh memberships, scene-root receipt; no runtime placement");
+Check(RolePath(roleAlias,authoredGraph,rev,null) is {Status:CinematicAuthoredPathStatus.TypedPathOnly,Evidence.Root:null},
+    "exact typed path retained when scene root unavailable, no invented root");
+Check(RolePath(roleAlias,authoredGraph,new("foreign","stamp"),roleRootReceipt).Status==CinematicAuthoredPathStatus.RegistryUnqualified,
+    "foreign cinematic registry revision refused");
+Check(RolePath(roleAlias,authoredGraph,rev with{PhysicalSourceStamp="stale"},roleRootReceipt).Status==CinematicAuthoredPathStatus.RegistryUnqualified,
+    "stale cinematic registry source refused");
+Check(RolePath(CensusAlias(childGuid,1,7),authoredGraph,rev,roleRootReceipt).Status==CinematicAuthoredPathStatus.RegistryUnqualified,
+    "nonlocal cinematic alias context refused");
+var ambiguousGraph=new GameObjectRegistryGraph(rev,[projectionGroup with{Objects=[censusRoot,censusChild,censusChild]}],[coll]);
+Check(RolePath(roleAlias,ambiguousGraph,rev,roleRootReceipt) is {Status:CinematicAuthoredPathStatus.Ambiguous,Evidence:null},"duplicate full GUID cannot retain authored role evidence");
+var malformedRoleChild=censusChild with{AuthoredPath=censusChild.AuthoredPath! with{
+    Entries=[censusChild.AuthoredPath!.Entries[0] with{Type=0},..censusChild.AuthoredPath.Entries.Skip(1)]}};
+var malformedRoleGraph=new GameObjectRegistryGraph(rev,[projectionGroup with{Objects=[censusRoot,malformedRoleChild]}],[coll]);
+Check(RolePath(roleAlias,malformedRoleGraph,rev,roleRootReceipt).Status==CinematicAuthoredPathStatus.Malformed,"invalid typed authored path refused");
+Check(RolePath(roleAlias,authoredGraph,rev,roleRootReceipt with{Scene=new("foreign",20)}) is {Status:CinematicAuthoredPathStatus.TypedPathOnly,Evidence.Root:null},
+    "foreign scene-root receipt never attaches to typed path");
+var retainedBudget=new AssetMemoryBudget(1024*1024);
+using(var ledger=new CinematicAuthoredPathLedger(retainedBudget,maximumPaths:1))
+{
+    var firstPath=ledger.Retain(rolePath);
+    long retainedBytes=ledger.RetainedBytes;
+    var repetition=ledger.Retain(RolePath(CensusAlias(childGuid,2),authoredGraph,rev,roleRootReceipt));
+    Check(ReferenceEquals(firstPath.Evidence,repetition.Evidence)&&ledger.Count==1&&ledger.RetainedBytes==retainedBytes,
+        "repeated cinematic aliases share one exact typed path receipt and reservation");
+    var otherGuid=0x123456789abcdef0UL;
+    var otherGroup=Parse(Group(Entity(rootGuid,Catalog()),Entity(otherGuid,Child(rootGuid,"",PathAttr(PathEntry(1,2064,12096,2),PathEntry(2,2207,34332),PathEntry(3,2207,34333))))));
+    var otherGraph=new GameObjectRegistryGraph(rev,[otherGroup],[coll]);
+    Check(ledger.Retain(RolePath(CensusAlias(otherGuid),otherGraph,rev,roleRootReceipt)).Status==CinematicAuthoredPathStatus.RetentionCapped&&
+        ledger.Partial&&ledger.Count==1&&ledger.RetainedBytes==retainedBytes,"authored role retention cap explicit, existing evidence preserved");
+    Check(ledger.Retain(RolePath(roleAlias,authoredGraph,rev,null)).Status==CinematicAuthoredPathStatus.Ambiguous,
+        "conflicting exact path-root evidence is not replaced with cached prior root");
+}
+Check(retainedBudget.UsedBytes==0,"cinematic authored role metadata leases released");
+using(var deniedLedger=new CinematicAuthoredPathLedger(new AssetMemoryBudget(1)))
+    Check(deniedLedger.Retain(rolePath).Status==CinematicAuthoredPathStatus.RetentionCapped&&deniedLedger.Partial&&deniedLedger.Count==0,
+        "optional memory refusal retains no authored path without aborting role indexing");
 var graph=new GameObjectRegistryGraph(rev,[fixture],[coll]);
 Check(graph.Resolve(rootGuid,localContext,rev).Status==GameObjectRegistryStatus.Unique,"unique exact declaration and collection");
 Check(graph.Resolve(rootGuid,unavailable,rev).Status==GameObjectRegistryStatus.ContextUnavailable,"absent context is not inferred");

@@ -36,7 +36,8 @@ public partial class MovieActorRoleView
         return (r.DeclarationLabel?.Contains(term,StringComparison.OrdinalIgnoreCase)??false)||(r.ChildPath?.Contains(term,StringComparison.OrdinalIgnoreCase)??false)||
             (r.ObjectGuid?.ToString("X16").Contains(term,StringComparison.OrdinalIgnoreCase)??false)||
             (r.StoredCharacterCatalog?.CatalogId.ToString(CultureInfo.InvariantCulture).Contains(term,StringComparison.OrdinalIgnoreCase)??false)||
-            (r.Model?.Container?.Ordinal.ToString(CultureInfo.InvariantCulture).Contains(term,StringComparison.OrdinalIgnoreCase)??false);
+            (r.Model?.Container?.Ordinal.ToString(CultureInfo.InvariantCulture).Contains(term,StringComparison.OrdinalIgnoreCase)??false)||
+            (r.AuthoredPath.Evidence?.Root?.Scene.Scene.Ordinal.ToString(CultureInfo.InvariantCulture).Contains(term,StringComparison.OrdinalIgnoreCase)??false);
     }
     private static string RegistryProvenance(CinematicRegistryRoleEvidence? r)
     {
@@ -48,6 +49,12 @@ public partial class MovieActorRoleView
             text.AppendLine($"Registry GUID 0x{r.ObjectGuid:X16}; group archive {r.Group?.Ordinal}; collection archive {r.Collection?.Ordinal}; stored Guid extent {r.GuidExtent?.Offset}+{r.GuidExtent?.Length}.");
             if(r.UsedNegativeMarkerCoverage)text.AppendLine("Unique within qualified full-width Guid profile and negative marker scope.");
             if(r.ChildPath is {} path)text.AppendLine($"Stored dynamic child path {path}; native NODE binding unresolved.");
+            if(r.AuthoredPath.Evidence is {} authored)
+                text.AppendLine($"Stored typed authored path: {authored.Path.Entries.Count} entries. "+
+                    (authored.Root is {} root?$"Exact stored scene section {root.Scene.Scene.Ordinal}; ":"Scene root unverified; ")+
+                    "runtime actor placement unverified.");
+            else if(r.AuthoredPath.Status is not CinematicAuthoredPathStatus.Absent&&r.ChildPath is not null)
+                text.AppendLine($"Typed authored path: {r.AuthoredPath.Status}; no placement inferred.");
             if(r.StoredCharacterCatalog is {} c)
             {
                 text.AppendLine($"Authored GC_CHARACTER Catalog 3:{c.CatalogId}; type/id bytes {c.TypeExtent.Offset}/{c.IdExtent.Offset}. Not runtime performer selection.");

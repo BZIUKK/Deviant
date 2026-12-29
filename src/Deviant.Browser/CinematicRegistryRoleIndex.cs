@@ -18,6 +18,7 @@ public sealed record CinematicRegistryRoleEvidence(MovieScriptRoleIdentity Role,
     string? DeclarationLabel,ulong? ObjectGuid,ResourceIdentity? Group,ResourceIdentity? Collection,DecodedExtent? GuidExtent,
     GameObjectRegistryCatalog? StoredCharacterCatalog,string? ChildPath,bool UsedNegativeMarkerCoverage,CinematicCharacterCatalogMetadata? Model)
 {
+    public CinematicAuthoredPathResult AuthoredPath {get;init;}=new(CinematicAuthoredPathStatus.Absent);
     public bool HasStoredCharacterCatalog=>Status==GameObjectRegistryStatus.Unique&&StoredCharacterCatalog is not null;
     public bool CharacterModelIdentityVerified=>false; // authored catalog, not actual runtime performer or deformation.
 }
@@ -28,13 +29,14 @@ public sealed class CinematicRegistryRoleIndex:IDisposable
 {
     public const int MaximumCatalogs=4096,MaximumRoles=100_000;
     public const long MaximumModelMetadataBytes=128L*1024*1024;
-    private readonly ArchiveSnapshot source;private readonly AssetMemoryBudget.Reservation retained;
+    private readonly ArchiveSnapshot source;private readonly AssetMemoryBudget.Reservation retained;private readonly CinematicAuthoredPathLedger authored;
     private readonly Dictionary<MovieScriptRoleIdentity,CinematicRegistryRoleEvidence> byRole;
     private readonly HashSet<uint> packages;private readonly FileStamp dependencyStamp;private bool disposed;
     public SourceRevision Revision{get;}public IReadOnlyCollection<CinematicRegistryRoleEvidence> Roles=>byRole.Values;
     public long RegistryBytes{get;}public long ModelMetadataBytes{get;}
-    private CinematicRegistryRoleIndex(ArchiveSnapshot source,FileStamp dep,HashSet<uint> packages,Dictionary<MovieScriptRoleIdentity,CinematicRegistryRoleEvidence> roles,long registryBytes,long modelBytes,AssetMemoryBudget.Reservation retained)
-    {this.source=source;dependencyStamp=dep;this.packages=packages;byRole=roles;RegistryBytes=registryBytes;ModelMetadataBytes=modelBytes;this.retained=retained;Revision=new(source.IndexContentId,source.PhysicalSourceStamp);}
+    public int AuthoredPathsRetained=>authored.Count;public long AuthoredPathBytes=>authored.RetainedBytes;public bool AuthoredPathsPartial=>authored.Partial;
+    private CinematicRegistryRoleIndex(ArchiveSnapshot source,FileStamp dep,HashSet<uint> packages,Dictionary<MovieScriptRoleIdentity,CinematicRegistryRoleEvidence> roles,long registryBytes,long modelBytes,AssetMemoryBudget.Reservation retained,CinematicAuthoredPathLedger authored)
+    {this.source=source;dependencyStamp=dep;this.packages=packages;byRole=roles;RegistryBytes=registryBytes;ModelMetadataBytes=modelBytes;this.retained=retained;this.authored=authored;Revision=new(source.IndexContentId,source.PhysicalSourceStamp);}
     public CinematicRegistryRoleEvidence? ForAction(CinematicActionReference row)
     {
         ObjectDisposedException.ThrowIf(disposed,this);
@@ -59,6 +61,7 @@ public sealed class CinematicRegistryRoleIndex:IDisposable
         foreach(var r in cinematic.Rows){packages.Add(source.Records[(int)r.Script.Ordinal].Package);if(r.Clip is {} clip)packages.Add(source.Records[(int)clip.Ordinal].Package);}
         var models=new Dictionary<uint,CinematicCharacterCatalogMetadata>();var results=new Dictionary<MovieScriptRoleIdentity,CinematicRegistryRoleEvidence>();long physical=0;
         var retained=budget.Reserve(checked(4096L+groups.Length*1024L+MaximumCatalogs*4096L),"cinematic registry role metadata");
+        var authored=new CinematicAuthoredPathLedger(budget);
         try
         {
             int visited=0;
@@ -79,10 +82,30 @@ public sealed class CinematicRegistryRoleIndex:IDisposable
                 results.Add(group.Key,new(group.Key,first.ScriptSha256,first.TrailerSha256!,group.Count(),resolution.Status,decl?.StoredLabel,decl?.Guid,
                     resolution.Group?.Identity,resolution.Collection?.Identity,decl?.GuidExtent,decl?.CharacterCatalog,decl?.ChildPath?.StoredPath,resolution.UsedNegativeMarkerCoverage,model));
             }
+            // Required model metadata is fully admitted first. Optional typed path retention
+            // cannot consume the budget needed by a later required model read. This is only
+            // a second walk of the already retained groups and registry graph, never an I/O pass.
+            token.ThrowIfCancellationRequested();registry.EnsureCurrent(source);
+            visited=0;
+            foreach(var group in groups)
+            {
+                token.ThrowIfCancellationRequested();
+                if(visited++%64==0)progress?.Report(new("Retaining typed authored scene paths",visited,groups.Length));
+                if(!results.TryGetValue(group.Key,out var existing))continue;
+                var first=group.First();
+                var resolution=registry.ResolveStoredAlias(first.PrimaryRole!,cinematic.Revision);
+                var authoredPath=authored.Retain(registry.ResolveCinematicAuthoredPath(first.PrimaryRole!,resolution,cinematic.Revision));
+                if(authoredPath.Evidence?.Root?.Scene is {} exactScene)
+                {
+                    packages.Add(source.RequireRecord(exactScene.Catalog.Ordinal).Package);
+                    packages.Add(source.RequireRecord(exactScene.Scene.Ordinal).Package);
+                }
+                results[group.Key]=existing with{AuthoredPath=authoredPath};
+            }
             token.ThrowIfCancellationRequested();registry.EnsureCurrent(source);cinematic.EnsureCurrent(source);
-            var index=new CinematicRegistryRoleIndex(source,dep,packages,results,registry.SourceBytesRead,physical,retained);index.EnsureCurrent(source);return index;
+            var index=new CinematicRegistryRoleIndex(source,dep,packages,results,registry.SourceBytesRead,physical,retained,authored);index.EnsureCurrent(source);return index;
         }
-        catch{retained.Dispose();throw;}
+        catch{authored.Dispose();retained.Dispose();throw;}
         async Task<CinematicCharacterCatalogMetadata> ReadModelAsync(uint id)
         {
             ResourceIdentity? catalog=null,container=null;DecodedExtent? pair=null;
@@ -130,6 +153,6 @@ public sealed class CinematicRegistryRoleIndex:IDisposable
             p.Capture(source.IndexPath)!=source.IndexStamp||p.Capture(Path.ChangeExtension(source.IndexPath,".dep"))!=dependencyStamp||
             source.Volumes.Where(v=>packages.Contains(v.Package)).Any(v=>p.Capture(v.FilePath)!=v.Stamp))throw new ArchiveException("SourceChanged","Cinematic registry role source changed.");
     }
-    public void Dispose(){if(disposed)return;disposed=true;retained.Dispose();byRole.Clear();}
+    public void Dispose(){if(disposed)return;disposed=true;authored.Dispose();retained.Dispose();byRole.Clear();}
     private static uint Word(ReadOnlySpan<byte> data,int offset)=>BinaryPrimitives.ReadUInt32LittleEndian(data[offset..]);
 }

@@ -14,9 +14,9 @@ internal static class AuthoredPathChecks
 {
     const BindingFlags Private=BindingFlags.Instance|BindingFlags.NonPublic;
     internal sealed record Prepared(GameObjectRegistryGroup Group,SceneGameObjectRegistryIndex Registry,GameObjectSceneRoot Root,
-        SceneScriptGameObjectLink Link,SceneAuthoredCaptureManifest Manifest,IDisposable Reservation):IDisposable
+        SceneScriptGameObjectLink Link,SceneAuthoredCaptureManifest Manifest,CinematicAuthoredPathLedger RoleLedger,CinematicAuthoredPathResult RolePath,IDisposable Reservation):IDisposable
     {
-        public void Dispose(){Registry.Dispose();Reservation.Dispose();}
+        public void Dispose(){Registry.Dispose();RoleLedger.Dispose();Reservation.Dispose();}
     }
     internal static async Task<Prepared> PrepareAsync(ArchiveSnapshot snapshot,AssetMemoryBudget budget,SceneLoadedSection section,
         CancellationToken token,Action<bool,string> check)
@@ -39,6 +39,7 @@ internal static class AuthoredPathChecks
             "actual complete authored uppercase path in exact group");
         var retained=budget.Reserve(checked(64L*1024+group.Objects.Count*1024L),"retained authored fixture");
         var registry=(SceneGameObjectRegistryIndex)Activator.CreateInstance(typeof(SceneGameObjectRegistryIndex),Private,null,[snapshot,budget],null)!;
+        var roleLedger=new CinematicAuthoredPathLedger(budget);
         try
         {
             // The production root resolver is restricted to the same already qualified native 2667.
@@ -56,9 +57,40 @@ internal static class AuthoredPathChecks
                 alias,GameObjectRegistryStatus.Unique,child,group,null,declaration,root);
             var manifest=SceneAuthoredCaptureManifest.Create([link],root.Scene,rev,token)!;
             check(manifest is {PrefixCount:2,TerminalCount:1,Partial:false},"actual current manifest built before fresh scene traversal");
-            return new(group,registry,root,link,manifest,retained);
+            // Normal exact read of the already-qualified CYCLO collection33/725 only.
+            // The fixture graph is scoped to the verified declaration + collection,
+            // not a fresh global registry uniqueness census.
+            var collectionRow=snapshot.RequireRecord(33);
+            check(collectionRow.Type==19001&&collectionRow.Id==725,"exact admitted authored role collection");
+            GameObjectRegistryCollection collection;
+            using(var scratch=budget.Reserve(collectionRow.StoredSize*2+64L*1024,"authored role collection fixture"))
+            {
+                var collectionId=new ResourceIdentity(snapshot.IndexContentId,33);
+                var raw=await resolver.ReadAsync(collectionId,0,checked((int)collectionRow.StoredSize),token);
+                collection=GameObjectRegistryReader.ReadCollection(raw,collectionId,rev,collectionRow.Id,
+                    new(collectionRow.VolumeName,collectionRow.Offset,collectionRow.StoredSize),token);
+            }
+            var scopedGraph=new GameObjectRegistryGraph(rev,[group],[collection]);
+            typeof(SceneGameObjectRegistryIndex).GetField("graph",Private)!.SetValue(registry,scopedGraph);
+            var packages=(HashSet<uint>)typeof(SceneGameObjectRegistryIndex).GetField("packages",Private)!.GetValue(registry)!;
+            packages.Add(row.Package);packages.Add(collectionRow.Package);
+            var resolution=registry.ResolveStoredAlias(alias,rev);
+            var resolveRole=typeof(SceneGameObjectRegistryIndex).GetMethod("ResolveCinematicAuthoredPath",Private)!;
+            var rolePath=roleLedger.Retain((CinematicAuthoredPathResult)resolveRole.Invoke(registry,[alias,resolution,rev])!);
+            check(rolePath is {Status:CinematicAuthoredPathStatus.QualifiedSceneRoot,Evidence:{} exactRole}&&
+                exactRole.Child.Collection.Ordinal==33&&exactRole.Child.CollectionNativeId==725&&
+                exactRole.Child.GroupNativeId==6828&&exactRole.Child.Guid==childGuid&&
+                exactRole.Root?.Mesh.Guid==rootGuid&&exactRole.Root.MeshCatalog.CatalogId==2667&&exactRole.Root.Scene==root&&
+                exactRole.Path.Entries.Select(e=>(e.Type,e.Id)).SequenceEqual(new (uint,uint)[]{(2064,12095),(2207,34332),(2207,34333)})&&
+                !exactRole.RuntimePlacementVerified,"actual exact group/collection/typed root retained by cinematic role helper, scoped registry only");
+            var repeated=roleLedger.Retain((CinematicAuthoredPathResult)resolveRole.Invoke(registry,[alias with{Key=2},resolution,rev])!);
+            check(ReferenceEquals(rolePath.Evidence,repeated.Evidence)&&roleLedger.Count==1&&!roleLedger.Partial,
+                "actual repeated aliases share one retained exact role path");
+            Console.WriteLine($"AUTHORED ROLE collection={collection.Source.PayloadSha256} member={rolePath.Evidence!.Child.MembershipExtent.Offset} role-bytes={roleLedger.RetainedBytes}");
+            registry.EnsureCurrent(snapshot);
+            return new(group,registry,root,link,manifest,roleLedger,rolePath,retained);
         }
-        catch{registry.Dispose();retained.Dispose();throw;}
+        catch{registry.Dispose();roleLedger.Dispose();retained.Dispose();throw;}
     }
 
     internal static async Task RunAsync(ArchiveSnapshot snapshot,AssetMemoryBudget budget,SettledSceneCatalogEvidence evidence,SceneLoadedSection section,RenderAssetSnapshot resident,
@@ -105,7 +137,12 @@ internal static class AuthoredPathChecks
                 evidence.TargetedOnly&&!evidence.ManifestPartial&&evidence.AuthoredTerminals.Count==1,
                 "actual compact retained terminal reproduces exact direct proof without reread");
             Console.WriteLine($"AUTHORED TERMINALS count={evidence.AuthoredTerminals.Count} capped={evidence.AuthoredTerminalsCapped}");
-            var presentation=SceneStoredTargetPresentation.Create(link,section,snapshot,resident);
+            var roleMetadata=new CinematicRegistryRoleEvidence(new(link.Script,alias.Key),link.ScriptSha256,link.TrailerSha256,1,
+                GameObjectRegistryStatus.Unique,child.StoredLabel,child.Guid,group.Identity,prepared.RolePath.Evidence!.Child.Collection,
+                child.GuidExtent,null,child.ChildPath?.StoredPath,false,null){AuthoredPath=prepared.RolePath};
+            var roleText=(string)typeof(MovieActorRoleView).GetMethod("RegistryProvenance",BindingFlags.Static|BindingFlags.NonPublic)!.Invoke(null,[roleMetadata])!;
+            check(roleText.Contains("Stored typed authored path: 3 entries")&&roleText.Contains("Exact stored scene section 64905")&&
+                roleText.Contains("runtime actor placement unverified"),"actual retained typed role provenance appears only in existing Advanced details");            var presentation=SceneStoredTargetPresentation.Create(link,section,snapshot,resident);
             check(presentation.Text.StartsWith("Stored script target found in this loaded view.")&&presentation.Text.Contains("(0, 0, 75)")&&
                 presentation.Text.Contains("Runtime activation and actor placement unverified."),"actual friendly target inspector without runtime placement claim");
             var expectedKey=string.Join(">",compact.Receipt!.InstancePath.Select(i=>i.Key).Append(compact.Receipt.Node.Key));
