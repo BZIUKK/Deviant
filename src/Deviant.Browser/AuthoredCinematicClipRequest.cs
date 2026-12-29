@@ -15,6 +15,7 @@ public sealed class AuthoredCinematicClipRequest
     {Revision=revision;dependencyStamp=dep;Action=action;Role=role;Evidence=evidence;PreviewStoredSegment=previewStoredSegment;}
     public SourceRevision Revision{get;}public CinematicActionReference Action{get;}public CinematicRegistryRoleEvidence Role{get;}public CinematicRigCompatibility Evidence{get;}
     public bool PreviewStoredSegment{get;}
+    public CinematicCutsceneEntry? Cutscene { get; private init; }
     public ResourceIdentity Catalog=>Evidence.Pair.Catalog;public ResourceIdentity SourceRig=>Evidence.SkeletonIdentity!;
     public ResourceIdentity Clip=>Evidence.Pair.Clip;
     public CompatibleArchiveClipSelector Selector=>new(Clip.Ordinal,Action.RawClip.Id,TopLevelInline:true);
@@ -24,13 +25,13 @@ public sealed class AuthoredCinematicClipRequest
     private static string Safe(string? value,string fallback)=>!string.IsNullOrWhiteSpace(value)&&!value.Any(char.IsControl)&&System.Text.Encoding.UTF8.GetByteCount(value)<=1024?value:fallback;
     public static bool CanAttempt(CinematicRegistryRoleEvidence? role,CinematicRigCompatibility? evidence)=>
         role is {HasStoredCharacterCatalog:true,Model.HasUniqueRigDirectoryCandidate:true}&&evidence is {Status:CinematicRigKeyStatus.PrimaryKeysMatch,TrackFlagsQualified:true,RootRelativeFlag:false,ExternalReference:null,SkeletonIdentity:not null,NodeArrayIdentity:not null};
-    public static AuthoredCinematicClipRequest Create(ArchiveSnapshot source,MovieCinematicBulkIndex cinematic,CinematicRegistryRoleIndex registry,CinematicRigCompatibilityIndex compatibility,CinematicActionReference action,bool previewStoredSegment=false)
+    public static AuthoredCinematicClipRequest Create(ArchiveSnapshot source,MovieCinematicBulkIndex cinematic,CinematicRegistryRoleIndex registry,CinematicRigCompatibilityIndex compatibility,CinematicActionReference action,bool previewStoredSegment=false,CinematicCutsceneEntry? cutscene=null)
     {
         cinematic.EnsureCurrent(source);registry.EnsureCurrent(source);
         if(!cinematic.Rows.Any(r=>ReferenceEquals(r,action))||registry.ForAction(action) is not {} role||compatibility.ForAction(action,registry) is not {} evidence||!CanAttempt(role,evidence)||
             role.Model!.Catalog!=evidence.Pair.Catalog||role.Model.Container!=evidence.Pair.Container||evidence.Pair.Clip!=action.Clip)
             throw new InvalidDataException("Select a qualified exact authored clip and model variant key match.");
-        return new(cinematic.Revision,new FileRevisionProvider().Capture(Path.ChangeExtension(source.IndexPath,".dep")),action,role,evidence,previewStoredSegment);
+        return new(cinematic.Revision,new FileRevisionProvider().Capture(Path.ChangeExtension(source.IndexPath,".dep")),action,role,evidence,previewStoredSegment){Cutscene=previewStoredSegment&&cinematic.Cutscenes.Any(e=>ReferenceEquals(e,cutscene))?cutscene:null};
     }
     public async Task<AuthoredCinematicSegmentSpec?> RevalidateAsync(ArchiveSnapshot source,AssetMemoryBudget budget,CancellationToken token=default)
     {

@@ -1,0 +1,67 @@
+using System.Security.Cryptography;
+using Deviant.Assets;
+using Deviant.Core;
+using Deviant.Formats.Narrative;
+
+namespace Deviant.Browser;
+
+/// <summary>A bounded, exact stored list's nominal timeline, not runtime scene placement or playback.</summary>
+public sealed class CinematicTimelinePreview : IDisposable
+{
+    public sealed record Track(int Index, string Label, double Start, double End, bool IsShot,bool IsMarker);
+    public sealed record Frame(double TimelineSeconds, float SourceSeconds, int ActorOccurrence, string Shot, string Markers);
+    private readonly IReadOnlyList<Track> tracks;
+    private IDisposable? retention;
+    private readonly MoviePhysicalTiming actorClock;
+    public string Name { get; }
+    public int ActorOccurrence { get; }
+    private CinematicTimelinePreview(string name,int occurrence,MoviePhysicalTiming actorClock,IReadOnlyList<Track> tracks,IDisposable retained)
+    {Name=name;ActorOccurrence=occurrence;this.actorClock=actorClock;this.tracks=tracks;retention=retained;}
+    public static async Task<CinematicTimelinePreview?> TryOpenAsync(ArchiveSnapshot source,CinematicCutsceneEntry entry,CinematicActionReference actor,AssetMemoryBudget budget,CancellationToken token=default)
+    {
+        try{return await OpenAsync(source,entry,actor,budget,token).ConfigureAwait(false);}
+        catch(Exception error) when(error is InvalidDataException or IOException||error is ArchiveException {Code:"AssetMemoryLimit"}){return null;}
+    }
+    public static async Task<CinematicTimelinePreview> OpenAsync(ArchiveSnapshot source,CinematicCutsceneEntry entry,CinematicActionReference actor,AssetMemoryBudget budget,CancellationToken token=default)
+    {
+        token.ThrowIfCancellationRequested();
+        var revision=new SourceRevision(source.IndexContentId,source.PhysicalSourceStamp);
+        if(entry.Revision!=revision||entry.Script!=actor.Script||entry.ScriptSha256!=actor.ScriptSha256||entry.TrailerStart!=actor.TrailerStart||entry.TrailerSha256!=actor.TrailerSha256||
+            !entry.ExactIndexedAnimations.Any(a=>ReferenceEquals(a,actor))||entry.ListStart<0||entry.ListEnd<=entry.ListStart||entry.ListEnd>entry.TrailerStart||
+            !entry.Complete||entry.QualifiedActions>512)throw new InvalidDataException("Selected stored timeline unavailable.");
+        var row=source.Records.Single(r=>r.Ordinal==entry.Script.Ordinal);
+        if(row.Type!=MovieTimelineReader.ScriptResourceType||row.Validity!=ResourceValidity.Valid||row.StoredSize>MovieTimelineReader.MaximumBulkInputBytes||entry.ListEnd>row.StoredSize)
+            throw new InvalidDataException("Selected script unavailable.");
+        using var pin=ArchiveSourceSession.Acquire(source,(size,category)=>budget.Reserve(size,category));
+        using var scratch=budget.Reserve(checked(row.StoredSize*4+16L*1024*1024),"exact cutscene timeline decode");
+        var bytes=await new ArchiveResourceResolver(source).ReadAsync(entry.Script,0,checked((int)row.StoredSize),token).ConfigureAwait(false);
+        if(Hash(bytes)!=entry.ScriptSha256||Hash(bytes.AsSpan(entry.TrailerStart))!=entry.TrailerSha256)throw new InvalidDataException("Stored script proof changed.");
+        var doc=new MovieTimelineReader().DecodePrefix(row.Type,bytes,entry.ListStart,entry.ListEnd,token);
+        if(!doc.Complete||doc.ListEnd!=entry.ListEnd||doc.ListSha256!=entry.ListSha256||doc.DeclaredActionCount!=entry.DeclaredActions||doc.Actions.Count!=entry.QualifiedActions)
+            throw new InvalidDataException("Stored list proof changed.");
+        var exact=doc.Actions.SingleOrDefault(a=>a.StartOffset==actor.ActionStart&&a.EndOffset==actor.ActionEnd&&Hash(a.EncodedAction.Span)==actor.ActionSha256)??throw new InvalidDataException("Exact actor action unavailable.");
+        var tracks=doc.Actions.Where(a=>a.PhysicalTiming is {StartSeconds:not null,EndSeconds:not null}&&a.PhysicalTiming.EndSeconds>=a.PhysicalTiming.StartSeconds)
+            .Select(a=>new Track(a.Index,Label(a),a.PhysicalTiming.StartSeconds!.Value,a.PhysicalTiming.EndSeconds!.Value,a.Shot is not null,a.InvokeFxEvent is not null||a.CameraSystemEvent is not null||a.ScriptTop is not null||a.ScriptCondition is not null||a.TimeControl is not null||a.SoundControl is not null)).ToArray();
+        token.ThrowIfCancellationRequested();
+        var retained=budget.Reserve(checked(4096+tracks.Length*1024L),"compact shared cutscene timeline");
+        return new(entry.DisplayName,exact.Index,exact.PhysicalTiming,Array.AsReadOnly(tracks),retained);
+    }
+    public Frame Sample(AuthoredCinematicSegment segment,double elapsed)
+    {
+        ObjectDisposedException.ThrowIf(retention is null,this);
+        if(segment.TimelineStart!=actorClock.StartSeconds||segment.TimelineEnd!=actorClock.EndSeconds)
+            throw new InvalidDataException("Selected occurrence clock changed.");
+        double t=segment.TimelineStart+elapsed;
+        // Stored action intervals (not the curve key envelope); no selection guessed at overlap.
+        var shots=tracks.Where(a=>a.IsShot&&a.Start<=t&&t<a.End).Take(2).ToArray();
+        var markers=tracks.Where(a=>a.IsMarker&&a.Index!=ActorOccurrence&&a.Start<=t&&(t<a.End||a.Start==a.End&&a.Start==t)).Take(8)
+            .Select(a=>$"{a.Label} ({a.Start:0.###}-{a.End:0.###} s)");
+        return new(t,segment.SourceSeconds(elapsed),ActorOccurrence,shots.Length==1?shots[0].Label:shots.Length==0?"No stored shot at this time":"Overlapping shots; runtime choice unresolved",string.Join("; ",markers));
+    }
+    private static string Safe(string? s,string fallback)=>string.IsNullOrWhiteSpace(s)||s.Any(char.IsControl)?fallback:s.Length>128?s[..128]:s;
+    private static string Label(MovieTimelineAction a)=>a.Shot is {} shot
+        ?shot.Shots.Count==1?Safe(shot.Shots[0].Primary.Name,"Unnamed shot"):"Multiple shot entries; runtime choice unresolved"
+        :Safe(a.InvokeFxEvent?.FXEventName??a.CameraSystemEvent?.TagExpressionText??a.ScriptTop?.StringId??a.StoredScriptName,a.NativeClass);
+    private static string Hash(ReadOnlySpan<byte> bytes)=>Convert.ToHexString(SHA256.HashData(bytes)).ToLowerInvariant();
+    public void Dispose()=>Interlocked.Exchange(ref retention,null)?.Dispose();
+}

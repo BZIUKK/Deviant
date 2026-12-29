@@ -227,8 +227,8 @@ public partial class CinematicAnimationLibraryView : UserControl
         var current=++generation;using var own=new CancellationTokenSource();operation=own;UpdateButtons();
         LibraryStatus.Text=export?"Preparing animated FBX…":"Preparing animation preview…";
         try{
-            if(model.IsRigid&&clip.Item is {} item)await r.RunLibraryRigidItemAsync(clip.Action,item,export,own.Token,Window.GetWindow(this),previewStoredSegment:IsCutsceneFirst&&!export);
-            else await r.RunLibraryAuthoredAsync(clip.Action,export,own.Token,previewStoredSegment:IsCutsceneFirst&&!export);
+            if(model.IsRigid&&clip.Item is {} item)await r.RunLibraryRigidItemAsync(clip.Action,item,export,own.Token,Window.GetWindow(this),previewStoredSegment:IsCutsceneFirst&&!export,cutscene:!export&&IsCutsceneFirst?(CutsceneList.SelectedItem as CutsceneChoice)?.Entry:null);
+            else await r.RunLibraryAuthoredAsync(clip.Action,export,own.Token,previewStoredSegment:IsCutsceneFirst&&!export,cutscene:!export&&IsCutsceneFirst?(CutsceneList.SelectedItem as CutsceneChoice)?.Entry:null);
             own.Token.ThrowIfCancellationRequested();if(current==generation)LibraryStatus.Text=r.StatusText;
         }
         catch(OperationCanceledException){if(current==generation)LibraryStatus.Text="Animation operation cancelled.";}

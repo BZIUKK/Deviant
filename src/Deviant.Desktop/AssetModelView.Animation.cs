@@ -19,7 +19,7 @@ public partial class AssetModelView
     /// <summary>Transfers source retention to the preview and starts a qualified clip paused, with the exact owner-only motion preference if proven.</summary>
     public async Task SetAnimationAsync(AssetDescriptor clip, double duration,
         Func<double, bool, CancellationToken, Task<ModelAnimationFrame>> frames,
-        Func<CancellationToken, Task> validateSources, IDisposable retention, CancellationToken token = default,bool ownerMotionOnly=false,AuthoredCinematicSegment? segment=null)
+        Func<CancellationToken, Task> validateSources, IDisposable retention, CancellationToken token = default,bool ownerMotionOnly=false,AuthoredCinematicSegment? segment=null,CinematicTimelinePreview? timeline=null)
     {
         Dispatcher.VerifyAccess(); ArgumentNullException.ThrowIfNull(clip); ArgumentNullException.ThrowIfNull(frames);
         ArgumentNullException.ThrowIfNull(validateSources); ArgumentNullException.ThrowIfNull(retention);
@@ -52,9 +52,10 @@ public partial class AssetModelView
                 await validateSources(cancellation);
                 using var frame = await frames(seconds, inPlace, cancellation);
                 if (frame.Revision != selected.Revision) throw new InvalidDataException("AnimationPreviewFrameMismatch");
-                await ModelViewport.UpdatePoseAsync(new(frame.Revision, ++animationFrameSequence, frame.Primitives), cancellation);
+                cancellation.ThrowIfCancellationRequested();
+                if(!await ModelViewport.UpdatePoseAsync(new(frame.Revision, ++animationFrameSequence, frame.Primitives), cancellation))throw new OperationCanceledException(cancellation);
                 await validateSources(cancellation);
-            },ownerMotionOnly,segment);
+            },ownerMotionOnly,segment,timeline);
             token.ThrowIfCancellationRequested();
             if (request != animationGeneration || !ReferenceEquals(snapshot, selected)) throw new OperationCanceledException(token);
         }

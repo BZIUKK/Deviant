@@ -31,6 +31,15 @@ class Program
     var restore=typeof(AnimationPlaybackView).GetMethod("RestorePausedPositionAsync",System.Reflection.BindingFlags.Instance|System.Reflection.BindingFlags.NonPublic)!;
     await (Task)restore.Invoke(playback,[segment.Duration*.25])!;
     if(MathF.Abs(samples[^1]-1.5f)>1e-6f||!label.Text.Contains("10.5"))throw new Exception("Paused segment playhead restore lost timing.");
+    var started=new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);var release=new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+    var published=new List<double>();
+    await playback.SetClipAsync(segment.Duration,async(elapsed,_,ct)=>{if(elapsed>1.5){started.TrySetResult();await release.Task;}ct.ThrowIfCancellationRequested();published.Add(elapsed);},storedSegment:segment);
+    slider.Value=1.9;await started.Task.WaitAsync(TimeSpan.FromSeconds(5));
+    slider.Value=.25;release.TrySetResult();
+    for(int i=0;i<100&&published.LastOrDefault()!=.25;i++)await Task.Delay(10);
+    await dispatcher.InvokeAsync(()=>{},DispatcherPriority.Background);
+    if(published.Contains(1.9)||published.LastOrDefault()!=.25||!label.Text.Contains("10.25"))throw new Exception("Late forward seek published over backward seek.");
+    Console.WriteLine("PASS delayed forward seek invalidated; backward pose/time published together.");
     await playback.SetClipAsync(10,(_,_,_)=>Task.CompletedTask);
     if(slider.Maximum!=10||label.Text.Contains("Cutscene")||label.ToolTip is not null)throw new Exception("Ordinary clip failed to restore full-source mode.");
     try{await playback.SetClipAsync(segment.Duration,(_,_,ct)=>Task.FromException(new OperationCanceledException(ct)),storedSegment:segment);throw new Exception("Cancel ignored.");}catch(OperationCanceledException){}
@@ -296,6 +305,13 @@ class Program
           var segment=spec.Bind(inline.Samples.Timing);selectedSkinnedSegment=segment is not null;
           if(request.Action.Script.Ordinal==232195&&request.Action.ActionStart is 263182 or 280535 or 95699&&segment is null)
              throw new Exception("Previously verified exact skinned segment refused at actual request handoff.");
+          if(segment is not null){
+            if(!ReferenceEquals(request.Cutscene,selectedCut.Entry))throw new Exception("Exact cutscene timeline request identity lost.");
+            using var timeline=await CinematicTimelinePreview.OpenAsync(snapshot,request.Cutscene!,request.Action,budget,token);
+            var frame=timeline.Sample(segment,segment.Duration*.5);
+            if(frame.SourceSeconds!=segment.SourceSeconds(segment.Duration*.5)||frame.TimelineSeconds!=segment.TimelineStart+segment.Duration*.5)throw new Exception("Shared timeline clock diverged from actor sample.");
+            Console.WriteLine($"PASS exact shared actor occurrence {frame.ActorOccurrence}, t={frame.TimelineSeconds:R}, source={frame.SourceSeconds:R}, shot={frame.Shot}.");
+          }
           if(segment is not null)Console.WriteLine($"Actual selected skinned occurrence {request.Action.Script.Ordinal}:{request.Action.ActionStart} cutscene {segment.TimelineStart:R}..{segment.TimelineEnd:R}s, source {segment.SourceSeconds(0):R}..{segment.SourceSeconds(segment.Duration):R}s.");
       }
       cutCalls++;
@@ -306,6 +322,47 @@ class Program
     export.RaiseEvent(new RoutedEventArgs(Button.ClickEvent));while(library.IsProcessing)await Task.Delay(20);
     if(cutCalls!=2)throw new Exception("Cutscene exact original occurrence provider handoff failed: "+library.ActivityStatus);
     Console.WriteLine($"PASS actual cutscene {selectedCut.Entry.DisplayName} {selectedCut.Entry.QualifiedActions}/{selectedCut.Entry.DeclaredActions}, {occurrence.DisplayName}, exact model {candidateChoice.DisplayLabel}; preview/export preserved original action, not model-first dedup representative.");
+    var funFair=cutEntries.Single(e=>e.Script.Ordinal==232613&&e.StoredName=="LookForFunFair"&&e.ListStart==16919&&e.ListEnd==60241&&e.Complete);
+    var fairBytes=await new ArchiveResourceResolver(snapshot).ReadAsync(funFair.Script,0,checked((int)snapshot.Records[(int)funFair.Script.Ordinal].StoredSize));
+    var fairDoc=new Deviant.Formats.Narrative.MovieTimelineReader().DecodePrefix(4288,fairBytes,funFair.ListStart,funFair.ListEnd);
+    var cutTime=fairDoc.Actions[17].PhysicalTiming.EndSeconds!.Value;
+    if(Math.Abs(cutTime-3.5666665)>1e-5||fairDoc.Actions[17].Shot!.Shots.Single().Primary.Curves.SelectMany(c=>c.Keys).Max(k=>k.PositionTime)<4.13f)throw new Exception("Actual first cut or outgoing curve roll changed.");
+    var testedSides=new HashSet<string>();
+    foreach(var candidate in funFair.ExactIndexedAnimations.Where(a=>AuthoredCinematicClipRequest.CanAttempt(cutRegistry.ForAction(a),cutCompatibility.ForAction(a,cutRegistry))))
+    {
+      var act=fairDoc.Actions.Single(a=>a.StartOffset==candidate.ActionStart);var physical=act.PhysicalTiming;
+      if(physical.StartSeconds is not double begin||physical.EndSeconds is not double end||end<=begin)continue;
+      const double epsilon=.001;
+      var times=new[]{(Time:cutTime-epsilon,Expected:"MARCHE2"),(Time:cutTime+epsilon,Expected:"2 SHOT")}.Where(t=>t.Time>=begin&&t.Time<=end&&!testedSides.Contains(t.Expected)).ToArray();
+      if(times.Length==0)continue;
+      var request=AuthoredCinematicClipRequest.Create(snapshot,cutIndex,cutRegistry,cutCompatibility,candidate,true,funFair);
+      var spec=await request.RevalidateAsync(snapshot,budget);if(spec is null)continue;
+      using var inline=await NativeInlineAnimationClipSession.OpenAsync(snapshot,request.Clip,request.Action.RawClip.Id,budget);
+      var segment=spec.Bind(inline.Samples.Timing);if(segment is null)continue;
+      using var context=await CinematicTimelinePreview.OpenAsync(snapshot,funFair,candidate,budget);
+      cutsceneList.SelectedItem=await FindCutscene(funFair);animSearch.Text=candidate.StoredActionName!;
+      animationBox.SelectedItem=animationBox.Items.Cast<CinematicAnimationLibraryView.CutsceneActionChoice>().Single(x=>ReferenceEquals(x.Action,candidate));
+      var pair=cutCompatibility.ForAction(candidate,cutRegistry)!.Pair;
+      var fairModel=library.ModelChoices.SingleOrDefault(m=>!m.IsRigid&&m.Catalog==pair.Catalog&&m.Container==pair.Container&&m.RigId==pair.RigId);
+      if(fairModel is null)throw new Exception("FunFair exact qualified model not selectable.");
+      cutsceneModels.SelectedItem=cutsceneModels.Items.Cast<CinematicAnimationLibraryView.CutsceneModelChoice>().Single(c=>ReferenceEquals(c.Model,fairModel));
+      bool verifiedHandoff=false;
+      view.ScriptRoles.AuthoredClipProvider=async(actual,exporting,ct)=>{
+        if(exporting||!ReferenceEquals(actual.Cutscene,funFair)||!ReferenceEquals(actual.Action,candidate))throw new Exception("FunFair UI selected another occurrence.");
+        var actualSpec=await actual.RevalidateAsync(snapshot,budget,ct);if(actualSpec?.Bind(inline.Samples.Timing) is not {} actualSegment)throw new Exception("FunFair selected segment not qualified.");
+        await using var playback=new AnimationPlaybackView();var uiClock=(TextBlock)playback.FindName("TimeText");var uiTimeline=(TextBlock)playback.FindName("TimelineText");
+        var storedContext=await CinematicTimelinePreview.OpenAsync(snapshot,funFair,actual.Action,budget,ct);
+        float sampled=-1;await playback.SetClipAsync(actualSegment.Duration,(t,_,token)=>{token.ThrowIfCancellationRequested();sampled=actualSegment.SourceSeconds(t);return Task.CompletedTask;},storedSegment:actualSegment,storedTimeline:storedContext);
+        var slider=(Slider)playback.FindName("PositionSlider");
+        foreach(var t in times){slider.Value=t.Time-begin;await dispatcher.InvokeAsync(()=>{},DispatcherPriority.Background);if(!uiTimeline.Text.Contains(t.Expected)||!uiClock.Text.Contains("source")||sampled!=actualSegment.SourceSeconds(t.Time-begin))throw new Exception("FunFair UI shot, pose request and time publication diverged.");}
+        verifiedHandoff=true;
+      };
+      if(!preview.IsEnabled)throw new Exception("FunFair exact occurrence preview unavailable in real controls.");
+      preview.RaiseEvent(new RoutedEventArgs(Button.ClickEvent));while(library.IsProcessing)await Task.Delay(20);if(!verifiedHandoff)throw new Exception("FunFair preview handoff not verified: "+library.ActivityStatus);
+      foreach(var t in times){var f=context.Sample(segment,t.Time-begin);if(f.Shot!=t.Expected||f.ActorOccurrence!=act.Index||f.SourceSeconds!=segment.SourceSeconds(t.Time-begin))throw new Exception($"Exact cut boundary mismatched {f.Shot} expected {t.Expected}.");testedSides.Add(t.Expected);Console.WriteLine($"PASS FunFair actual overlapping action {act.Index}, movie {f.TimelineSeconds:R}, source {f.SourceSeconds:R}, stored shot {f.Shot}");}
+      if(testedSides.Count==2)break;
+    }
+    if(testedSides.Count!=2)throw new Exception("No verified isolated actor occurrence on one or both sides of actual first FunFair cut: "+string.Join(",",testedSides));
     // Exact Broom action, not a substituted rigid candidate. Existing presenter receives
     // a genuine fully opened product session; the existing Window remains unshown.
     var broomCut=cutEntries.SelectMany(e=>e.ExactIndexedAnimations.Select(a=>(Entry:e,Action:a)))
@@ -331,7 +388,8 @@ class Program
            if(segment.Duration!=11.1||segment.TimelineStart!=0||segment.TimelineEnd!=11.1)throw new Exception("Broom selected interval changed.");
            using(var inputs=await session.CreateFbxInputsAsync(token:token))
              if(inputs.Animation.DurationSeconds!=session.Duration||inputs.Animation.DurationSeconds<=segment.Duration)throw new Exception("Segment preview's strict export input was trimmed.");
-           using var window=new RigidItemPreviewWindow(session);
+           using var broomTimeline=await CinematicTimelinePreview.OpenAsync(snapshot,broomCut.Entry,broomCut.Action,budget,token);
+           using var window=new RigidItemPreviewWindow(session,broomTimeline);
            System.Numerics.Matrix4x4[]? initial=null;int moving=0;
            foreach(double elapsed in new[]{0d,5.55d,11.1d})
            {

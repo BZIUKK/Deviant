@@ -10,16 +10,17 @@ public partial class AnimationPlaybackView : UserControl, IAsyncDisposable
     private AnimationPlaybackController? controller;
     private bool refreshing,ownerMotionOnly;
     private AuthoredCinematicSegment? segment;
+    private CinematicTimelinePreview? timeline;
     private bool? explicitInPlace;
     private long generation;
     public AnimationPlaybackView() { InitializeComponent(); IsVisibleChanged += VisibilityChanged; }
     public event EventHandler<Exception>? PlaybackFailed;
-    public async Task SetClipAsync(double duration, Func<double, bool, CancellationToken, Task> update,bool ownerOnly=false,AuthoredCinematicSegment? storedSegment=null)
+    public async Task SetClipAsync(double duration, Func<double, bool, CancellationToken, Task> update,bool ownerOnly=false,AuthoredCinematicSegment? storedSegment=null,CinematicTimelinePreview? storedTimeline=null)
     {
         long request = ++generation;
         await ClearCoreAsync();
-        if (request != generation) return;
-        ownerMotionOnly=ownerOnly;segment=storedSegment;
+        if (request != generation) {storedTimeline?.Dispose();return;}
+        ownerMotionOnly=ownerOnly;segment=storedSegment;timeline=storedTimeline;
         // No controller is attached while applying an automatic default.
         InPlaceToggle.IsChecked=explicitInPlace??!ownerMotionOnly;
         RefreshOwnerMotionHint();
@@ -47,10 +48,18 @@ public partial class AnimationPlaybackView : UserControl, IAsyncDisposable
         if (controller is null) return; refreshing = true;
         try
         {
-            PositionSlider.Value = controller.Position; PlayButton.Content = controller.IsPlaying ? "Pause" : "Play";
+            if(!controller.FramePending)PositionSlider.Value = controller.PublishedPosition; PlayButton.Content = controller.IsPlaying ? "Pause" : "Play";
             TimeText.Text = segment is {} s
-                ? $"Cutscene {s.TimelineStart+controller.Position:0.###} / {s.TimelineEnd:0.###} s (source {s.SourceSeconds(controller.Position):0.###} s)"
-                : $"{TimeSpan.FromSeconds(controller.Position):m\\:ss} / {TimeSpan.FromSeconds(controller.Duration):m\\:ss}";
+                ? $"Cutscene {s.TimelineStart+controller.PublishedPosition:0.###} / {s.TimelineEnd:0.###} s (source {s.SourceSeconds(controller.PublishedPosition):0.###} s)"
+                : $"{TimeSpan.FromSeconds(controller.PublishedPosition):m\\:ss} / {TimeSpan.FromSeconds(controller.Duration):m\\:ss}";
+            TimelineText.Visibility=segment is null?Visibility.Collapsed:Visibility.Visible;
+            if(controller.FramePending&&segment is not null){TimeText.Text="Updating preview...";TimelineText.Text="Seeking stored action; pose not yet published.";}
+            else if(timeline is {} context&&segment is {} aligned)
+            {
+                var frame=context.Sample(aligned,controller.PublishedPosition);
+                TimelineText.Text=$"{context.Name} | {frame.Shot}"+(frame.Markers.Length==0?"":$"\n{frame.Markers}")+"\nNominal stored timing; placement and runtime choices unresolved.";
+            }
+            else if(segment is not null)TimelineText.Text="Shared timeline unavailable; isolated animation timing only.";
             TimeText.ToolTip=segment is null?null:"Stored forward segment on one isolated model; scene placement/synchronization unverified. Export is the full source clip.";
         }
         finally { refreshing = false; }
@@ -94,7 +103,7 @@ public partial class AnimationPlaybackView : UserControl, IAsyncDisposable
         var previous = controller; controller = null;
         if (previous is not null) { previous.Changed -= PlaybackChanged; previous.Failed -= Failed; await previous.DisposeAsync(); }
         if (controller is not null) return;
-        ownerMotionOnly=false;segment=null;TimeText.ToolTip=null;RefreshOwnerMotionHint();
+        ownerMotionOnly=false;segment=null;timeline?.Dispose();timeline=null;TimelineText.Visibility=Visibility.Collapsed;TimeText.ToolTip=null;RefreshOwnerMotionHint();
         refreshing = true;
         try { PositionSlider.IsEnabled = PlayButton.IsEnabled = false; PositionSlider.Value = 0; PlayButton.Content = "Play"; TimeText.Text = "0:00 / 0:00"; }
         finally { refreshing = false; }

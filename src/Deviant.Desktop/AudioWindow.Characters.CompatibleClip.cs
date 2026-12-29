@@ -61,7 +61,7 @@ public partial class AudioWindow
         using var snapshotLease=preview.AcquireLease();
         var mesh=preview.Meshes.Values.Single(m=>m.Identity==detail.MeshDataIdentity&&m.GroupIndex==detail.GroupIndex);
         CompatibleArchiveClipSession? clip=null;
-        bool animationAttached=false;
+        bool animationAttached=false;CinematicTimelinePreview? timeline=null;
         try
         {
             clip=await Task.Run(()=>CompatibleArchiveClipSession.OpenAsync(owner.Snapshot,binding,mesh,selector,budget,token),token);
@@ -74,13 +74,16 @@ public partial class AudioWindow
             if(authored is not null&&(retained.Descriptor.Identity!=authored.Clip||retained.Binding.SkeletonIdentity!=authored.SourceRig||!exact.TopLevelInline||exact.InlineSha256 is null))
                 throw new InvalidDataException("The resolved inline clip or rig does not match the authored variant.");
             // SetAnimationAsync takes ownership even on failure; no stale clip state until it returns.
-            clip=null;
             var display=authored is not null?retained.Descriptor with{Label=authored.DisplayName}:assignment is null?retained.Descriptor:retained.Descriptor with{Label=assignment.DisplayName};
             var segment=authored?.PreviewStoredSegment==true?segmentSpec?.Bind(retained.Binding.Timing):null;
+            if(segment is not null&&authored?.Cutscene is {} entry)
+                timeline=await Task.Run(()=>CinematicTimelinePreview.TryOpenAsync(owner.Snapshot,entry,authored.Action,budget,token),token);
+            clip=null;
             await modelView.SetAnimationAsync(display,segment?.Duration??retained.Binding.Timing.Duration,
                 (seconds,inPlace,cancellation)=>Task.Run(()=>retained.CreateFrame(segment?.SourceSeconds(seconds)??(float)seconds,inPlace,cancellation),cancellation),
                 ct=>{VerifyCharacterPoseSelection(owner,navigation,model,binding,detail,ct);retained.EnsureUnchanged();return Task.CompletedTask;},
-                retained,token,ownerMotionOnly:retained.OwnerOnlyMotionWitnessSeconds is not null,segment:segment);
+                retained,token,ownerMotionOnly:retained.OwnerOnlyMotionWitnessSeconds is not null,segment:segment,timeline:timeline);
+            timeline=null;
             animationAttached=true;
             VerifyCharacterPoseSelection(owner,navigation,model,binding,detail,token);
             compatibleClipSelection=new(model,binding,detail,exact,assignment,authored,segment is null?null:segmentSpec);
@@ -96,7 +99,7 @@ public partial class AudioWindow
                 await modelView.ClearAnimationAsync();
             throw;
         }
-        finally { clip?.Dispose(); }
+        finally { clip?.Dispose();timeline?.Dispose(); }
     }
 
     private static Task<T> RunCompatibleClipSamplingAsync<T>(Func<CancellationToken,Task<T>> sample,CancellationToken token) =>

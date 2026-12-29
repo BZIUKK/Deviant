@@ -13,5 +13,6 @@
   <TextBlock x:Name="OwnerMotionHint" Visibility="Collapsed" TextWrapping="Wrap" Margin="0,0,0,6"/>
   <Slider x:Name="PositionSlider" Minimum="0" Maximum="1" ValueChanged="PositionChanged" IsEnabled="False" AutomationProperties.Name="Animation position" />
   <TextBlock x:Name="TimeText" Text="0:00 / 0:00" HorizontalAlignment="Right" Margin="0,3,0,0" />
+   <TextBlock x:Name="TimelineText" Visibility="Collapsed" TextWrapping="Wrap" Margin="0,6,0,0"/>
  </StackPanel>
 </UserControl>

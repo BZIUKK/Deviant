@@ -14,6 +14,9 @@ internal sealed class AnimationPlaybackController : IAsyncDisposable
     private long seekGeneration;
     private bool resumeAfterSeek;
     private Task? frameTask;
+    private CancellationTokenSource? frameCancellation;
+    public double PublishedPosition { get; private set; }
+    public bool FramePending {get;private set;}
     private double baseSeconds, startedSeconds;
     private bool disposed;
     public AnimationPlaybackController(Dispatcher dispatcher, double duration,
@@ -46,11 +49,13 @@ internal sealed class AnimationPlaybackController : IAsyncDisposable
         ObjectDisposedException.ThrowIf(disposed, this);
         if (!double.IsFinite(seconds)) throw new ArgumentOutOfRangeException(nameof(seconds));
         resumeAfterSeek |= IsPlaying; PauseClock(); baseSeconds = Math.Clamp(seconds, 0, Duration);
-        long requested = ++seekGeneration;
+        long requested = ++seekGeneration; frameCancellation?.Cancel(); FramePending=true;Changed?.Invoke(this,EventArgs.Empty);
         await updateGate.WaitAsync(lifetime.Token);
-        try { if (requested == seekGeneration) await RunFrameAsync(baseSeconds); }
+        try { if (requested == seekGeneration) await RunFrameAsync(baseSeconds,requested); }
+        catch { if(requested==seekGeneration){FramePending=false;Changed?.Invoke(this,EventArgs.Empty);} throw; }
         finally { updateGate.Release(); }
         if (requested != seekGeneration || disposed) return;
+        FramePending=false;
         bool resume = resumeAfterSeek; resumeAfterSeek = false;
         if (resume) Play(); Changed?.Invoke(this, EventArgs.Empty);
     }
@@ -63,15 +68,19 @@ internal sealed class AnimationPlaybackController : IAsyncDisposable
     {
         if (disposed || !IsPlaying || frameTask is { IsCompleted: false } || !updateGate.Wait(0)) return;
         double time = CurrentTime();
-        try { await RunFrameAsync(time); if (!Loop && time >= Duration) Pause(); Changed?.Invoke(this, EventArgs.Empty); }
-        catch (OperationCanceledException) when (lifetime.IsCancellationRequested) { }
-        catch (Exception error) { Pause(); Failed?.Invoke(this, error); }
+        long requested=seekGeneration;
+        try { await RunFrameAsync(time,requested); if(requested==seekGeneration){FramePending=false;if (!Loop && time >= Duration) Pause(); Changed?.Invoke(this, EventArgs.Empty);} }
+        catch (OperationCanceledException) when (lifetime.IsCancellationRequested||requested!=seekGeneration) { }
+        catch (Exception error) { if(requested==seekGeneration){FramePending=false;Pause(); Failed?.Invoke(this, error);} }
         finally { updateGate.Release(); }
     }
-    private async Task RunFrameAsync(double time)
+    private async Task RunFrameAsync(double time,long requested)
     {
-        var task = update(time, InPlace, lifetime.Token); frameTask = task;
-        try { await task; } finally { if (ReferenceEquals(frameTask, task)) frameTask = null; }
+        using var own=CancellationTokenSource.CreateLinkedTokenSource(lifetime.Token);frameCancellation=own;
+        Task? task=null;
+        try {task=update(time,InPlace,own.Token);frameTask=task; await task;own.Token.ThrowIfCancellationRequested();if(requested==seekGeneration)PublishedPosition=time; }
+        catch(OperationCanceledException) when(!lifetime.IsCancellationRequested&&requested!=seekGeneration){}
+        finally {if(ReferenceEquals(frameTask,task))frameTask=null;if(ReferenceEquals(frameCancellation,own))frameCancellation=null;}
     }
     public async ValueTask DisposeAsync()
     {

@@ -62,7 +62,7 @@ public partial class MovieActorRoleView
     /// <summary>Optional presenter for a host or headless fixture. The exact native session
     /// is always opened first; the presenter cannot substitute a different model or clip.</summary>
     public Func<NativeRigidItemAnimationSession,bool,CancellationToken,Task>? LibraryRigidItemPresenter{get;set;}
-    public async Task RunLibraryRigidItemAsync(CinematicActionReference action,CinematicStoredItemLink item,bool export,CancellationToken token=default,Window? owner=null,bool previewStoredSegment=false)
+    public async Task RunLibraryRigidItemAsync(CinematicActionReference action,CinematicStoredItemLink item,bool export,CancellationToken token=default,Window? owner=null,bool previewStoredSegment=false,CinematicCutsceneEntry? cutscene=null)
     {
         NativeRigidItemAnimationSession? session=null;long current=generation;bool presentationOwned=false;
         try
@@ -83,7 +83,8 @@ public partial class MovieActorRoleView
             }
             else
             {
-                using var window=new RigidItemPreviewWindow(session);if(owner is not null)window.Owner=owner;session=null;
+                using var context= cutscene is not null&&session.PreviewSegment is not null&&snapshot is {} src&&budget is {} memory&&bulkIndex is {} idx&&idx.Cutscenes.Any(e=>ReferenceEquals(e,cutscene))?await Task.Run(()=>CinematicTimelinePreview.TryOpenAsync(src,cutscene,action,memory,token),token):null;
+                using var window=new RigidItemPreviewWindow(session,context);if(owner is not null)window.Owner=owner;session=null;
                 window.ProcessingChanged+=(_,_)=>itemWindowProcessing=window.IsProcessing;
                 window.ShowDialog();
             }

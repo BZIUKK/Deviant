@@ -17,6 +17,7 @@ namespace Deviant.Desktop;
 public sealed class RigidItemPreviewWindow : Window,IDisposable
 {
     private readonly NativeRigidItemAnimationSession session;
+    private readonly CinematicTimelinePreview? timeline;
     private readonly List<(string Key,GeometryModel3D Model)> models=[];
     private readonly DispatcherTimer timer=new(){Interval=TimeSpan.FromMilliseconds(1000d/30)};
     private readonly Stopwatch watch=new();
@@ -36,9 +37,9 @@ public sealed class RigidItemPreviewWindow : Window,IDisposable
     public double Position=>time.Value;
     private double PreviewDuration=>session.PreviewSegment?.Duration??session.Duration;
     private double SampleTime(double elapsed)=>session.PreviewSegment?.SourceSeconds(elapsed)??elapsed;
-    public RigidItemPreviewWindow(NativeRigidItemAnimationSession source)
+    public RigidItemPreviewWindow(NativeRigidItemAnimationSession source,CinematicTimelinePreview? timeline=null)
     {
-        session=source??throw new ArgumentNullException(nameof(source));
+        session=source??throw new ArgumentNullException(nameof(source));this.timeline=timeline;
         Title=$"Rigid item animation — {source.StoredLabel}";Width=1050;Height=690;MinWidth=680;MinHeight=460;
         WindowStartupLocation=WindowStartupLocation.CenterOwner;ThemePalette.ApplyWindow(this);
         var panel=new DockPanel{Margin=new Thickness(12)};panel.SetResourceReference(Panel.BackgroundProperty,"WindowBackground");Content=panel;
@@ -110,6 +111,7 @@ public sealed class RigidItemPreviewWindow : Window,IDisposable
         string clock=session.PreviewSegment is {} segment
             ?$"Cutscene {segment.TimelineStart+elapsed:0.###} / {segment.TimelineEnd:0.###} s (source {sourceTime:0.###} s)"
             :$"{time.Value:F2} / {session.Duration:F2} s";
+        if(timeline is {} context&&session.PreviewSegment is {} aligned){var sample=context.Sample(aligned,elapsed);clock+=$" | {context.Name} | {sample.Shot} | {sample.Markers}";}
         status.Text=$"{clock} • {models.Count} mesh primitives • native root ({world[0].M41:F3}, {world[0].M42:F3}, {world[0].M43:F3})";
     }
     private void FitCamera()
