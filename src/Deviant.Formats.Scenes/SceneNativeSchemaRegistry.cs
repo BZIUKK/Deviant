@@ -4,7 +4,7 @@ using Deviant.Assets;
 
 namespace Deviant.Formats.Scenes;
 
-public enum SceneComponentFieldDecoder { None,ParticleEmitter,TransformFlag,ParticleEmitterProfile }
+public enum SceneComponentFieldDecoder { None,ParticleEmitter,TransformFlag,ParticleEmitterProfile,LightProfile }
 public enum SceneSchemaCapability { RawMetadata,GenericPrefix,TypedFields }
 public sealed record SceneNativeClassLayer(string Tag,uint Version)
 {
@@ -30,10 +30,15 @@ public static class SceneNativeSchemaRegistry
         [(2207,"COM_CONT:6/LOADCONT:2/ENTITY  :7/ENTCATLG:2",4)]="ENTCATLG v2 (name/catalog pair)",
         [(2202,"SCN_GLBL:17",1)]="SCN_GLBL v17 (typed references, raw payload)",
         [(2193,"FX_EVNT_:3",1)]="FX_EVNT v3 (event records and opaque bytecode)",
+        [(2048,"COM_CONT:6/LOADCONT:2/ENTITY  :7/LIGHTABC:25/SPTLIGHT:33",5)]="LIGHTABC v25 / SPTLIGHT v33 (stored light fields)",
+        [(2049,"COM_CONT:6/LOADCONT:2/ENTITY  :7/LIGHTABC:25/PTLIGHT_:28",5)]="LIGHTABC v25 / PTLIGHT v28 (stored light fields)",
+        [(2050,"COM_CONT:6/LOADCONT:2/ENTITY  :7/LIGHTABC:25/DIRLIGHT:30",5)]="LIGHTABC v25 / DIRLIGHT v30 (stored light fields)",
+        [(2178,"COM_CONT:6/LOADCONT:2/ENTITY  :7/LIGHTABC:25/PRJLIGHT:8",5)]="LIGHTABC v25 / PRJLIGHT v8 (stored light fields)",
         [(2211,"COM_CONT:6/LOADCONT:2/ENTITY  :7/IBLLIGHT:13",4)]="IBLLIGHT v13 (existing texture/light projection)"
     };
     public static SceneComponentFieldDecoder ComponentDecoder(uint nativeType,string serializedTag,uint version,uint classes)
     {
+        if(classes==5&&serializedTag=="LIGHTABC"&&version==25&&SceneLightReader.IsLightType(nativeType))return SceneComponentFieldDecoder.LightProfile;
         if(classes!=4||!Typed.ContainsKey((nativeType,$"COM_CONT:6/LOADCONT:2/ENTITY  :7/{serializedTag}:{version}",(int)classes)))return SceneComponentFieldDecoder.None;
         return nativeType switch{2220=>SceneComponentFieldDecoder.ParticleEmitter,2064=>SceneComponentFieldDecoder.TransformFlag,2019=>SceneComponentFieldDecoder.ParticleEmitterProfile,_=>SceneComponentFieldDecoder.None};
     }
@@ -64,7 +69,13 @@ public static class SceneNativeSchemaRegistry
                 if(classes>=3&&pos<=payloadLength-12&&Layer(await Exact(pos,12).ConfigureAwait(false)) is {} third)
                 {
                     chain.Add(third);
-                    if(third==new SceneNativeClassLayer("ENTITY  ",7)&&classes>=4&&pos<=payloadLength-61&&Layer(await Exact(pos+49,12).ConfigureAwait(false)) is {} fourth)chain.Add(fourth);
+                    if(third==new SceneNativeClassLayer("ENTITY  ",7)&&classes>=4&&pos<=payloadLength-61&&Layer(await Exact(pos+49,12).ConfigureAwait(false)) is {} fourth)
+                    {
+                        chain.Add(fourth);
+                        if(classes==5&&fourth==new SceneNativeClassLayer("LIGHTABC",25)&&SceneLightReader.IsLightType(nativeType)&&
+                            await SceneLightReader.LocateSubclassAsync(payloadOffset+pos+61,payloadLength-pos-61,read,token).ConfigureAwait(false) is {} relative&&
+                            Layer(await Exact(pos+61+relative,12).ConfigureAwait(false)) is {} fifth)chain.Add(fifth);
+                    }
                 }
             }
         }

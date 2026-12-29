@@ -8,7 +8,7 @@ namespace Deviant.Desktop;
 
 public sealed record SceneComponentCardRow(SceneComponentCard Card)
 {
-    public string Label => $"{Card.NativeClassTag?.TrimEnd() ?? "Native entity"}" +
+    public string Label => Card.LightProfile is {} light?$"{light.SubclassTag} v{light.SubclassVersion} (LIGHTABC v25) ({Card.NativeType}/{Card.NativeId})":$"{Card.NativeClassTag?.TrimEnd() ?? "Native entity"}" +
         (Card.NativeClassVersion is { } version ? $" v{version}" : "") + $"  ({Card.NativeType}/{Card.NativeId})";
     public override string ToString() => Label;
 }
@@ -104,6 +104,14 @@ public partial class SceneView
         {
             var preview = card.UnknownBytes.Span[..Math.Min(32,card.UnknownBytes.Length)];
             text.AppendLine(Convert.ToHexString(preview) + (preview.Length < card.UnknownBytes.Length ? " …" : ""));
+        }
+        if(card.LightProfile is {} light)
+        {
+            text.AppendLine().AppendLine($"Stored light {light.Name} · {light.SubclassTag} v{light.SubclassVersion} ({(light.SubclassQualified?"qualified":"raw subclass")})");
+            text.AppendLine($"Base {light.BaseExtent.Offset}+{light.BaseExtent.Length}; subclass {light.SubclassExtent.Offset}+{light.SubclassExtent.Length}; exact name {light.NameExtent.Offset}+{light.NameExtent.Length}");
+            text.AppendLine("Stored light fields; units and rendered appearance not inferred:");
+            foreach(var field in light.Fields.Take(160))text.AppendLine($"{field.Name}: {(field.Float is {} f?f.ToString("G9",System.Globalization.CultureInfo.InvariantCulture):$"0x{field.Raw:X}")} (raw 0x{field.Raw:X8}) @ {field.Extent.Offset}");
+            text.AppendLine($"Stored reference: {light.Reference.Type}/{light.Reference.Id} @ {light.Reference.Extent.Offset}; unknown bytes {light.UnknownExtent.Offset}+{light.UnknownExtent.Length}");
         }
         foreach(var related in card.ParticleProfiles)
         {

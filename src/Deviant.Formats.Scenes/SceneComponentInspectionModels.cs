@@ -15,4 +15,5 @@ public sealed record SceneComponentCard(ResourceIdentity Identity, SourceRevisio
     DecodedExtent UnknownExtent, ReadOnlyMemory<byte> UnknownBytes, IReadOnlyList<string> Diagnostics)
 {
     public IReadOnlyList<SceneParticleRelatedProfile> ParticleProfiles{get;init;}=[];
+    public SceneLightProfile? LightProfile{get;init;}
 }
