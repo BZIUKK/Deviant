@@ -11,6 +11,13 @@ public partial class SceneView
     private Task eventTask=Task.CompletedTask;
     private bool sceneEventsActive;
     private string eventDetailsBase="";
+    private const int ComponentEventPageSize=64;
+    private IReadOnlyList<SceneEventNodeLink> componentEventLinks=[];
+    private int componentEventOffset;
+    private sealed record ComponentEventLinkRow(SceneEventNodeLink Value)
+    {
+        public string Label=>$"{Value.Row.Event.Name}  ->  {Value.Target.Reference.Type}/{Value.Target.Reference.Id} (FX {Value.Row.Frame.NativeId})";
+    }
     public SceneEventInspection? CurrentEvents=>eventInspection;
     private sealed record EventRow(SceneEventInspectionRow Value){public string Label=>$"{Value.Event.Name} · {Value.Targets.Count} refs · {Value.Frame.NativeId}";}
     private sealed record EventTargetRow(SceneEventTarget Value){public string Label=>$"{Value.Reference.Type}/{Value.Reference.Id}: {Value.Resolution.Status}; NODE {Value.NodeResolution.Status}";}
@@ -30,16 +37,17 @@ public partial class SceneView
             var value=await Task.Run(()=>SceneEventInspector.Read(doc,own.Token),own.Token);own.Token.ThrowIfCancellationRequested();
             if(!ReferenceEquals(section?.Result.Value,doc)||doc.Revision!=session?.Revision)return;
             eventInspection=value;eventDocument=doc;SceneEventRows.ItemsSource=value.Events.Select(e=>new EventRow(e)).ToArray();
+            RefreshComponentEventLinks();
             SceneEventStatus.Text=$"{value.Events.Count} stored events in {value.Frames.Count} exact FX_EVNT v3 frames. {value.Diagnostics.Count} unqualified frames/findings. Event origin is nonspatial; select a target to navigate. Bytecode is not executed."+(value.Diagnostics.Count>0?"\n"+string.Join("\n",value.Diagnostics.Take(4)):"");
         }
         catch(OperationCanceledException){SceneEventStatus.Text="Scene event read cancelled.";}
         catch(Exception error){SceneEventStatus.Text=$"Scene events unavailable: {error.Message}";}
-        finally{sceneEventsActive=false;UpdateEventButtons();UpdateLoadingProgress();}
+        finally{sceneEventsActive=false;UpdateEventButtons();UpdateLoadingProgress();RefreshComponentEventLinks();}
     }
     private async Task CancelSceneEventsAsync(){eventCancellation?.Cancel();try{await eventTask;}catch(OperationCanceledException){}}
     private void ClearSceneEvents()
     {
-        eventCancellation?.Cancel();eventDocument=null;eventInspection=null;if(SceneEventRows is null)return;
+        eventCancellation?.Cancel();eventDocument=null;eventInspection=null;RefreshComponentEventLinks();if(SceneEventRows is null)return;
         SceneEventRows.ItemsSource=null;SceneEventTargets.ItemsSource=null;SceneEventDetails.Text=eventDetailsBase="";SceneEventStatus.Text="Load a scene to inspect its stored events.";UpdateEventButtons();
     }
     private void UpdateEventButtons()
@@ -48,6 +56,73 @@ public partial class SceneView
         if(InspectEventBytecodeButton is not null)InspectEventBytecodeButton.IsEnabled=!sceneEventsActive&&SceneEventRows.SelectedItem is EventRow&&ReferenceEquals(section?.Result.Value,eventDocument);
         ReadSceneEventsButton.IsEnabled=section?.Result.Value is not null&&!sceneEventsActive&&eventInspection is null;
         CancelSceneEventsButton.IsEnabled=sceneEventsActive;OpenEventTargetButton.IsEnabled=SceneEventTargets.SelectedItem is EventTargetRow row&&CanOpenEventTarget(row.Value);
+        UpdateComponentEventButtons();
+    }
+    private bool ComponentEventsCurrent()=>componentNode is not null&&componentSource is not null&&
+        ReferenceEquals(section?.Result.Value,componentSource)&&componentSource.Revision==session?.Revision;
+    private bool ComponentEventIndexCurrent()=>ComponentEventsCurrent()&&eventInspection is not null&&
+        ReferenceEquals(eventDocument,componentSource)&&eventInspection.Revision==componentSource!.Revision&&
+        eventInspection.Container==componentSource.SourceContainer;
+    private void ClearComponentEventLinks()
+    {
+        componentEventLinks=[];componentEventOffset=0;
+        if(ComponentEventRows is null)return;
+        ComponentEventRows.ItemsSource=null;ComponentEventRange.Text="";
+        ComponentEventStatus.Text="Select an exact scene node.";
+        UpdateComponentEventButtons();
+    }
+    private void RefreshComponentEventLinks()
+    {
+        if(ComponentEventRows is null)return;
+        componentEventLinks=[];componentEventOffset=0;ComponentEventRows.ItemsSource=null;ComponentEventRange.Text="";
+        if(!ComponentEventsCurrent())ComponentEventStatus.Text="Select an exact scene node.";
+        else if(!ComponentEventIndexCurrent())ComponentEventStatus.Text=sceneEventsActive?
+            "Reading stored events.": "Read this scene's stored events to see exact references to the selected object.";
+        else
+        {
+            if(eventInspection!.NodeReferences.TryGetValue(componentNode!,out var links))componentEventLinks=links;
+            ComponentEventStatus.Text=componentEventLinks.Count==0?
+                "No exact stored event references to this node in qualified frames.":
+                $"{componentEventLinks.Count:N0} exact stored event reference(s) to this node.";
+            if(eventInspection.Diagnostics.Count>0)ComponentEventStatus.Text+=$" {eventInspection.Diagnostics.Count:N0} unqualified findings.";
+            ShowComponentEventPage();
+        }
+        UpdateComponentEventButtons();
+    }
+    private void ShowComponentEventPage()
+    {
+        if(ComponentEventRows is null)return;
+        ComponentEventRows.ItemsSource=componentEventLinks.Skip(componentEventOffset).Take(ComponentEventPageSize)
+            .Select(link=>new ComponentEventLinkRow(link)).ToArray();
+        ComponentEventRows.SelectedIndex=-1;
+        ComponentEventRange.Text=componentEventLinks.Count==0?"":$"{componentEventOffset+1:N0}-{Math.Min(componentEventOffset+ComponentEventPageSize,componentEventLinks.Count):N0} / {componentEventLinks.Count:N0}";
+        UpdateComponentEventButtons();
+    }
+    private bool CanOpenComponentEvent(SceneEventNodeLink link)=>ComponentEventIndexCurrent()&&!sceneEventsActive&&
+        link.Target.Node==componentNode&&CanOpenEventTarget(link.Target)&&
+        componentEventLinks.Any(candidate=>ReferenceEquals(candidate,link));
+    private void UpdateComponentEventButtons()
+    {
+        if(ReadComponentEventsButton is null||OpenComponentEventButton is null)return;
+        ReadComponentEventsButton.IsEnabled=ComponentEventsCurrent()&&!sceneEventsActive&&!ComponentEventIndexCurrent();
+        CancelComponentEventsButton.IsEnabled=sceneEventsActive;
+        ComponentEventPrevious.IsEnabled=ComponentEventIndexCurrent()&&componentEventOffset>0;
+        ComponentEventNext.IsEnabled=ComponentEventIndexCurrent()&&componentEventOffset+ComponentEventPageSize<componentEventLinks.Count;
+        OpenComponentEventButton.IsEnabled=ComponentEventRows.SelectedItem is ComponentEventLinkRow row&&CanOpenComponentEvent(row.Value);
+    }
+    private async void ReadComponentEvents_Click(object sender,RoutedEventArgs e)=>await ReadSceneEventsAsync();
+    private void ComponentEventPrevious_Click(object sender,RoutedEventArgs e){if(ComponentEventPrevious.IsEnabled){componentEventOffset=Math.Max(0,componentEventOffset-ComponentEventPageSize);ShowComponentEventPage();}}
+    private void ComponentEventNext_Click(object sender,RoutedEventArgs e){if(ComponentEventNext.IsEnabled){componentEventOffset+=ComponentEventPageSize;ShowComponentEventPage();}}
+    private void ComponentEventSelection_Changed(object sender,SelectionChangedEventArgs e)=>UpdateComponentEventButtons();
+    private void OpenComponentEvent_Click(object sender,RoutedEventArgs e)
+    {
+        if(ComponentEventRows.SelectedItem is not ComponentEventLinkRow row||!CanOpenComponentEvent(row.Value))return;
+        var eventRow=SceneEventRows.Items.Cast<EventRow>().SingleOrDefault(item=>ReferenceEquals(item.Value,row.Value.Row));
+        if(eventRow is null)return;
+        SceneInspectorTabs.SelectedItem=SceneEventsTab;
+        SceneEventRows.SelectedItem=eventRow;SceneEventRows.ScrollIntoView(eventRow);
+        var targetRow=SceneEventTargets.Items.Cast<EventTargetRow>().SingleOrDefault(item=>ReferenceEquals(item.Value,row.Value.Target));
+        if(targetRow is not null){SceneEventTargets.SelectedItem=targetRow;SceneEventTargets.ScrollIntoView(targetRow);}
     }
     private bool CanOpenEventTarget(SceneEventTarget target)=>target.Node is {} node&&target.NodeResolution.Status==ReferenceStatus.Unique&&eventDocument is not null&&ReferenceEquals(section?.Result.Value,eventDocument)&&eventDocument.Revision==session?.Revision&&eventDocument.Hierarchy.Nodes.Any(n=>n.Identity==node);
     private async void ReadSceneEvents_Click(object sender,RoutedEventArgs e)=>await ReadSceneEventsAsync();

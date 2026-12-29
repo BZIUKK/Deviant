@@ -21,7 +21,8 @@ internal static class Program
                 int passed=0;void Check(bool valid,string name){if(!valid)throw new InvalidOperationException(name);Console.WriteLine("PASS "+name);passed++;}
                 void Reject(Action action,string name){try{action();}catch(InvalidDataException){Check(true,name);return;}catch(ArgumentException){Check(true,name);return;}throw new InvalidOperationException(name);}
                 var snapshot=await new ArchiveReader().OpenAsync(args[0]);using var timeout=new CancellationTokenSource(TimeSpan.FromMinutes(2));var token=timeout.Token;
-                var cyclo=await ReadSection(snapshot,64905,token);var outside=await ReadSection(snapshot,61016,token);var doc=cyclo.Result.Value!;
+                var cyclo=await ReadSection(snapshot,64905,token);var outside=await ReadSection(snapshot,61016,token);
+                var independent=await ReadSection(snapshot,2343,token);var doc=cyclo.Result.Value!;
                 var result=SceneEventInspector.Read(doc,token);var frame=result.Frames.Single(f=>f.NativeId==2638);var source=doc.Objects.Single(f=>f.Identity==frame.Identity);
                 Check(frame.PayloadSha256=="a4dc24eab31feb47f53b217f9e06d897f81436cb52876880694dbf0ad87e7c36"&&frame.Events.Count==5&&frame.UnknownBytes.Length==0,"actual complete FX_EVNT frame and exact endpoint");
                 Check(frame.EmbeddedChunkExtent.Offset==849774&&frame.EmbeddedChunk.Length==1751&&frame.EmbeddedChunkSha256=="08cc10c1f14337d2c39b67491621a9892748d22999607498f7f3d75fc2e66f9c","embedded LuaQ retained opaque with exact hash");
@@ -45,6 +46,24 @@ internal static class Program
                 Check(snow.Length==2&&snow.All(r=>r.Targets.Select(t=>t.Reference.Id).SequenceEqual(new uint[]{8574,8575,8576})&&r.Targets.Select(t=>doc.Hierarchy.Nodes.Single(n=>n.Identity==t.Node).Record.NativeId).SequenceEqual(new uint[]{486569,486570,486571})),"actual CYCLO ON/OFF exact entity and NODE targets");
                 Check(classic.Length==2&&classic.All(r=>r.Targets.Single().Reference.Id==8571&&doc.Hierarchy.Nodes.Single(n=>n.Identity==r.Targets.Single().Node).Record.NativeId==486525),"actual CLASSIC ON/OFF exact target");
                 Check(result.Events.Single(e=>e.Event.Name.EndsWith("onRegister")).Targets.Count==0,"onRegister has no stored target");
+                var selectedNode=doc.Hierarchy.Nodes.Single(n=>n.Record.NativeId==486569).Identity;
+                Check(result.NodeReferences.Count==4&&result.NodeReferences.Values.Sum(v=>v.Count)==8&&
+                    result.NodeReferences[selectedNode].Select(link=>link.Row.Event.Name).SequenceEqual(snow.Select(r=>r.Event.Name))&&
+                    result.NodeReferences[selectedNode].All(link=>link.Target.Reference.Type==2019&&link.Target.Reference.Id==8574&&link.Target.Node==selectedNode),
+                    "actual reverse index preserves two events referencing one exact native entity/NODE");
+                var otherSections=new[]{outside,independent}.Select(section=>(Section:section,Events:SceneEventInspector.Read(section.Result.Value!,token))).ToArray();
+                foreach(var entry in otherSections)
+                {
+                    var expected=entry.Events.Events.SelectMany(row=>row.Targets.Where(t=>t.Node is not null&&t.Entity is not null&&
+                        t.Resolution.Status==ReferenceStatus.Unique&&t.NodeResolution.Status==ReferenceStatus.Unique).Select(t=>(Row:row,Target:t))).ToArray();
+                    var indexed=entry.Events.NodeReferences.SelectMany(pair=>pair.Value.Select(link=>(Node:pair.Key,Link:link))).ToArray();
+                    Check(indexed.Length==expected.Length&&indexed.All(item=>item.Node==item.Link.Target.Node&&
+                        item.Node.Ordinal==entry.Section.Result.Value!.SourceContainer.Ordinal&&
+                        expected.Any(e=>ReferenceEquals(e.Row,item.Link.Row)&&ReferenceEquals(e.Target,item.Link.Target))),
+                        $"independent scene {entry.Section.Result.Value!.SourceContainer.Ordinal} reverse references exactly match forward typed rows");
+                    Console.WriteLine($"SCENE-REVERSE {entry.Section.Result.Value!.SourceContainer.Ordinal} nodes={entry.Events.NodeReferences.Count} links={indexed.Length}");
+                }
+                Check(otherSections.Any(entry=>entry.Events.NodeReferences.Count>0),"at least one independent scene has qualified event targets");
                 NativeObjectFrame Changed(byte[] bytes)=>source with{RawPayload=bytes,PayloadExtent=source.PayloadExtent with{Length=bytes.Length}};
                 var extra=new byte[source.RawPayload.Length+3];source.RawPayload.Span.CopyTo(extra);extra[^1]=99;
                 Check(SceneEventReader.Read(Changed(extra),doc.Revision).UnknownBytes.Span.SequenceEqual(new byte[]{0,0,99}),"harmless trailing unknown bytes preserved");
@@ -60,23 +79,44 @@ internal static class Program
                 Reject(()=>SceneEventInspector.Read(doc with{Revision=new("foreign","stamp")}),"foreign scene revision rejected");
                 var entity=doc.Objects.Single(f=>f.NativeType==2019&&f.NativeId==8574);var missing=SceneEventInspector.Read(doc with{Objects=doc.Objects.Where(f=>f!=entity).ToArray()});
                 Check(missing.Events.Where(e=>e.Event.Name.StartsWith("Evt_SNOW_CAM_CYCLO")).All(e=>e.Targets[0].Resolution.Status==ReferenceStatus.Missing&&e.Targets[0].Node is null),"missing exact typed reference remains unresolved");
+                Check(!missing.NodeReferences.ContainsKey(selectedNode),"missing source entity contributes no reverse link");
                 var foreignMember=entity with{Identity=new("foreign",entity.Identity.Ordinal,"foreign-member")};
                 Reject(()=>SceneEventInspector.Read(doc with{Objects=[..doc.Objects,foreignMember]}),"foreign directory member cannot establish local context");
                 var duplicate=entity with{Identity=entity.Identity with{MemberPath="duplicate-fixture"}};var ambiguous=SceneEventInspector.Read(doc with{Objects=[..doc.Objects,duplicate]});
                 Check(ambiguous.Events.Where(e=>e.Event.Name.StartsWith("Evt_SNOW_CAM_CYCLO")).All(e=>e.Targets[0].Resolution.Status==ReferenceStatus.Ambiguous&&e.Targets[0].Node is null),"duplicate exact native pair cannot navigate");
+                Check(!ambiguous.NodeReferences.ContainsKey(selectedNode),"ambiguous entity gives no reverse reference");
                 var node=doc.Objects.Single(f=>f.NativeType==2002&&f.NativeId==486569);var ambNode=SceneEventInspector.Read(doc with{Objects=[..doc.Objects,node with{Identity=node.Identity with{MemberPath="duplicate-node-fixture"}}]});
                 Check(ambNode.Events.Where(e=>e.Event.Name.StartsWith("Evt_SNOW_CAM_CYCLO")).All(e=>e.Targets[0].Resolution.Status==ReferenceStatus.Unique&&e.Targets[0].NodeResolution.Status==ReferenceStatus.Ambiguous&&e.Targets[0].Node is null),"ambiguous NODE remains unresolved");
+                Check(!ambNode.NodeReferences.ContainsKey(selectedNode),"ambiguous NODE contributes no reverse link");
                 using(var cancel=new CancellationTokenSource()){cancel.Cancel();try{SceneEventInspector.Read(doc,cancel.Token);throw new Exception("cancel failed");}catch(OperationCanceledException){Check(true,"reader cancellation");}}
-                using var catalog=new ActualSectionFixture(snapshot,[cyclo,outside]);view=new SceneView();T Control<T>(string n) where T:FrameworkElement=>(T)view.FindName(n);
+                using var catalog=new ActualSectionFixture(snapshot,[cyclo,outside,independent]);view=new SceneView();T Control<T>(string n) where T:FrameworkElement=>(T)view.FindName(n);
                 var events=Control<ListBox>("SceneEventRows");var targets=Control<ListBox>("SceneEventTargets");var open=Control<Button>("OpenEventTargetButton");var details=Control<TextBox>("SceneEventDetails");
+                var reverse=Control<ListBox>("ComponentEventRows");var openReverse=Control<Button>("OpenComponentEventButton");
+                var readReverse=Control<Button>("ReadComponentEventsButton");var reverseStatus=Control<TextBlock>("ComponentEventStatus");
+                var inspectorTabs=Control<TabControl>("SceneInspectorTabs");var eventTab=Control<TabItem>("SceneEventsTab");
                 await view.LoadAsync(catalog,token);await view.SelectResourceAsync(doc.Hierarchy.Nodes.First().Identity,token);
-                Check(events.Items.Count==0&&view.CurrentEvents is null,"event inspection on demand");using(var cancel=new CancellationTokenSource()){cancel.Cancel();await view.ReadSceneEventsAsync(cancel.Token);Check(view.CurrentEvents is null,"pre-cancel no state published");}
+                Check(events.Items.Count==0&&view.CurrentEvents is null&&reverse.Items.Count==0&&readReverse.IsEnabled&&!openReverse.IsEnabled,"event and reverse inspection on demand");using(var cancel=new CancellationTokenSource()){cancel.Cancel();await view.ReadSceneEventsAsync(cancel.Token);Check(view.CurrentEvents is null,"pre-cancel no state published");}
                 bool active=false;view.ActivityProgressChanged+=(_,p)=>active|=p.IsActive&&p.Stage=="Reading scene events";await view.ReadSceneEventsAsync(token);
                 Check(active&&!view.ActivityProgress.IsActive&&events.Items.Count==5,"actual UI events and processing settles");
                 events.SelectedIndex=2;Check(targets.Items.Count==3&&details.Text.Contains("FX_EVNT v3")&&details.Text.Contains("opaque"),"actual event provenance and exact target list");targets.SelectedIndex=0;
                 await view.InspectSelectedEventBytecodeAsync(token);Check(details.Text.Contains("prototype 0.2")&&details.Text.Contains("Stored constants")&&details.Text.Contains("SetActive")&&details.Text.Contains("LOADBOOL")&&details.Text.Contains("No argument-to-native-target mapping"),"actual Events bytecode view reveals qualified prototype and instruction table");
-                Check(open.IsEnabled,"exact target selection enabled");open.RaiseEvent(new RoutedEventArgs(Button.ClickEvent));Check(view.SelectedIdentity==doc.Hierarchy.Nodes.Single(n=>n.Record.NativeId==486569).Identity,"actual event selects exact local NODE");
-                await view.SelectResourceAsync(outside.Result.Value!.Hierarchy.Nodes.First().Identity,token);Check(view.CurrentEvents is null&&events.Items.Count==0&&!open.IsEnabled,"scene switch clears stale event and selection");await view.UnloadAsync();Check(view.CurrentEvents is null&&targets.Items.Count==0,"unload clears event data");
+                Check(open.IsEnabled,"exact target selection enabled");open.RaiseEvent(new RoutedEventArgs(Button.ClickEvent));Check(view.SelectedIdentity==selectedNode,"actual event selects exact local NODE");
+                Check(reverse.Items.Count==2&&!readReverse.IsEnabled&&!openReverse.IsEnabled&&reverseStatus.Text.Contains("2 exact stored"),"selected exact node displays both reverse event references");
+                reverse.SelectedIndex=1;Check(openReverse.IsEnabled,"qualified reverse reference opens exact source event");
+                openReverse.RaiseEvent(new RoutedEventArgs(Button.ClickEvent));
+                Check(ReferenceEquals(inspectorTabs.SelectedItem,eventTab)&&details.Text.Contains(snow[1].Event.Name)&&targets.SelectedIndex==0&&open.IsEnabled,
+                    "reverse inspector opens exact event and exact typed target");
+                var noMatch=doc.Hierarchy.Nodes.First(n=>!result.NodeReferences.ContainsKey(n.Identity)).Identity;
+                await view.SelectResourceAsync(noMatch,token);
+                Check(reverse.Items.Count==0&&!openReverse.IsEnabled&&reverseStatus.Text.Contains("No exact stored"),"node with no qualified stored refs shows honest empty result");
+                await view.SelectResourceAsync(outside.Result.Value!.Hierarchy.Nodes.First().Identity,token);Check(view.CurrentEvents is null&&events.Items.Count==0&&!open.IsEnabled&&reverse.Items.Count==0&&!openReverse.IsEnabled,"scene switch clears stale event and reverse selection");
+                var secondScene=otherSections.First(entry=>entry.Events.NodeReferences.Count>0);
+                var secondNode=secondScene.Events.NodeReferences.First();
+                await view.SelectResourceAsync(secondNode.Key,token);await view.ReadSceneEventsAsync(token);
+                Check(reverse.Items.Count==Math.Min(64,secondNode.Value.Count)&&reverseStatus.Text.Contains("exact stored"),"independent actual scene selected-node reverse list");
+                reverse.SelectedIndex=0;openReverse.RaiseEvent(new RoutedEventArgs(Button.ClickEvent));
+                Check(details.Text.Contains(secondNode.Value[0].Row.Event.Name)&&open.IsEnabled&&ReferenceEquals(inspectorTabs.SelectedItem,eventTab),"independent actual scene reverse navigation selects same event target");
+                await view.UnloadAsync();Check(view.CurrentEvents is null&&targets.Items.Count==0&&reverse.Items.Count==0&&!openReverse.IsEnabled,"unload clears event and reverse data");
                 Console.WriteLine($"Scene event checks: {passed}");exit=0;
             }catch(Exception e){Console.Error.WriteLine(e);}finally{if(view is not null)await view.DisposeAsync();app.Shutdown(exit);}
         });app.Run();return exit;
@@ -95,7 +135,7 @@ internal static class Program
             if(!associations.TryGetValue(r.Candidates[0],out var list))associations.Add(r.Candidates[0],list=[]);
             list.Add(e);
         }
-        var descriptor=new AssetDescriptor(section.Identity,section.Revision,SceneCatalogSession.AssetFamily,ordinal==64905?"FUN_FAIR_CYCLO":"FUN_FAIR_OUTSIDE",null,
+        var descriptor=new AssetDescriptor(section.Identity,section.Revision,SceneCatalogSession.AssetFamily,ordinal switch{64905=>"FUN_FAIR_CYCLO",61016=>"FUN_FAIR_OUTSIDE",_=>$"Scene {ordinal}"},null,
             AssetAvailability.Available,AssetCompleteness.Partial,AssetCapabilities.Json,[],result.Extents);
         return new(descriptor,result,new Dictionary<ResourceIdentity,IReadOnlyList<NameEvidence>>(),
             associations.ToDictionary(kv=>kv.Key,kv=>(IReadOnlyList<SceneEntityRecord>)kv.Value.AsReadOnly()),

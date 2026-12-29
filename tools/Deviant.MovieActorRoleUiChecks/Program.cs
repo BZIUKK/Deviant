@@ -17,6 +17,33 @@ class Program
   app.Resources.MergedDictionaries.Add(new ResourceDictionary{Source=new Uri("pack://application:,,,/Deviant;component/ControlStyles.xaml",UriKind.Absolute)});
   dispatcher.BeginInvoke(async()=>{try{
    var snapshot=await new ArchiveReader().OpenAsync(args[0]);var budget=new AssetMemoryBudget();var view=new AnimationRecordView();await view.LoadAsync(snapshot,default,budget);
+   if(args.Length>1&&args[1]=="--owner-motion")
+   {
+    await using var playback=new AnimationPlaybackView();
+    var toggle=(CheckBox)playback.FindName("InPlaceToggle");var hint=(TextBlock)playback.FindName("OwnerMotionHint");
+    var frames=new List<bool>();
+    Task Update(double seconds,bool inPlace,CancellationToken ct){ct.ThrowIfCancellationRequested();frames.Add(inPlace);return Task.CompletedTask;}
+    await playback.SetClipAsync(2,Update,ownerOnly:true);
+    if(toggle.IsChecked!=false||frames.LastOrDefault()!=false||hint.Visibility!=Visibility.Visible||!hint.Text.Contains("stored root"))throw new Exception("Proven owner-only clip did not reveal its root motion by default.");
+    await playback.SetClipAsync(2,Update,ownerOnly:false);
+    if(toggle.IsChecked!=true||frames.LastOrDefault()!=true||hint.Visibility!=Visibility.Collapsed)throw new Exception("Ordinary character lost in-place default after automatic owner preference.");
+    await playback.SetClipAsync(2,Update,ownerOnly:true);
+    toggle.IsChecked=true;await dispatcher.InvokeAsync(()=>{},DispatcherPriority.Background);
+    if(frames.LastOrDefault()!=true||!hint.Text.Contains("hides that movement"))throw new Exception("Manual in-place override or root hint failed.");
+    await playback.SetClipAsync(2,Update,ownerOnly:true);
+    if(toggle.IsChecked!=true||frames.LastOrDefault()!=true)throw new Exception("Manual in-place preference was overwritten by another owner clip.");
+    await playback.SetClipAsync(2,Update,ownerOnly:false);
+    toggle.IsChecked=false;await dispatcher.InvokeAsync(()=>{},DispatcherPriority.Background);
+    await playback.SetClipAsync(2,Update,ownerOnly:false);
+    if(toggle.IsChecked!=false||frames.LastOrDefault()!=false||hint.Visibility!=Visibility.Collapsed)throw new Exception("Manual ordinary character preference not preserved.");
+    try{await playback.SetClipAsync(2,(_,_,ct)=>Task.FromException(new OperationCanceledException(ct)),ownerOnly:true);throw new Exception("Cancelled owner clip accepted.");}
+    catch(OperationCanceledException){}
+    if(hint.Visibility!=Visibility.Collapsed||((Button)playback.FindName("PlayButton")).IsEnabled)throw new Exception("Cancelled owner clip retained controls/hint.");
+    await playback.SetClipAsync(2,Update,ownerOnly:false);
+    if(toggle.IsChecked!=false||frames.LastOrDefault()!=false)throw new Exception("Cancel changed explicit preference.");
+    await view.DisposeAsync();if(budget.UsedBytes!=0)throw new Exception("Owner-motion fixture retained workspace budget.");
+    Console.WriteLine("PASS owner-only default off, ordinary default restored, explicit toggle sticky both ways, canceled clip clears hint/controls, no visible window.");exit=0;return;
+   }
    if(args.Length>1&&args[1]=="--library")
    {
     var tabs=(TabControl)view.FindName("WorkspaceTabs");
@@ -44,6 +71,12 @@ class Program
     if(library.ModelChoices.Count<100||library.ModelChoices.Select(x=>(x.Catalog,x.Container,x.RigId)).Distinct().Count()!=library.ModelChoices.Count)
       throw new Exception("Library did not retain distinct actual exact models: "+library.ActivityStatus);
     var model=library.ModelChoices.Single(x=>x.Catalog.Ordinal==229093&&x.Container.Ordinal==229094&&x.RigId==688);
+    if(model.HeadContext?.StoredPrefix!="_CHA_:KARA_EXT02_HEAD_BS"||!model.Label.StartsWith("Kara EXT02",StringComparison.Ordinal)||
+       library.ModelChoices.Where(x=>x.HeadContext is not null).Any(x=>x.IsRigid||x.HeadContext!.Mesh.Ordinal!=x.Container.Ordinal)||
+       library.ModelNameReadBytes>256L*1024*1024||library.ModelChoices.Where(x=>x.HeadContext is null).Count()==0||
+       !library.ActivityStatus.Contains("stored head-context name",StringComparison.Ordinal))
+      throw new Exception("Actual exact native name, optional fallback, identity or metadata read cap failed: "+library.ActivityStatus);
+    Console.WriteLine($"Actual native head-context labels: {library.ModelChoices.Count(x=>x.HeadContext is not null)}/{library.ModelChoices.Count}, physical name metadata {library.ModelNameReadBytes:N0} bytes; Kara EXT02 exact, fallback preserved.");
     var chosenLibraryClip=model.Clips.First(x=>x.Action.Clip!.Ordinal==146112);
     if(!chosenLibraryClip.Name.Contains("KARA",StringComparison.OrdinalIgnoreCase))throw new Exception("Exact Kara animation label lost.");
     modelSearch.Text="Kara";if(!modelBox.Items.Contains(model)||modelBox.Items.Cast<CinematicAnimationLibraryView.ModelChoice>().Take(3).Any(m=>!m.Label.StartsWith("Kara",StringComparison.OrdinalIgnoreCase)))throw new Exception("Character name search missed or buried exact authored variant.");

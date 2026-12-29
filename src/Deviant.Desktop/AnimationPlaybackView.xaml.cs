@@ -7,15 +7,20 @@ namespace Deviant.Desktop;
 public partial class AnimationPlaybackView : UserControl, IAsyncDisposable
 {
     private AnimationPlaybackController? controller;
-    private bool refreshing;
+    private bool refreshing,ownerMotionOnly;
+    private bool? explicitInPlace;
     private long generation;
     public AnimationPlaybackView() { InitializeComponent(); IsVisibleChanged += VisibilityChanged; }
     public event EventHandler<Exception>? PlaybackFailed;
-    public async Task SetClipAsync(double duration, Func<double, bool, CancellationToken, Task> update)
+    public async Task SetClipAsync(double duration, Func<double, bool, CancellationToken, Task> update,bool ownerOnly=false)
     {
         long request = ++generation;
         await ClearCoreAsync();
         if (request != generation) return;
+        ownerMotionOnly=ownerOnly;
+        // No controller is attached while applying an automatic default.
+        InPlaceToggle.IsChecked=explicitInPlace??!ownerMotionOnly;
+        RefreshOwnerMotionHint();
         var candidate = new AnimationPlaybackController(Dispatcher, duration, update); controller = candidate;
         candidate.Changed += PlaybackChanged; candidate.Failed += Failed;
         candidate.Loop = LoopToggle.IsChecked == true; candidate.InPlace = InPlaceToggle.IsChecked == true;
@@ -53,11 +58,23 @@ public partial class AnimationPlaybackView : UserControl, IAsyncDisposable
         catch (OperationCanceledException) { }
         catch (Exception error) { if (selected == generation) PlaybackFailed?.Invoke(this, error); }
     }
+    private void RefreshOwnerMotionHint()
+    {
+        if(OwnerMotionHint is null)return;
+        OwnerMotionHint.Visibility=ownerMotionOnly?Visibility.Visible:Visibility.Collapsed;
+        OwnerMotionHint.Text=!ownerMotionOnly?"":InPlaceToggle.IsChecked==true
+            ?"Only this clip's stored root transform moves. In place hides that movement."
+            :"Only this clip's stored root transform moves. In place is off to show that movement.";
+    }
     private async void OptionsChanged(object sender, RoutedEventArgs args)
     {
-        if (controller is null) return; controller.Loop = LoopToggle.IsChecked == true; controller.InPlace = InPlaceToggle.IsChecked == true;
-        try { await controller.SeekAsync(controller.Position); } catch (OperationCanceledException) { }
-        catch (Exception error) { PlaybackFailed?.Invoke(this, error); }
+        if (controller is not {} current) return;
+        if(ReferenceEquals(sender,InPlaceToggle))explicitInPlace=InPlaceToggle.IsChecked==true;
+        current.Loop = LoopToggle.IsChecked == true; current.InPlace = InPlaceToggle.IsChecked == true;
+        RefreshOwnerMotionHint();
+        long selected=generation;
+        try { await current.SeekAsync(current.Position); } catch (OperationCanceledException) { }
+        catch (Exception error) { if(selected==generation&&ReferenceEquals(controller,current))PlaybackFailed?.Invoke(this,error); }
     }
     private void SpeedChanged(object sender, SelectionChangedEventArgs args)
     { if (controller is not null && SpeedSelect.SelectedItem is ComboBoxItem { Tag: string value }) controller.SetSpeed(double.Parse(value, CultureInfo.InvariantCulture)); }
@@ -72,6 +89,7 @@ public partial class AnimationPlaybackView : UserControl, IAsyncDisposable
         var previous = controller; controller = null;
         if (previous is not null) { previous.Changed -= PlaybackChanged; previous.Failed -= Failed; await previous.DisposeAsync(); }
         if (controller is not null) return;
+        ownerMotionOnly=false;RefreshOwnerMotionHint();
         refreshing = true;
         try { PositionSlider.IsEnabled = PlayButton.IsEnabled = false; PositionSlider.Value = 0; PlayButton.Content = "Play"; TimeText.Text = "0:00 / 0:00"; }
         finally { refreshing = false; }

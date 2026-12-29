@@ -10,6 +10,7 @@
     <ComboBoxItem Content="0.25×" Tag="0.25"/><ComboBoxItem Content="0.5×" Tag="0.5"/><ComboBoxItem Content="1×" Tag="1"/><ComboBoxItem Content="2×" Tag="2"/>
    </ComboBox>
   </WrapPanel>
+  <TextBlock x:Name="OwnerMotionHint" Visibility="Collapsed" TextWrapping="Wrap" Margin="0,0,0,6"/>
   <Slider x:Name="PositionSlider" Minimum="0" Maximum="1" ValueChanged="PositionChanged" IsEnabled="False" AutomationProperties.Name="Animation position" />
   <TextBlock x:Name="TimeText" Text="0:00 / 0:00" HorizontalAlignment="Right" Margin="0,3,0,0" />
  </StackPanel>

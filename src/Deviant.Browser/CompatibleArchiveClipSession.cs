@@ -26,15 +26,16 @@ public sealed class CompatibleArchiveClipSession : IDisposable
     public CompatibleArchiveClipSelector Selector { get; }
     public AssetDescriptor Descriptor { get; }
     public NativeAnimationRigBinding Binding { get; }
+    public float? OwnerOnlyMotionWitnessSeconds { get; private set; }
     public NativeModelFbxSkeletonInputs Skin { get; }
     public NativeContainerLease ModelContainer => rigContainer;
     private CompatibleArchiveClipSession(List<IDisposable> owned, NativeContainerLease rigContainer,
         Action validateClipSource, NativeSkeletonBindingSession.NativeSkeletonBindingLease rigLease,
         NativeAnimationRigBinding binding, NativeModelFbxSkeletonInputs skin, AssetDescriptor descriptor,
-        IReadOnlyDictionary<int,string> jointKeys, CompatibleArchiveClipSelector selector, AssetMemoryBudget budget)
+        IReadOnlyDictionary<int,string> jointKeys, CompatibleArchiveClipSelector selector, AssetMemoryBudget budget, float? ownerOnlyMotionWitnessSeconds)
     {
         this.owned=owned; this.rigContainer=rigContainer; this.validateClipSource=validateClipSource; this.rigLease=rigLease;
-        Binding=binding; Skin=skin; Descriptor=descriptor; this.jointKeys=jointKeys; Selector=selector; this.budget=budget;
+        Binding=binding; Skin=skin; Descriptor=descriptor; this.jointKeys=jointKeys; Selector=selector; this.budget=budget; OwnerOnlyMotionWitnessSeconds=ownerOnlyMotionWitnessSeconds;
     }
     public static async Task<IReadOnlyList<CompatibleArchiveClipChoice>> ListAsync(ArchiveSnapshot snapshot,
         long ordinal, AssetMemoryBudget budget, CancellationToken token=default)
@@ -108,11 +109,23 @@ public sealed class CompatibleArchiveClipSession : IDisposable
             var asset=new AssetDescriptor(clipIdentity,revision,"compatible-native-animation",label,null,AssetAvailability.Available,
                 AssetCompleteness.Partial,AssetCapabilities.Preview|AssetCapabilities.Fbx,[],clipExtents,
                 DurationSeconds:motion.Timing.Duration,Reason:"Key-compatible with selected model; original actor assignment not established.");
-            var session=new CompatibleArchiveClipSession(owned,rigContainer,validateClip,rigLease,motion,skin,asset,keys,actualSelector,budget);
+            var ownerWitness=motion.FindOwnerOnlyMotionWitness(token);
+            var session=new CompatibleArchiveClipSession(owned,rigContainer,validateClip,rigLease,motion,skin,asset,keys,actualSelector,budget,ownerWitness);
             session.EnsureUnchanged();
-            // Verify both a starting frame and a later frame before exposing this clip.
-            using(var first=session.CreateFrame(0,true,token)){}
-            using(var middle=session.CreateFrame(motion.Timing.Duration/2,true,token)){}
+            // The owner-only default is optional. Validate its actual frame path
+            // at the proven witness; an unsupported owner transform must not
+            // stop an otherwise valid ordinary in-place preview.
+            try
+            {
+                using(var first=session.CreateFrame(0,ownerWitness is null,token)){}
+                using(var later=session.CreateFrame(ownerWitness??motion.Timing.Duration/2,ownerWitness is null,token)){}
+            }
+            catch(InvalidDataException) when(ownerWitness is not null)
+            {
+                session.OwnerOnlyMotionWitnessSeconds=null;
+                using(var first=session.CreateFrame(0,true,token)){}
+                using(var middle=session.CreateFrame(motion.Timing.Duration/2,true,token)){}
+            }
             return session;
         }
         catch { for(int i=owned.Count-1;i>=0;i--)owned[i].Dispose();throw; }

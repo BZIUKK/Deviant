@@ -11,7 +11,7 @@ namespace Deviant.Formats.Shaders;
 /// <summary>Recognizes bounded stored material graphs and retains every native texture reference.</summary>
 public sealed partial class NativeMaterialReader
 {
-    public const string Version = "native-material-19";
+    public const string Version = "native-material-20";
     public bool UseSerializedScalarInitialValues { get; init; }
     public float? ProjectionDepthNormalizationDistance { get; init; }
     public IReadOnlyList<Vector3>? JointWorldPositions { get; init; }

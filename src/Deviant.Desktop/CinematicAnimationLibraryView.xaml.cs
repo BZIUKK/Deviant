@@ -2,22 +2,26 @@ using System.Windows;
 using System.Windows.Controls;
 using Deviant.Assets;
 using Deviant.Browser;
+using Deviant.Core;
 
 namespace Deviant.Desktop;
 
-/// <summary>Task-focused projection of the existing exact cinematic indexes. No new archive
-/// reader, guessed names, model assignment, or geometry loading is done here.</summary>
+/// <summary>Task-focused projection of the existing exact cinematic indexes. No
+/// guessed model assignment or geometry loading is done here; optional native head contexts retain exact identity.</summary>
 public partial class CinematicAnimationLibraryView : UserControl
 {
     public sealed record ClipChoice(string Name,CinematicActionReference Action,string Role,string? VersionLabel=null,CinematicStoredItemLink? Item=null)
     {public string DisplayName=>VersionLabel is null?Name:$"{Name} · {VersionLabel}";}
     public sealed record ModelChoice(string Label,string SearchNames,string RoleAliases,ResourceIdentity Catalog,ResourceIdentity Container,uint RigId,IReadOnlyList<ClipChoice> Clips,bool IsRigid=false)
     {
+        public QualifiedHeadContext? HeadContext {get;init;}
         public string DisplayLabel=>$"{Label}{(IsRigid?" · object":"")}  ({Clips.Count:N0})";
     }
     private MovieActorRoleView? research;
     private AssetMemoryBudget? budget;
     private AssetMemoryBudget.Reservation? retained;
+    private AssetMemoryBudget.Reservation? retainedNames;
+    private string nameStatus="";
     private MovieCinematicBulkIndex? projectedCinematic;
     private CinematicRegistryRoleIndex? projectedRegistry;
     private CinematicRigCompatibilityIndex? projectedCompatibility;
@@ -29,6 +33,7 @@ public partial class CinematicAnimationLibraryView : UserControl
     public IReadOnlyList<ModelChoice> ModelChoices=>models;
     public bool IsProcessing=>operation is not null;
     public string ActivityStatus=>LibraryStatus.Text;
+    public long ModelNameReadBytes {get;private set;}
     public void Bind(MovieActorRoleView? source,AssetMemoryBudget? memory)
     {
         Cancel();generation++;research=source;budget=source is null?null:memory??source.LibraryBudget;
@@ -37,7 +42,7 @@ public partial class CinematicAnimationLibraryView : UserControl
     }
     private void ClearProjection()
     {
-        retained?.Dispose();retained=null;projectedCinematic=null;projectedRegistry=null;projectedCompatibility=null;models=[];
+        retained?.Dispose();retained=null;retainedNames?.Dispose();retainedNames=null;nameStatus="";ModelNameReadBytes=0;projectedCinematic=null;projectedRegistry=null;projectedCompatibility=null;models=[];
         updating=true;
         try{ModelSearch.Text="";IncludeAliases.IsChecked=false;AnimationSearch.Text="";Models.ItemsSource=null;Animations.ItemsSource=null;AnimationCount.Text="Select a model to see its animations.";SelectedAnimationStatus.Text="Choose a model and an animation.";}
         finally{updating=false;}
@@ -71,14 +76,18 @@ public partial class CinematicAnimationLibraryView : UserControl
             await r.LoadRigCompatibilityAsync(own.Token);own.Token.ThrowIfCancellationRequested();
             if(current!=generation||!ReferenceEquals(research,r))return;
             if(r.CurrentRigCompatibilityIndex is not {} k)throw new InvalidOperationException("Could not check compatibility. "+r.StatusText);
-            BuildProjection(c,g,k,own.Token);LibraryStatus.Text=ReadyStatus();FindAnimations.Content="Refresh animations";
+            BuildProjection(c,g,k,own.Token);
+            LibraryStatus.Text="Reading stored model names where available (4 of 4).";
+            await QualifyModelNamesAsync(r,current,own.Token);
+            if(current!=generation||!ReferenceEquals(research,r))return;
+            LibraryStatus.Text=ReadyStatus();FindAnimations.Content="Refresh animations";
         }
-        catch(OperationCanceledException){if(current==generation)LibraryStatus.Text="Finding animations cancelled. Try again when ready.";}
+        catch(OperationCanceledException){if(current==generation)LibraryStatus.Text=models.Length>0?"Model name scan cancelled. Stored role labels retained.":"Finding animations cancelled. Try again when ready.";}
         catch(Exception ex){if(current==generation){ClearProjection();LibraryStatus.Text="Could not find animations. "+ex.Message;}}
         finally{if(ReferenceEquals(operation,own))operation=null;UpdateButtons();}
     }
     private string ReadyStatus()=>models.Length==0?"No suitable named cinematic animations were found. Other records remain available in Advanced / Research.":
-        $"{models.Count(m=>!m.IsRigid):N0} rigged model variants, {models.Count(m=>m.IsRigid):N0} animated objects, {models.Sum(m=>m.Clips.Count):N0} named animation choices. Choose a model to begin. These are stored assignments; playback is checked when you select an animation."+(projectedCinematic?.CompleteCandidateScope==false||projectedCompatibility?.Complete==false?" Partial results; some sources remain unavailable.":"");
+        $"{models.Count(m=>!m.IsRigid):N0} rigged model variants, {models.Count(m=>m.IsRigid):N0} animated objects, {models.Sum(m=>m.Clips.Count):N0} named animation choices. Choose a model to begin. These are stored assignments; playback is checked when you select an animation." + nameStatus +(projectedCinematic?.CompleteCandidateScope==false||projectedCompatibility?.Complete==false?" Partial results; some sources remain unavailable.":"");
     private void BuildProjection(MovieCinematicBulkIndex cinematic,CinematicRegistryRoleIndex registry,CinematicRigCompatibilityIndex compatibility,CancellationToken token)
     {
         if(budget is not {} memory||cinematic.Revision!=registry.Revision||cinematic.Revision!=compatibility.Revision)throw new InvalidOperationException("Animation sources changed.");
@@ -126,8 +135,55 @@ public partial class CinematicAnimationLibraryView : UserControl
         result=result.GroupBy(x=>x.Label,StringComparer.OrdinalIgnoreCase).SelectMany(g=>g.Count()==1?g:g.Select((m,i)=>m with{Label=$"{m.Label} · variant {i+1}"})).ToArray();
         token.ThrowIfCancellationRequested();
         var reserve=memory.Reserve(checked(4096L+result.Sum(m=>256L+2L*(m.Label.Length+m.SearchNames.Length+m.RoleAliases.Length)+m.Clips.Count*96L)),"animation library choices");
-        retained?.Dispose();retained=reserve;models=result;projectedCinematic=cinematic;projectedRegistry=registry;projectedCompatibility=compatibility;
+        retained?.Dispose();retained=reserve;retainedNames?.Dispose();retainedNames=null;nameStatus="";ModelNameReadBytes=0;models=result;projectedCinematic=cinematic;projectedRegistry=registry;projectedCompatibility=compatibility;
         RefreshModels();
+    }
+    private async Task QualifyModelNamesAsync(MovieActorRoleView r,long current,CancellationToken token)
+    {
+        if(r.LibrarySnapshot is not {} source||budget is not {} memory||projectedRegistry?.Revision is not {} revision||
+            revision.IndexContentId!=source.IndexContentId||revision.PhysicalSourceStamp!=source.PhysicalSourceStamp)return;
+        var original=models;var candidates=original.Where(m=>!m.IsRigid).OrderByDescending(m=>m.Clips.Count).ThenBy(m=>m.Catalog.Ordinal).ToArray();
+        AssetMemoryBudget.Reservation? reservation=null;
+        try
+        {
+            reservation=memory.Reserve(checked(4096L+candidates.Length*8192L),"optional stored model labels");
+            var (qualified,visited,limit,readBytes)=await Task.Run(async()=>
+            {
+                const long cap=256L*1024*1024;long bytes=0;int visited=0;bool limit=false;
+                var names=new Dictionary<(ResourceIdentity,ResourceIdentity,uint),(QualifiedHeadContext Evidence,string Label)>();
+                using var softLimit=CancellationTokenSource.CreateLinkedTokenSource(token);softLimit.CancelAfter(TimeSpan.FromMinutes(2));
+                foreach(var model in candidates)
+                {
+                    token.ThrowIfCancellationRequested();
+                    if(bytes>cap-16||softLimit.IsCancellationRequested){limit=true;break;}
+                    CinematicModelNameReader.Result result;
+                    try{result=await CinematicModelNameReader.ReadAsync(source,model.Catalog,model.Container,model.RigId,memory,
+                        Math.Min(CinematicModelNameReader.MaximumReadBytes,cap-bytes),softLimit.Token,length=>bytes+=length).ConfigureAwait(false);}
+                    catch(OperationCanceledException)when(!token.IsCancellationRequested){limit=true;break;}
+                    visited++;
+                    if(result.Evidence is {} evidence&&CinematicModelNameReader.DisplayName(evidence) is {} label)
+                        names.Add((model.Catalog,model.Container,model.RigId),(evidence,label));
+                }
+                return(names,visited,limit,bytes);
+            },token);
+            token.ThrowIfCancellationRequested();
+            if(current!=generation||!ReferenceEquals(research,r)||!ReferenceEquals(r.LibrarySnapshot,source)||
+                !ReferenceEquals(models,original)||r.CurrentRegistryRoleIndex!=projectedRegistry)return;
+            projectedRegistry!.EnsureCurrent(source);
+            // Native names annotate an exact variant; never use a string to merge identities or choose a clip.
+            var renamed=original.Select(m=>qualified.TryGetValue((m.Catalog,m.Container,m.RigId),out var n)
+                ?m with{Label=n.Label,SearchNames=m.SearchNames+" "+n.Evidence.StoredPrefix,HeadContext=n.Evidence}:m).ToArray();
+            models=renamed.GroupBy(m=>m.Label,StringComparer.OrdinalIgnoreCase)
+                .SelectMany(g=>g.Count()==1?g:g.OrderBy(m=>m.Catalog.Ordinal).Select((m,i)=>m with{Label=$"{m.Label} · model {i+1}"}))
+                .OrderBy(m=>m.Label,StringComparer.OrdinalIgnoreCase).ThenBy(m=>m.Catalog.Ordinal).ToArray();
+            retainedNames?.Dispose();retainedNames=reservation;reservation=null;ModelNameReadBytes=readBytes;
+            nameStatus=$" {qualified.Count:N0} models have a verified stored head-context name; other models retain their stored role labels."
+                +(limit||visited<candidates.Length?" Model name scan reached its optional limit.":"");
+            RefreshModels();
+        }
+        catch(ArchiveException e) when(e.Code=="SourceChanged"){throw;}
+        catch(Exception e)when(e is System.IO.IOException or System.Text.RegularExpressions.RegexMatchTimeoutException){nameStatus=" Some optional model names were unavailable; stored role labels retained.";}
+        finally{reservation?.Dispose();}
     }
     private void RefreshModels()
     {
@@ -164,7 +220,7 @@ public partial class CinematicAnimationLibraryView : UserControl
         bool ready=!busy&&research is not null&&Models.SelectedItem is ModelChoice model&&Animations.SelectedItem is ClipChoice clip&&model.Clips.Contains(clip)&&
             (model.IsRigid?clip.Item is not null&&NativeRigidItemAnimationSession.CanAttempt(clip.Item):clip.Item is null&&research.AuthoredClipProvider is not null);
         PreviewAnimation.IsEnabled=ExportAnimation.IsEnabled=ready;
-        if(!busy)SelectedAnimationStatus.Text=Animations.SelectedItem is ClipChoice selected?"Selected: "+selected.Name+" — the model and motion are validated before preview or export.":"Choose a model and an animation.";
+        if(!busy)SelectedAnimationStatus.Text=Animations.SelectedItem is ClipChoice selected?"Selected: "+selected.Name+" — the model and motion are validated before preview or export.":Models.SelectedItem is ModelChoice chosen&&chosen.HeadContext is not null?"Model name from stored head context. Choose an animation.":"Choose a model and an animation.";
     }
     private async Task RunAsync(bool export)
     {

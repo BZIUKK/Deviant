@@ -155,6 +155,12 @@ internal static class Program
             """;
         Check(ForwardedOpacity(saturatedForward)==(true,true),"exact native saturated forward alpha and auxiliary red flag qualified");
         const string localShadow = "S_MATERIAL_ATTRIBUTES ComputeHypershade(){vec4 out_color0;MaterialAttributes.mayaNodeColor=out_color0;return MaterialAttributes;}";
+        var dynamicFlag=saturatedForward.Replace("out vec4 out_color1","out float out_color1").Replace("out_color1.r=0.0;",
+            "uint flags=int(texelFetch(sampler2D(g_rb2DPassTextures[8+glslHack].rHandle.xy),ivec2(fScreenCoord),0).r*255.0);out_color1.r=float(flags|16)*(1.0/255.0);");
+        Check(ForwardedOpacity(dynamicFlag+localShadow)==(true,true),"native auxiliary pass flag read preserves framebuffer alpha");
+        Check(!ForwardedOpacity(dynamicFlag.Replace("flags|16","flags|8")).Qualified,"unknown auxiliary flag variant stays unqualified");
+        Check(!ForwardedOpacity(dynamicFlag.Replace("out_color1.r=float","out_color0.a=float")).Qualified,"auxiliary flag cannot write primary alpha");
+        Check(!ForwardedOpacity(dynamicFlag+"vec4 texelFetch(sampler2D s,ivec2 p,int lod){return vec4(0.0);}").Qualified,"foreign texelFetch helper refused");
         Check(ForwardedOpacity(saturatedForward+localShadow)==(true,true),"exact local hypershade shadow cannot alter framebuffer alpha");
         Check(!ForwardedOpacity(saturatedForward+localShadow.Replace("mayaNodeColor","transparency")).Qualified,"local shadow read into coverage not qualified");
         Check(!ForwardedOpacity(saturatedForward+localShadow.Replace("vec4 out_color0;","vec4 out_color0;out_color0.a=0.3;")).Qualified,"extra output mutation refuses qualification");

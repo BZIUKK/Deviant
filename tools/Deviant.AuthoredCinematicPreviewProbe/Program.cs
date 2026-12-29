@@ -145,9 +145,31 @@ foreach(var group in requests.GroupBy(r=>r.Catalog))
             using var snapshot=await loader.LoadSnapshotAsync(container,request.Catalog,[detail.Selection!],token:token,maximumPreviewDimension:128,bindRig:rig);
             var mesh=snapshot.Meshes.Values.Single();
             using var session=await CompatibleArchiveClipSession.OpenAsync(source,binding,mesh,request.Selector,budget,token);
+            var ownerWitness=session.OwnerOnlyMotionWitnessSeconds;
+            session.EnsureUnchanged();
+            if(ownerWitness!=session.Binding.FindOwnerOnlyMotionWitness(token))throw new InvalidDataException("Owner only witness not reproducible.");
+            if(diverse&&request.Role.StoredCharacterCatalog!.CatalogId==2535&&request.Clip.Ordinal==252123)
+            {
+                if(ownerWitness is not float witness||witness<=0||witness>session.Binding.Timing.Duration)
+                    throw new InvalidOperationException("Exact Gun owner-only proof was not obtained.");
+                var localA=session.Binding.LocalPose(0);var localB=session.Binding.LocalPose(witness);
+                if(localA.Length!=localB.Length||localA.Zip(localB).Any(p=>!Near(p.First,p.Second)))
+                    throw new InvalidDataException("Owner-only witness had changing bound local pose.");
+                var rootA=session.Binding.RootLocalAt(0);var rootB=session.Binding.RootLocalAt(witness);
+                if(rootA==rootB)throw new InvalidDataException("Owner-only witness did not move evaluated root.");
+                Console.WriteLine($"PASS full-sample owner-only Gun witness {witness:R} seconds, constant evaluated locals, changing native owner.");
+            }
+            else if(diverse&&ownerWitness is not null)
+                throw new InvalidDataException("Ordinary moving local-track model incorrectly classified owner-only.");
+            if(diverse&&request.Role.StoredCharacterCatalog!.CatalogId is 2535 or 1551)
+            {
+                using var canceled=new CancellationTokenSource();canceled.Cancel();
+                try{_ =session.Binding.FindOwnerOnlyMotionWitness(canceled.Token);throw new InvalidOperationException("Owner proof ignored cancel.");}
+                catch(OperationCanceledException){Console.WriteLine("PASS owner proof cancellation");}
+            }
             var mid=session.Binding.Timing.Duration/2;
-            bool inPlace=true;
-            var first=session.Binding.GlobalPose(0,true,token);var second=session.Binding.GlobalPose(mid,true,token);
+            bool inPlace=ownerWitness is null;
+            var first=session.Binding.GlobalPose(0,inPlace,token);var second=session.Binding.GlobalPose(mid,inPlace,token);
             if(first.Length!=second.Length||first.Zip(second).Any(p=>!Finite(p.First)||!Finite(p.Second)))throw new InvalidDataException("Nonfinite authored preview joint matrix.");
             int moving=first.Zip(second).Count(p=>p.First!=p.Second);
             if(moving==0&&diverse)
@@ -163,7 +185,7 @@ foreach(var group in requests.GroupBy(r=>r.Catalog))
             foreach(var (k,p) in f0.Primitives){var q=fm.Primitives[k];if(p.Positions.Count!=q.Positions.Count)throw new InvalidDataException("Preview vertex count changed.");vertices+=p.Positions.Count;for(int i=0;i<p.Positions.Count;i++){var a=p.Positions[i];var b=q.Positions[i];if(!float.IsFinite(a.X)||!float.IsFinite(a.Y)||!float.IsFinite(a.Z)||!float.IsFinite(b.X)||!float.IsFinite(b.Y)||!float.IsFinite(b.Z))throw new InvalidDataException("Nonfinite authored preview vertex.");if(a!=b)changed++;}}
             if(moving==0||changed==0)throw new InvalidDataException("No observed nonconstant authored preview, including owner motion.");
             uint catalogId=request.Role.StoredCharacterCatalog!.CatalogId;previews.Add(catalogId);
-            Console.WriteLine(JsonSerializer.Serialize(new{Preview=true,Catalog=catalogId,Clip=request.Clip.Ordinal,Model=request.Evidence.Pair.Container.Ordinal,Duration=session.Binding.Timing.Duration,InPlace=inPlace,MovingJoints=moving,Joints=first.Length,Vertices=vertices,ChangedVertices=changed}));
+            Console.WriteLine(JsonSerializer.Serialize(new{Preview=true,Catalog=catalogId,Clip=request.Clip.Ordinal,Model=request.Evidence.Pair.Container.Ordinal,Duration=session.Binding.Timing.Duration,OwnerWitness=ownerWitness,InPlace=inPlace,MovingJoints=moving,Joints=first.Length,Vertices=vertices,ChangedVertices=changed}));
             if(session.Descriptor.Identity!=request.Clip||session.Binding.SkeletonIdentity!=request.SourceRig||session.Selector.InlineSha256 is null)throw new InvalidDataException("Preview exact source identity mismatch.");
             try
             {
@@ -174,7 +196,7 @@ foreach(var group in requests.GroupBy(r=>r.Catalog))
             try
             {
             using var exported=await session.CreateFbxInputsAsync(request.ExportClipName,token);
-            Console.WriteLine(JsonSerializer.Serialize(new{Catalog=request.Role.StoredCharacterCatalog!.CatalogId,request.Clip.Ordinal,Model=request.Evidence.Pair.Container.Ordinal,Skeleton=request.SourceRig.MemberPath,Duration=session.Binding.Timing.Duration,InPlace=inPlace,MovingJoints=moving,Joints=first.Length,Vertices=vertices,ChangedVertices=changed,ExportClipName=request.ExportClipName,ExportJoints=exported.Skeleton.Joints.Count,SelectorSHA=session.Selector.InlineSha256}));
+            Console.WriteLine(JsonSerializer.Serialize(new{Catalog=request.Role.StoredCharacterCatalog!.CatalogId,request.Clip.Ordinal,Model=request.Evidence.Pair.Container.Ordinal,Skeleton=request.SourceRig.MemberPath,Duration=session.Binding.Timing.Duration,OwnerWitness=ownerWitness,InPlace=inPlace,MovingJoints=moving,Joints=first.Length,Vertices=vertices,ChangedVertices=changed,ExportClipName=request.ExportClipName,ExportJoints=exported.Skeleton.Joints.Count,SelectorSHA=session.Selector.InlineSha256}));
             if(catalogId==1613||diverse&&session.Binding.Joints.Count<=32) ValidateIndependentChannels(session.Binding, exported.Animation, token);
             exports.Add(catalogId);success++;break;
             }catch(InvalidDataException e){exportFailures.Add((catalogId,request.Clip.Ordinal,e.Message));Console.WriteLine($"EXPORT NOT QUALIFIED catalog {catalogId}, clip {request.Clip.Ordinal}: {e.Message}");}
@@ -185,8 +207,14 @@ foreach(var group in requests.GroupBy(r=>r.Catalog))
 int expectedVariants=requests.Select(r=>r.Catalog).Distinct().Count();
 Console.WriteLine($"PREVIEW VARIANTS {previews.Count}/{expectedVariants}; EXPORT INPUT VARIANTS {exports.Count}/{expectedVariants}; budget {budget.UsedBytes}, peak {budget.PeakBytes}");
 if(!diverse&&(!previews.SetEquals(new uint[]{819,1250,1613})||!exports.SetEquals(new uint[]{819,1250,1613})||!exportFailures.Any(e=>e.Catalog==819&&e.Clip==232209&&e.Error.StartsWith("AnimationFbxInterpolationTolerance: ",StringComparison.Ordinal))))throw new InvalidOperationException("Authored actual preview/export scope differed.");
-if(diverse&&(expectedVariants<6||previews.Count<6||exports.Count<6))throw new InvalidOperationException("Diverse actual variant baseline regressed.");
+if(diverse&&(expectedVariants<7||previews.Count<7||exports.Count<7))throw new InvalidOperationException("Diverse actual variant baseline regressed.");
 if(budget.UsedBytes!=0)throw new InvalidOperationException("Budget leaked.");
+static bool Near(Matrix4x4 a,Matrix4x4 b)
+{
+    var x=new[]{a.M11,a.M12,a.M13,a.M14,a.M21,a.M22,a.M23,a.M24,a.M31,a.M32,a.M33,a.M34,a.M41,a.M42,a.M43,a.M44};
+    var y=new[]{b.M11,b.M12,b.M13,b.M14,b.M21,b.M22,b.M23,b.M24,b.M31,b.M32,b.M33,b.M34,b.M41,b.M42,b.M43,b.M44};
+    return x.Zip(y).All(p=>float.IsFinite(p.First)&&float.IsFinite(p.Second)&&MathF.Abs(p.First-p.Second)<=.000001f);
+}
 static bool Finite(Matrix4x4 m)=>new[]{m.M11,m.M12,m.M13,m.M14,m.M21,m.M22,m.M23,m.M24,m.M31,m.M32,m.M33,m.M34,m.M41,m.M42,m.M43,m.M44}.All(float.IsFinite);
 
 static void ValidateIndependentChannels(NativeAnimationRigBinding binding,FbxAnimationExportInput input,CancellationToken token)

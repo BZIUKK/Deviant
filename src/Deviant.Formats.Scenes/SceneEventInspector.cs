@@ -72,8 +72,12 @@ public static class SceneEventReader
 public sealed record SceneEventTarget(SceneEventNativeReference Reference,ReferenceResolution Resolution,
     ResourceIdentity? Entity,ReferenceResolution NodeResolution,ResourceIdentity? Node);
 public sealed record SceneEventInspectionRow(SceneEventFrame Frame,SceneEventRecord Event,IReadOnlyList<SceneEventTarget> Targets);
+/// <summary>One exact stored event reference to a native entity with a unique scene NODE.
+/// This is a reference, not evidence of script ownership or runtime invocation.</summary>
+public sealed record SceneEventNodeLink(SceneEventInspectionRow Row,SceneEventTarget Target);
 public sealed record SceneEventInspection(SourceRevision Revision,ResourceIdentity Container,IReadOnlyList<SceneEventFrame> Frames,
-    IReadOnlyList<SceneEventInspectionRow> Events,IReadOnlyList<string> Diagnostics);
+    IReadOnlyList<SceneEventInspectionRow> Events,IReadOnlyList<string> Diagnostics,
+    IReadOnlyDictionary<ResourceIdentity,IReadOnlyList<SceneEventNodeLink>> NodeReferences);
 
 /// <summary>Resolve only typed pairs inside the exact scene section; event source has no spatial origin.</summary>
 public static class SceneEventInspector
@@ -94,6 +98,7 @@ public static class SceneEventInspector
         }
         var nodes=section.Hierarchy.Nodes.GroupBy(n=>n.Identity).Where(g=>g.Count()==1&&g.First().Record.Revision==rev).Select(g=>g.Key).ToHashSet();
         var frames=new List<SceneEventFrame>();var rows=new List<SceneEventInspectionRow>();var diagnostics=new List<string>();
+        var byNode=new Dictionary<ResourceIdentity,List<SceneEventNodeLink>>();
         int totalEvents=0,totalTargets=0;long bytes=0;
         foreach(var source in section.Objects.Where(f=>f.NativeType==SceneEventReader.NativeType))
         {
@@ -125,10 +130,26 @@ public static class SceneEventInspector
                     }
                     targets.Add(new(r,resolved,entity,nodeResolution,node));
                 }
-                rows.Add(new(frame,e,targets.AsReadOnly()));
+                var row=new SceneEventInspectionRow(frame,e,targets.AsReadOnly());rows.Add(row);
+                // The existing total-target cap also bounds this reverse table.
+                // Never join by event name, numeric ID alone, or mesh identity.
+                foreach(var target in targets)
+                {
+                    token.ThrowIfCancellationRequested();
+                    if(target.Node is not {} qualifiedNode||target.Entity is null||
+                       target.Resolution is not {Status:ReferenceStatus.Unique,Candidates.Count:1}||
+                       target.NodeResolution is not {Status:ReferenceStatus.Unique,Candidates.Count:1}||
+                       target.Resolution.Candidates[0]!=target.Entity||target.NodeResolution.Candidates[0]!=qualifiedNode)continue;
+                    if(!byNode.TryGetValue(qualifiedNode,out var links))byNode[qualifiedNode]=links=[];
+                    links.Add(new(row,target));
+                }
             }
         }
-        token.ThrowIfCancellationRequested();return new(rev,container,frames.AsReadOnly(),rows.AsReadOnly(),diagnostics.AsReadOnly());
+        token.ThrowIfCancellationRequested();
+        var nodeReferences=new System.Collections.ObjectModel.ReadOnlyDictionary<ResourceIdentity,IReadOnlyList<SceneEventNodeLink>>(
+            byNode.ToDictionary(pair=>pair.Key,pair=>(IReadOnlyList<SceneEventNodeLink>)pair.Value.AsReadOnly()));
+        token.ThrowIfCancellationRequested();
+        return new(rev,container,frames.AsReadOnly(),rows.AsReadOnly(),diagnostics.AsReadOnly(),nodeReferences);
         ReferenceResolution Resolve(uint type,uint id)
         {
             if(type==0&&id==0)return new(ReferenceStatus.Unresolved,[],"No reference stored.");

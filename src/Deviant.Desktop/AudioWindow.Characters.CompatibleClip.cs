@@ -79,7 +79,7 @@ public partial class AudioWindow
             await modelView.SetAnimationAsync(display,retained.Binding.Timing.Duration,
                 (seconds,inPlace,cancellation)=>Task.Run(()=>retained.CreateFrame((float)seconds,inPlace,cancellation),cancellation),
                 ct=>{VerifyCharacterPoseSelection(owner,navigation,model,binding,detail,ct);retained.EnsureUnchanged();return Task.CompletedTask;},
-                retained,token);
+                retained,token,ownerMotionOnly:retained.OwnerOnlyMotionWitnessSeconds is not null);
             animationAttached=true;
             VerifyCharacterPoseSelection(owner,navigation,model,binding,detail,token);
             compatibleClipSelection=new(model,binding,detail,exact,assignment,authored);

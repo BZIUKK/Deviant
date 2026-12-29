@@ -77,6 +77,64 @@ public sealed class NativeAnimationRigBinding
     public AnimationVersion14Timing Timing => clip.Timing;
     public float TranslationScale => translationScale;
 
+    /// <summary>
+    /// Proves an owner-only clip from its complete, already decoded native samples.
+    /// The result is the exact source-time witness of nonconstant owner motion;
+    /// any varying bound local track (even tiny quantization differences) rejects
+    /// the automatic preference. No actor names, rig sizes or sparse pose guesses.
+    /// </summary>
+    public float? FindOwnerOnlyMotionWitness(CancellationToken token = default)
+    {
+        token.ThrowIfCancellationRequested();
+        if (rootTrack < 0 || (clip.Tracks[rootTrack].Flags & 0x0B) == 0) return null;
+        var timing=clip.Timing;
+        if (timing.Count < 2 || (long)timing.Count*clip.Tracks.Count > AnimationWideSamples.MaximumSamples)
+            return null;
+        // Disprove a stationary owner cheaply before considering local tracks.
+        var rootStart=clip.RawSample(0,rootTrack);Matrix4x4 firstRoot;
+        try{firstRoot=RootLocalAt(0);}catch(InvalidDataException){return null;}
+        float? witness=null;
+        for(int frame=1;frame<timing.Count;frame++)
+        {
+            if((frame&255)==0)token.ThrowIfCancellationRequested();
+            if(SamePoseSample(rootStart,clip.RawSample(frame,rootTrack)))continue;
+            float seconds=Math.Min(timing.Duration,(float)(frame*(double)timing.Period));
+            if(seconds>0)
+            {
+                try{if(OwnerMatrixChanged(firstRoot,RootLocalAt(seconds))){witness=seconds;break;}}
+                catch(InvalidDataException){return null;}
+            }
+        }
+        if(witness is null)return null;
+        // Constant raw local TRS and a fixed reference/relative composition imply
+        // constant local source transforms. q and -q are the same orientation;
+        // unused fourth translation/scale components do not enter the pose matrix.
+        foreach (var binding in Tracks)
+        {
+            token.ThrowIfCancellationRequested();
+            var first=clip.RawSample(0,binding.TrackOrdinal);
+            for(int frame=1;frame<timing.Count;frame++)
+            {
+                if((frame&255)==0)token.ThrowIfCancellationRequested();
+                if(!SamePoseSample(first,clip.RawSample(frame,binding.TrackOrdinal)))return null;
+            }
+        }
+        token.ThrowIfCancellationRequested();
+        return witness;
+    }
+    private static bool SamePoseSample(AnimationTransformSample a,AnimationTransformSample b)=>
+        (a.Rotation==b.Rotation||a.Rotation==-b.Rotation)&&
+        a.Translation.X==b.Translation.X&&a.Translation.Y==b.Translation.Y&&a.Translation.Z==b.Translation.Z&&
+        a.Scale.X==b.Scale.X&&a.Scale.Y==b.Scale.Y&&a.Scale.Z==b.Scale.Z;
+
+    // A conservative minimum excludes mere float reconstruction roundoff; any
+    // uncertain profile keeps the ordinary in-place default.
+    private static bool OwnerMatrixChanged(Matrix4x4 a,Matrix4x4 b)=>
+        Different(a.M11,b.M11)||Different(a.M12,b.M12)||Different(a.M13,b.M13)||
+        Different(a.M21,b.M21)||Different(a.M22,b.M22)||Different(a.M23,b.M23)||
+        Different(a.M31,b.M31)||Different(a.M32,b.M32)||Different(a.M33,b.M33)||
+        Different(a.M41,b.M41)||Different(a.M42,b.M42)||Different(a.M43,b.M43);
+    private static bool Different(float a,float b)=>MathF.Abs(a-b)>0.000001f;
     public Matrix4x4 RootLocalAt(float seconds)
     {
         if (rootTrack < 0) return Matrix4x4.Identity;

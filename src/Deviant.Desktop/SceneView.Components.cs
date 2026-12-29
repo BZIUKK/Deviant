@@ -47,6 +47,7 @@ public partial class SceneView
             componentSource = document;
             var cards = componentInspector.ReadNode(node,lifetime.Token);
             componentNode = node;
+            RefreshComponentEventLinks();
             ComponentSelectionStatus.Text = cards.Count == 0
                 ? $"No associated native entities for this node.\n{node.Key}"
                 : $"{cards.Count:N0} native component(s)\n{node.Key}";
@@ -66,6 +67,7 @@ public partial class SceneView
     private void ClearComponentInspector(bool releaseSource = false)
     {
         componentNode = null;
+        ClearComponentEventLinks();
         ClearComponentDebugArrows();
         if (releaseSource) { componentSource = null; componentInspector = null; }
         if (ComponentCards is null) return;

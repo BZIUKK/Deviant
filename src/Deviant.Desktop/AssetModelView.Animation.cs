@@ -16,10 +16,10 @@ public partial class AssetModelView
     private long animationGeneration;
     private ulong animationFrameSequence;
 
-    /// <summary>Transfers source retention to the preview and starts a qualified clip paused and in place.</summary>
+    /// <summary>Transfers source retention to the preview and starts a qualified clip paused, with the exact owner-only motion preference if proven.</summary>
     public async Task SetAnimationAsync(AssetDescriptor clip, double duration,
         Func<double, bool, CancellationToken, Task<ModelAnimationFrame>> frames,
-        Func<CancellationToken, Task> validateSources, IDisposable retention, CancellationToken token = default)
+        Func<CancellationToken, Task> validateSources, IDisposable retention, CancellationToken token = default,bool ownerMotionOnly=false)
     {
         Dispatcher.VerifyAccess(); ArgumentNullException.ThrowIfNull(clip); ArgumentNullException.ThrowIfNull(frames);
         ArgumentNullException.ThrowIfNull(validateSources); ArgumentNullException.ThrowIfNull(retention);
@@ -54,7 +54,7 @@ public partial class AssetModelView
                 if (frame.Revision != selected.Revision) throw new InvalidDataException("AnimationPreviewFrameMismatch");
                 await ModelViewport.UpdatePoseAsync(new(frame.Revision, ++animationFrameSequence, frame.Primitives), cancellation);
                 await validateSources(cancellation);
-            });
+            },ownerMotionOnly);
             token.ThrowIfCancellationRequested();
             if (request != animationGeneration || !ReferenceEquals(snapshot, selected)) throw new OperationCanceledException(token);
         }

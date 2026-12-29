@@ -21,6 +21,7 @@ public partial class MovieActorRoleView : UserControl
     public string Filter{get=>RoleFilter.Text;set=>RoleFilter.Text=value;}
     public string StatusText=>RoleStatus.Text;
     internal AssetMemoryBudget? LibraryBudget=>budget;
+    internal ArchiveSnapshot? LibrarySnapshot=>snapshot;
     public ResourceIdentity? SelectedClipIdentity=>RoleRows.SelectedItem switch {Row r=>r.Evidence.Clip,BulkRow b=>b.Evidence.Clip,_=>null};
     public bool IsProcessing=>authoredActionActive||itemWindowProcessing||cancellation is not null||active.Any(t=>!t.IsCompleted);
     public void Bind(ArchiveSnapshot? source,AssetMemoryBudget? memory=null)

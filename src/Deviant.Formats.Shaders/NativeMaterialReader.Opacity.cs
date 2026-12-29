@@ -95,8 +95,16 @@ public sealed partial class NativeMaterialReader
         var exporters = ReadShaderFunctions(source).Where(f => f.Name == "ExportPixel").ToArray();
         if (exporters is not [var exporter] || exporter.ReturnType != "void" ||
             exporter.ParameterTypes is not ["vec3", "float", "vec2"]) return false;
-        var rgb = exporter.ParameterNames[0]; var opacity = exporter.ParameterNames[1];
-        if (Concat(exporter.Body) != $"out_color0.rgb={rgb};out_color0.a=saturate({opacity});out_color1.r=0.0;") return false;
+        var rgb = exporter.ParameterNames[0]; var opacity = exporter.ParameterNames[1]; var screen = exporter.ParameterNames[2];
+        var alpha = $"out_color0.rgb={rgb};out_color0.a=saturate({opacity});";
+        var body = Concat(exporter.Body);
+        // The second observed forward variant (native 2133:75746) reads the
+        // pass flag texture, ORs bit 16, and writes only the auxiliary red flag.
+        // It does not replace the framebuffer alpha or execute arbitrary helpers.
+        var flag = $"uintflags=int(texelFetch(sampler2D(g_rb2DPassTextures[8+glslHack].rHandle.xy),ivec2({screen}),0).r*255.0);" +
+            "out_color1.r=float(flags|16)*(1.0/255.0);";
+        if (body != alpha + "out_color1.r=0.0;" &&
+            (body != alpha + flag || ReadShaderFunctions(source).Any(f => f.Name == "texelFetch"))) return false;
         // The secondary target is an auxiliary flag, not a second alpha output;
         // refuse any other write/borrow, or any alternate global pixel writer.
         if (source.Count(t => t.Text == "out_color1") != 2 ||
