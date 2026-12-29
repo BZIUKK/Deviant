@@ -18,7 +18,7 @@
    <h:DirectionalLight3D Color="#E8E8E8" Direction="-1,-2,-1" />
    <h:DirectionalLight3D Color="#707E98" Direction="1,-0.3,1" />
   </h:Viewport3DX>
-  <local:SceneReferenceArrowOverlay x:Name="ReferenceArrowLayer" Visibility="Collapsed" IsHitTestVisible="False" ClipToBounds="True"/>
+  <local:SceneReferenceArrowOverlay x:Name="ReferenceArrowLayer" Visibility="Collapsed" IsHitTestVisible="False" ClipToBounds="True"/><local:SceneEventTargetOverlay x:Name="EventTargetLayer" Visibility="Collapsed" IsHitTestVisible="False" ClipToBounds="True"/>
   <StackPanel HorizontalAlignment="Left" VerticalAlignment="Top" Margin="8">
   <WrapPanel>
    <ComboBox x:Name="InspectionMode" Width="112" SelectedIndex="0" Margin="0,0,4,0"

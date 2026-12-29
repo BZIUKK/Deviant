@@ -8,12 +8,12 @@ var reader=new MovieTimelineReader();
 var passed=0;
 void Check(bool v,string name){if(!v)throw new InvalidOperationException(name);Console.WriteLine($"PASS {name}");passed++;}
 void Reject(Action a,string name){try{a();}catch(InvalidDataException){Check(true,name);return;}throw new InvalidOperationException(name);}
-byte[] Fixture(uint cls=0x10bf,float end=3,bool optional=false,uint graphType=0,uint graphId=0,uint soundNestedCount=0,bool unknownTopName=false,byte curveFlag=1,uint curveCount=2,bool curveNonfinite=false)
+byte[] Fixture(uint cls=0x10bf,float end=3,bool optional=false,uint graphType=0,uint graphId=0,uint soundNestedCount=0,bool unknownTopName=false,byte curveFlag=1,uint curveCount=2,bool curveNonfinite=false,byte cameraHelper=3,uint cameraVersion=1,bool cameraInvalidText=false,bool cameraNonfinite=false,uint fxVersion=4,bool fxAdditions=false,bool fxInvalidText=false)
 {
  using var m=new MemoryStream();using var w=new BinaryWriter(m);
  void T(ReadOnlySpan<byte> t,uint v){w.Write(t);w.Write(v);}
  T("MOV_MISC"u8,7);w.Write(0u);w.Write(new byte[29]);
- T("MOV_ELEM"u8,1);w.Write(1u);w.Write(cls);w.Write(cls is 0xfba or 0xfd8 or 0xfbd or 0x1195 or 0x10f7 or 0x1250?6u:5u);
+ T("MOV_ELEM"u8,1);w.Write(1u);w.Write(cls);w.Write(cls is 0xfba or 0xfd8 or 0xfbd or 0x1195 or 0x10f7 or 0x1250 or 0xff7 or 0x1240?6u:5u);
  T("COM_CONT"u8,6);w.Write(0u);T("LOADCONT"u8,2);
  T("SCRIPT  "u8,5);w.Write(1u);w.Write((byte)255);w.Write(new byte[5]);
  T("SC_FRM_W"u8,0);w.Write(new byte[12]);T("MOVIEABC"u8,6);
@@ -30,6 +30,23 @@ byte[] Fixture(uint cls=0x10bf,float end=3,bool optional=false,uint graphType=0,
  if(cls==0x1195){T("MPST_CHK"u8,2);if(unknownTopName){w.Write(2u);w.Write(new byte[]{0xff,0xfe});}else{w.Write(12u);w.Write("TopOverThere"u8);}}
  if(cls==0x10f7){T("SCPTCOND"u8,2);w.Write(0x20664C1F33DD2617ul);w.Write(0x8B274BDE352E90D5ul);}
  if(cls==0x1250){T("PPCA_CHK"u8,6);w.Write(35133);w.Write(1u);w.Write(1025u);w.Write(170u);w.Write(0u);w.Write(0u);w.Write(0x52A71CF706209D89ul);w.Write((byte)0);w.Write((byte)1);w.Write(curveFlag);if(curveFlag==1){w.Write(5u);w.Write("Value"u8);w.Write(curveCount);for(var i=0;i<Math.Min(curveCount,3);i++){w.Write(i==0&&curveNonfinite?float.NaN:i*10f);w.Write(60f+i*20f);w.Write(-5f);w.Write(-6f);w.Write(5f);w.Write(6f);}}}
+ if(cls==0xff7)
+ {
+  T("MOVCAMSY"u8,cameraVersion);
+  if(cameraInvalidText){w.Write(2u);w.Write(new byte[]{0xff,0xfe});}
+  else{w.Write(9u);w.Write("introparc"u8);}
+  w.Write((byte)0x80);w.Write((byte)1);w.Write(cameraHelper);w.Write(7u);
+  w.Write(cameraNonfinite?float.NaN:10f);w.Write(20f);w.Write(1f);w.Write(2f);w.Write(3f);w.Write(4f);w.Write((byte)2);w.Write(90f);
+ }
+ if(cls==0x1240)
+ {
+  T("INVK_CHK"u8,fxVersion);w.Write(0x66C13C05F53E1BD0ul);
+  void Bytes(byte[] text){w.Write((uint)text.Length);w.Write(text);}
+  Bytes(fxInvalidText?[0xff,0xfe]:"HOOD_OFF"u8.ToArray());
+  w.Write(fxAdditions?777u:0u);w.Write(fxAdditions?123456u:0u);
+  Bytes(fxAdditions?"unknown-extra"u8.ToArray():[]);
+  Bytes(fxAdditions?"_SCENE_:qdInstance1|Evt_TEST"u8.ToArray():[]);
+ }
  w.Flush();return m.ToArray();
 }
 var sample=Fixture();var doc=reader.Decode(4288,sample,0);
@@ -84,6 +101,54 @@ Check(reader.Decode(4288,Fixture(cls:0x1250,curveCount:0),0).Actions.Single().Pa
 Reject(()=>reader.Decode(4288,ppcaFixture[..^1],0),"truncated PPCA curve rejected");Reject(()=>reader.Decode(4288,Fixture(cls:0x1250,curveCount:10001),0),"PPCA curve count cap enforced");Reject(()=>reader.Decode(4288,Fixture(cls:0x1250,curveNonfinite:true),0),"nonfinite PPCA curve field rejected");
 var oldPPCA=(byte[])ppcaFixture.Clone();int ptag=oldPPCA.AsSpan().IndexOf("PPCA_CHK"u8);BinaryPrimitives.WriteUInt32LittleEndian(oldPPCA.AsSpan(ptag+8),5);Reject(()=>reader.Decode(4288,oldPPCA,0),"unqualified legacy PPCA version rejected");
 var withNext=ppcaFixture.Concat(Fixture(cls:0x1195)[61..]).Concat(Fixture(cls:0xdead)[61..]).ToArray();BinaryPrimitives.WriteUInt32LittleEndian(withNext.AsSpan(57),3);var ppcaPrefix=reader.DecodePrefix(4288,withNext,0);Check(ppcaPrefix.Actions.Count==2&&ppcaPrefix.Actions[0].EndOffset==ppcaPrefix.Actions[1].StartOffset&&ppcaPrefix.BlockedAction is {Index:2,ClassId:0xdead},"exact PPCA end advances only to contiguous qualified next frame and stops unknown");
+var eventFixture=Fixture(cls:0xff7,optional:true);
+var cameraAction=reader.Decode(4288,eventFixture,0).Actions.Single();
+Check(cameraAction.NativeClass=="MOVIE_EVENT_CAMERA_SYSTEM"&&cameraAction.EndOffset==eventFixture.Length&&cameraAction.AnimationReference is null&&
+ cameraAction.CameraSystemEvent is {TagExpressionText:"introparc",CamSysInterpolationRaw:0x80,UseZoningRaw:1,HelperVersion:3,Mode:7,AngleYaw:10,AnglePitch:20,SnapToQuarterRaw:2,QuarterAngleOffset:90} ce&&
+ ce.TagExpression.Span.SequenceEqual("introparc"u8)&&ce.GlobalPosComponents.SequenceEqual(new float[]{1,2,3,4})&&
+ cameraAction.EncodedAction.Span.SequenceEqual(eventFixture.AsSpan(cameraAction.StartOffset)), "camera event v1 helper3 exact native fields, flags, unknown optional and full record retained");
+var rawEvent=reader.Decode(4288,Fixture(cls:0xff7,cameraInvalidText:true),0).Actions.Single().CameraSystemEvent!;
+Check(rawEvent.TagExpressionText is null&&rawEvent.TagExpression.Span.SequenceEqual(new byte[]{0xff,0xfe}),"optional camera tag invalid text retained as raw bytes");
+foreach(byte helper in new byte[]{0,1,2,4})Reject(()=>reader.Decode(4288,Fixture(cls:0xff7,cameraHelper:helper),0),"unqualified event helper "+helper+" rejected");
+Reject(()=>reader.Decode(4288,Fixture(cls:0xff7,cameraVersion:5),0),"v5 not accepted as v1 camera event");
+Reject(()=>reader.Decode(4288,Fixture(cls:0xff7,cameraNonfinite:true),0),"nonfinite camera event field rejected");
+Reject(()=>reader.Decode(4288,eventFixture[..^1],0),"truncated camera event rejected");
+var oversizeEvent=(byte[])eventFixture.Clone();int evtag=oversizeEvent.AsSpan().IndexOf("MOVCAMSY"u8);
+BinaryPrimitives.WriteUInt32LittleEndian(oversizeEvent.AsSpan(evtag+12),65537);
+Reject(()=>reader.Decode(4288,oversizeEvent,0),"camera tag counted extent bounded");
+var wrongSections=(byte[])eventFixture.Clone();BinaryPrimitives.WriteUInt32LittleEndian(wrongSections.AsSpan(65),5);
+Reject(()=>reader.Decode(4288,wrongSections,0),"camera event wrong section count rejected");
+var afterEvent=eventFixture.Concat(Fixture(cls:0x1195)[61..]).Concat(Fixture(cls:0x1030)[61..]).ToArray();
+BinaryPrimitives.WriteUInt32LittleEndian(afterEvent.AsSpan(57),3);
+var cameraPrefix=reader.DecodePrefix(4288,afterEvent,0);
+Check(cameraPrefix.Actions.Count==2&&cameraPrefix.Actions[0].EndOffset==cameraPrefix.Actions[1].StartOffset&&
+ cameraPrefix.BlockedAction is {Index:2,ClassId:0x1030},"camera event advances to exact next supported frame; does not skip next unknown");
+var fxFixture=Fixture(cls:0x1240,optional:true);
+var fxAction=reader.Decode(4288,fxFixture,0).Actions.Single();
+Check(fxAction.NativeClass=="TYPE_INVOKE_FX_EVENT_ACTION"&&fxAction.EndOffset==fxFixture.Length&&fxAction.AnimationReference is null&&
+ fxAction.InvokeFxEvent is {TargetKey:0x66C13C05F53E1BD0,FXEventName:"HOOD_OFF",StoredPair:{Type:0,Id:0},UnknownText:"",FXFullPath:""} fx&&
+ fx.FXEventNameBytes.Span.SequenceEqual("HOOD_OFF"u8)&&fx.UnknownTextBytes.IsEmpty&&fx.FXFullPathBytes.IsEmpty&&
+ fxAction.EncodedAction.Span.SequenceEqual(fxFixture.AsSpan(fxAction.StartOffset)),
+ "v4 FX event exact target/name/absent typed pair and raw complete body preserved");
+var fxExtra=reader.Decode(4288,Fixture(cls:0x1240,fxAdditions:true),0).Actions.Single();
+Check(fxExtra.InvokeFxEvent is {StoredPair:{Type:777,Id:123456},UnknownText:"unknown-extra",FXFullPath:"_SCENE_:qdInstance1|Evt_TEST"} extra&&
+ extra.UnknownTextBytes.Span.SequenceEqual("unknown-extra"u8)&&extra.FXFullPathBytes.Span.SequenceEqual("_SCENE_:qdInstance1|Evt_TEST"u8)&&
+ fxExtra.AnimationReference is null,"additive nonempty unknown fields and nonzero pair preserved without fabricated typed target");
+var fxRaw=reader.Decode(4288,Fixture(cls:0x1240,fxInvalidText:true),0).Actions.Single().InvokeFxEvent!;
+Check(fxRaw.FXEventName is null&&fxRaw.FXEventNameBytes.Span.SequenceEqual(new byte[]{0xff,0xfe}),"invalid optional FX name preserved as raw bytes");
+foreach(uint version in new uint[]{1,2,3,5})Reject(()=>reader.Decode(4288,Fixture(cls:0x1240,fxVersion:version),0),"unqualified FX version "+version+" rejected");
+Reject(()=>reader.Decode(4288,fxFixture[..^1],0),"truncated required FX body rejected");
+var oversizedFx=(byte[])fxFixture.Clone();int fxTag=oversizedFx.AsSpan().IndexOf("INVK_CHK"u8);
+BinaryPrimitives.WriteUInt32LittleEndian(oversizedFx.AsSpan(fxTag+20),65537);
+Reject(()=>reader.Decode(4288,oversizedFx,0),"bounded FX name count rejects oversized extent");
+var wrongFxSections=(byte[])fxFixture.Clone();BinaryPrimitives.WriteUInt32LittleEndian(wrongFxSections.AsSpan(65),5);
+Reject(()=>reader.Decode(4288,wrongFxSections,0),"wrong FX class sections rejected");
+var afterFx=eventFixture.Concat(fxFixture[61..]).Concat(Fixture(cls:0x1030)[61..]).ToArray();
+BinaryPrimitives.WriteUInt32LittleEndian(afterFx.AsSpan(57),3);
+var fxPrefix=reader.DecodePrefix(4288,afterFx,0);
+Check(fxPrefix.Actions.Count==2&&fxPrefix.Actions[0].CameraSystemEvent is not null&&fxPrefix.Actions[1].InvokeFxEvent is not null&&
+ fxPrefix.Actions[0].EndOffset==fxPrefix.Actions[1].StartOffset&&fxPrefix.BlockedAction is {Index:2,ClassId:0x1030},
+ "camera then FX events advance exactly and do not skip next unsupported class");
 var reference=action.AnimationReference!.Value;
 Check(MovieTimelineReader.ResolveAnimation(reference,"idx",[new("idx",1,2033,42),new("idx",2,2212,42),new("other",3,2033,42)]).Candidates.Single().Ordinal==1,"typed unique excludes wrong namespace/type");
 Check(MovieTimelineReader.ResolveAnimation(reference,"idx",[]).Status==MovieReferenceStatus.Missing,"missing typed candidate");

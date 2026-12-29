@@ -258,7 +258,7 @@ public partial class SceneView
             ? SceneViewport.Viewport.Camera?.CloneCurrentValue() as HelixToolkit.Wpf.SharpDX.PerspectiveCamera : null;
         LoadRegionButton.IsEnabled = false;
         activityTerminalStage = null;
-        renderLoadingActive = true;
+        renderLoadingActive = true; RefreshEventTargetOrigins();
         renderLoadingStage = "Reading scene";
         renderLoadingCompleted = renderLoadingTotal = 0;
         renderLoadingTotalKnown = false;
@@ -462,7 +462,7 @@ public partial class SceneView
             provisionalLease?.Dispose();
             if (generation == renderGeneration)
             {
-                renderLoadingActive = false;
+                renderLoadingActive = false; RefreshEventTargetOrigins();
                 UpdateLoadingProgress();
                 UpdateRegionButtons();
             }
@@ -575,7 +575,7 @@ public partial class SceneView
 
     public async Task ClearRenderingAsync()
     {
-        ClearComponentDebugArrows();
+        ClearComponentDebugArrows(); ClearEventTargetOrigins();
         ++renderGeneration;
         renderCancellation?.Cancel();
         try { await renderTask; } catch (OperationCanceledException) { } catch { }

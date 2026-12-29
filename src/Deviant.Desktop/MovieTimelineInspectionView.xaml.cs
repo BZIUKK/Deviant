@@ -96,7 +96,32 @@ public partial class MovieTimelineInspectionView : UserControl
         a.ScriptTop is {} top?$"StringID: {top.StringId??"unknown text"} (stored marker, no execution)":
         a.ScriptCondition is {} condition?$"Condition keys 0x{condition.RawConditionKey1:X16} / 0x{condition.RawConditionKey2:X16} (raw stored identifiers; not evaluated)":
         a.ParameterControl is {} parameter?ParameterSummary(parameter,linked):
+        a.CameraSystemEvent is {} camera?CameraEventSummary(camera):
+        a.InvokeFxEvent is {} fx?InvokeFxEventSummary(fx):
         a.MotionGraphSource is {} g?$"MotionGraphSource {g.Type}:{g.Id}":"-";
+    private static string InvokeFxEventSummary(MovieInvokeFxEvent fx)
+    {
+        static string Display(string? value,ReadOnlyMemory<byte> raw)
+        {
+            if(raw.IsEmpty)return "(empty)";
+            if(string.IsNullOrWhiteSpace(value)||value.Any(char.IsControl))return $"unavailable ({raw.Length} raw bytes)";
+            return value.Length<=512?value:value[..512]+"… (stored bytes preserved)";
+        }
+        string pair=fx.StoredPair is {Type:0,Id:0}?"absent (0:0)":$"{fx.StoredPair.Type}:{fx.StoredPair.Id} (unresolved)";
+        return $"Target raw 0x{fx.TargetKey:X16}; FXEventName {Display(fx.FXEventName,fx.FXEventNameBytes)}; typed pair {pair}; "+
+            $"unknown string {Display(fx.UnknownText,fx.UnknownTextBytes)}; FXFullPath {Display(fx.FXFullPath,fx.FXFullPathBytes)}. "+
+            "Stored event invocation; no resolved NODE, scene-event target or runtime execution.";
+    }
+    private static string CameraEventSummary(MovieCameraSystemEvent camera)
+    {
+        var name=camera.TagExpressionText;
+        if(string.IsNullOrWhiteSpace(name)||name.Any(char.IsControl))name=$"unavailable ({camera.TagExpression.Length} raw bytes)";
+        else if(name.Length>256)name=name[..256]+"… (stored expression preserved)";
+        return $"TagExpression {name}; CamSys Interpolation raw {camera.CamSysInterpolationRaw}; Use zoning raw {camera.UseZoningRaw}; "+
+            $"helper {camera.HelperVersion}; Mode {camera.Mode}; AngleYaw {F(camera.AngleYaw)}; AnglePitch {F(camera.AnglePitch)}; "+
+            $"GlobalPos ({string.Join(", ",camera.GlobalPosComponents.Select(F))}); SnapToQuarter raw {camera.SnapToQuarterRaw}; "+
+            $"QuarterAngleOffset {F(camera.QuarterAngleOffset)}. Stored settings, not camera keyframes or a resolved scene target.";
+    }
     private static string ParameterSummary(MovieParameterControl p,MovieTimelineLinkedAction linked)
     {
         var component=p.EntityAsSoundComponent;

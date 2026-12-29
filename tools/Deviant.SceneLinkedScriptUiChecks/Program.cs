@@ -104,11 +104,21 @@ internal static class Program
                 var condition=view.LinkedTimelineRows.Single(t=>t.Name=="CONDITION_2"&&t.Offset==513);
                 var funfair=view.LinkedTimelineRows.Single(t=>t.Name=="LookForFunFair");
                 Check(condition.Complete&&condition.Actions.Count==1&&condition.Actions[0].Kind=="Script condition"&&
-                    !funfair.Complete&&funfair.DeclaredCount==86&&funfair.Actions.Count==0,
+                    !funfair.Complete&&funfair.DeclaredCount==86&&funfair.Actions.Count==9&&funfair.Actions[0] is {Kind:"Camera system event",Name:"introparc"}&&funfair.Actions[7] is {Kind:"FX event",Name:"HOOD_OFF"}&&funfair.Actions[8] is {Kind:"FX event",Name:"HOOD_ON"},
                     "OUTSIDE actual complete condition and blocked LookForFunFair remain distinct and honest");
                 Console.WriteLine($"OUTSIDE actual {view.LinkedTimelineRows.Count} lists; {funfair.Name} {funfair.Actions.Count}/{funfair.DeclaredCount}, {condition.Name} {condition.Actions.Count}/{condition.DeclaredCount}");
                 int fidx=Array.FindIndex(view.LinkedTimelineRows.ToArray(),t=>t==funfair);timelines.SelectedIndex=fidx;
-                Check(actions.Text.Contains("Remaining actions unavailable"),"partial list visibly explains unsupported suffix");
+                Check(actions.Text.Contains("Camera system event: introparc")&&actions.Text.Contains("FX event: HOOD_OFF")&&actions.Text.Contains("FX event: HOOD_ON")&&actions.Text.Contains("Remaining actions unavailable")&&!actions.Text.Contains("0x"),"partial list names camera event and visibly explains unsupported suffix");
+                var eventDocument=await new MovieTimelineInspector().ReadAsync(snapshot,new(snapshot.IndexContentId,232613),16919,19419,token,true);
+                var exactCamera=eventDocument.Actions.First().Action.CameraSystemEvent!;
+                var summaryMethod=typeof(MovieTimelineInspectionView).GetMethod("CameraEventSummary",BindingFlags.Static|BindingFlags.NonPublic)!;
+                string advanced=(string)summaryMethod.Invoke(null,[exactCamera])!;
+                Check(advanced.Contains("TagExpression introparc")&&advanced.Contains("Use zoning raw 0")&&advanced.Contains("GlobalPos (0, 0, 0, 0)")&&advanced.Contains("not camera keyframes or a resolved scene target"),
+                    "Advanced camera parameters show exact stored fields without trajectory or resolved target claim");
+                var fxSummaryMethod=typeof(MovieTimelineInspectionView).GetMethod("InvokeFxEventSummary",BindingFlags.Static|BindingFlags.NonPublic)!;
+                string fxAdvanced=(string)fxSummaryMethod.Invoke(null,[eventDocument.Actions[7].Action.InvokeFxEvent!])!;
+                Check(fxAdvanced.Contains("Target raw 0x66C13C05F53E1BD0")&&fxAdvanced.Contains("FXEventName HOOD_OFF")&&fxAdvanced.Contains("typed pair absent (0:0)")&&
+                    fxAdvanced.Contains("no resolved NODE, scene-event target or runtime execution"),"Advanced FX exact key/name and absent pair without inferred target/playback");
                 // Exact index membership is required, including the scene and script revision.
                 var indexField=typeof(SceneView).GetField("linkedIndex",BindingFlags.Instance|BindingFlags.NonPublic)!;
                 var realIndex=(SceneGameObjectRegistryIndex)indexField.GetValue(view)!;

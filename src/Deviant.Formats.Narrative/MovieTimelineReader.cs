@@ -18,6 +18,12 @@ public sealed record MovieScriptTop(string? StringId,int PayloadOffset);
 public sealed record MovieScriptCondition(ulong RawConditionKey1,ulong RawConditionKey2,int PayloadOffset);
 public sealed record MovieCurveKey(float PositionTime,float PositionValue,float TanInTime,float TanInValue,float TanOutTime,float TanOutValue);
 public sealed record MovieParameterControl(int StoredDurationRaw,uint UnknownWord,MovieTypedReference SoundRtpc,MovieTypedReference EntityAsSoundComponent,ulong EntityKey,byte UseCurrentValueRaw,byte UnknownByte,byte CurveFlagRaw,string? CurveName,IReadOnlyList<MovieCurveKey> CurveKeys,int PayloadOffset);
+public sealed record MovieCameraSystemEvent(ReadOnlyMemory<byte> TagExpression,string? TagExpressionText,
+    byte CamSysInterpolationRaw,byte UseZoningRaw,byte HelperVersion,uint Mode,float AngleYaw,float AnglePitch,
+    IReadOnlyList<float> GlobalPosComponents,byte SnapToQuarterRaw,float QuarterAngleOffset,int PayloadOffset);
+public sealed record MovieInvokeFxEvent(ulong TargetKey,ReadOnlyMemory<byte> FXEventNameBytes,string? FXEventName,
+    MovieTypedReference StoredPair,ReadOnlyMemory<byte> UnknownTextBytes,string? UnknownText,
+    ReadOnlyMemory<byte> FXFullPathBytes,string? FXFullPath,int PayloadOffset);
 public sealed record MovieTimelineBlock(int Index,int Offset,uint? ClassId,uint? Sections,string Diagnostic);
 public sealed record MovieTimelineAction(int Index,int StartOffset,int EndOffset,uint ClassId,string NativeClass,
     uint SectionCount,float StoredStart,float StoredMiddleUnknown,float StoredEnd,
@@ -29,6 +35,8 @@ public sealed record MovieTimelineAction(int Index,int StartOffset,int EndOffset
     public MovieScriptTop? ScriptTop { get; init; }
     public MovieScriptCondition? ScriptCondition { get; init; }
     public MovieParameterControl? ParameterControl { get; init; }
+    public MovieCameraSystemEvent? CameraSystemEvent { get; init; }
+    public MovieInvokeFxEvent? InvokeFxEvent { get; init; }
     // The role of the second alias varies; preserve both values without assuming scene or attachment semantics.
     public MovieAnimationAliasKeys? StoredAliasKeys { get; init; }
     // ANIM v15 runtime+0x118, named MotionGraphSource by the native property writer.
@@ -48,7 +56,7 @@ public sealed record MovieTimelineDocument(int MovieOffset,int ListOffset,int Li
 /// <summary>
 /// Exact contiguous MOV_MISC v7/MOV_ELEM v1 subset, no tag scans.
 /// Qualified native classes: MOVIE_PLAY_ANIM_ACTION, MOVIE_GO_TO_MOVIE_CONDITION, TIME_CONTROL_ACTION,
-/// PLAY_SCRIPT_TOP, MOVIE_SCRIPT_CONDITION, PLAY_PARAMETER_CONTROL_ACTION and the qualified empty nested-curve subset of MOVIE_PLAY_SOUND_ACTION.
+/// PLAY_SCRIPT_TOP, MOVIE_SCRIPT_CONDITION, PLAY_PARAMETER_CONTROL_ACTION, MOVIE_EVENT_CAMERA_SYSTEM helper3, TYPE_INVOKE_FX_EVENT_ACTION v4, and the qualified empty nested-curve subset of MOVIE_PLAY_SOUND_ACTION.
 /// Serialized field widths proven by native callbacks; middle field/sentinels and
 /// time units are not asserted. No playback semantics or unknown-class skipping.
 /// </summary>
@@ -135,6 +143,8 @@ public sealed class MovieTimelineReader
                 0x1195 when sections==6=>"PLAY_SCRIPT_TOP",
                 0x10f7 when sections==6=>"MOVIE_SCRIPT_CONDITION",
                 0x1250 when sections==6=>"PLAY_PARAMETER_CONTROL_ACTION",
+                0xff7 when sections==6=>"MOVIE_EVENT_CAMERA_SYSTEM",
+                0x1240 when sections==6=>"TYPE_INVOKE_FX_EVENT_ACTION",
                 _=>throw new InvalidDataException($"Unsupported movie action class 0x{cls:X} / {sections} sections at byte {start}.")
         };
         c.Tag("COM_CONT"u8,6);c.Zero(4,"nested COM_CONT references");
@@ -152,12 +162,40 @@ public sealed class MovieTimelineReader
         var scriptTop=cls==0x1195?ReadScriptTop(c):null;
         var scriptCondition=cls==0x10f7?ReadScriptCondition(c):null;
         var parameterControl=cls==0x1250?ReadParameterControl(c,token):null;
+        var cameraEvent=cls==0xff7?ReadCameraSystemEvent(c):null;
+        var fxEvent=cls==0x1240?ReadInvokeFxEvent(c):null;
         var dur=to-from;
         float? duration=from>=0&&to>=from&&float.IsFinite(dur)?dur:null;
         return new(index,start,c.Position,cls,label,sections,from,middle,to,duration,animation?.Reference,
                 data.AsMemory(start,c.Position-start))
-                {StoredScriptName=scriptName,StoredAliasKeys=animation?.Keys,MotionGraphSource=animation?.Graph,MotionGraphSourceOffset=animation?.GraphOffset,TimeControl=timeControl,SoundControl=soundControl,ScriptTop=scriptTop,ScriptCondition=scriptCondition,ParameterControl=parameterControl};
+                {StoredScriptName=scriptName,StoredAliasKeys=animation?.Keys,MotionGraphSource=animation?.Graph,MotionGraphSourceOffset=animation?.GraphOffset,TimeControl=timeControl,SoundControl=soundControl,ScriptTop=scriptTop,ScriptCondition=scriptCondition,ParameterControl=parameterControl,CameraSystemEvent=cameraEvent,InvokeFxEvent=fxEvent};
 
+    }
+    private static MovieInvokeFxEvent ReadInvokeFxEvent(Cursor c)
+    {
+        c.Tag("INVK_CHK"u8,4);var offset=c.Position;
+        // Native v4 reader 0x140AB7270/writer 0x140AB7300:
+        // Target key, FXEventName, stored typed pair, unknown text, FXFullPath.
+        // Native property names are proven for Target/FXEventName/FXFullPath.
+        // No archive/alias/node or runtime target resolution inferred here.
+        var target=BinaryPrimitives.ReadUInt64LittleEndian(c.Take(8));var name=c.String().ToArray();
+        var pair=new MovieTypedReference(c.Word(),c.Word());var unknown=c.String().ToArray();var path=c.String().ToArray();
+        return new(target,name,OptionalText(name),pair,unknown,OptionalText(unknown),path,OptionalText(path),offset);
+    }
+    private static MovieCameraSystemEvent ReadCameraSystemEvent(Cursor c)
+    {
+        c.Tag("MOVCAMSY"u8,1);var offset=c.Position;
+        // Native v1 reader 0x14080DDE0 and writer 0x14080DE60. Counted expression,
+        // two bytes, then native helper 0x1409BFAD0. Only discriminator3 is
+        // qualified in actual source; its 33-byte body matches the existing v5
+        // settings helper. This stores controls, not camera poses/keyframes.
+        var expression=c.String().ToArray();var interpolation=c.Take(1)[0];var zoning=c.Take(1)[0];
+        var helper=c.Take(1)[0];if(helper!=3)throw new InvalidDataException($"Unsupported camera event helper {helper} (expected 3).");
+        var mode=c.Word();var yaw=c.Finite();var pitch=c.Finite();
+        var global=new[]{c.Finite(),c.Finite(),c.Finite(),c.Finite()};
+        var snap=c.Take(1)[0];var quarter=c.Finite();
+        return new(expression,OptionalText(expression),interpolation,zoning,helper,mode,yaw,pitch,
+            Array.AsReadOnly(global),snap,quarter,offset);
     }
     private static string? OptionalText(ReadOnlySpan<byte> bytes)
     {

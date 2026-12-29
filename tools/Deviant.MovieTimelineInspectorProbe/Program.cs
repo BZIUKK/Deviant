@@ -98,5 +98,63 @@ var res=new ArchiveResourceResolver(snapshot);var conditionBytes=await res.ReadA
 var independent=new MovieTimelineReader().DecodeAction(4288,conditionBytes,0);
 Assert(independent.EndOffset==228&&independent.ScriptCondition is {RawConditionKey1:0xE9575D350C4BD69F,RawConditionKey2:0xA573E1544813BEC1},"independent actual condition frame exact extent before next FBC action");
 Console.WriteLine(JsonSerializer.Serialize(new{Ordinal=232613,condition=condition.Document.StoredMovieName,conditionEnd=condition.RangeStart+condition.Document.ListEnd,markerList=overThere.Document.StoredMovieName,declared=overThere.Document.DeclaredActionCount,qualified=overThere.Actions.Count,absoluteStop=overThere.RangeStart+overThere.Document.ListEnd,overThere.Document.BlockedAction}));
+var funFairEvent=await inspector.ReadAsync(snapshot,funFair,16919,Math.Min(funFairRow.StoredSize,16919+1024*1024L),allowPrefix:true);
+var camera=funFairEvent.Actions.First().Action;
+Assert(funFairEvent.Document.StoredMovieName=="LookForFunFair"&&funFairEvent.Document.DeclaredActionCount==86&&
+ funFairEvent.Actions.Count==9&&funFairEvent.Document.BlockedAction is {Index:9,ClassId:0x1030} block&&block.Offset+16919==19419,
+ "actual LookForFunFair exact 9/86 contiguous; stops before class1030 at19419");
+Assert(camera.StartOffset+16919==16994&&camera.EndOffset+16919==17220&&camera.StoredScriptName=="CamSys Event"&&
+ camera.CameraSystemEvent is {TagExpressionText:"introparc",CamSysInterpolationRaw:0,UseZoningRaw:0,HelperVersion:3,Mode:0,AngleYaw:0,AnglePitch:0,SnapToQuarterRaw:0,QuarterAngleOffset:0} ev&&
+ ev.PayloadOffset+16919==17171&&ev.GlobalPosComponents.Count==4&&ev.GlobalPosComponents.All(v=>v==0)&&ev.TagExpression.Span.SequenceEqual("introparc"u8)&&
+ funFairEvent.Actions[1].Action.ScriptTop?.StringId=="TopEnd"&&funFairEvent.Actions.Skip(2).Take(5).All(a=>a.Action.SoundControl is not null),
+ "actual first event exact settings/extent followed by marker and five sound actions");
+var otherSource=new ResourceIdentity(snapshot.IndexContentId,39431);
+var otherBytes=await res.ReadAsync(otherSource,3019,248);
+var otherCamera=new MovieTimelineReader().DecodeAction(4288,otherBytes,0);
+Assert(otherCamera.EndOffset==232&&otherCamera.CameraSystemEvent is {TagExpressionText:"outbedwardrobe1",CamSysInterpolationRaw:0,UseZoningRaw:1,HelperVersion:3,Mode:0}&&
+ otherBytes.AsSpan(232,16).SequenceEqual(new byte[]{0x40,0x12,0,0,6,0,0,0,0x43,0x4f,0x4d,0x5f,0x43,0x4f,0x4e,0x54}),
+ "independent actual camera event39431 exact extent and next native frame anchor");
+var hoodOff=funFairEvent.Actions[7].Action;
+var hoodOn=funFairEvent.Actions[8].Action;
+Assert(hoodOff.StartOffset+16919==19003&&hoodOff.EndOffset+16919==19212&&hoodOn.StartOffset+16919==19212&&hoodOn.EndOffset+16919==19419&&
+ hoodOff.InvokeFxEvent is {TargetKey:0x66C13C05F53E1BD0,FXEventName:"HOOD_OFF",StoredPair:{Type:0,Id:0},FXFullPath:""}&&
+ hoodOn.InvokeFxEvent is {TargetKey:0x66C13C05F53E1BD0,FXEventName:"HOOD_ON",StoredPair:{Type:0,Id:0},FXFullPath:""},
+ "actual two contiguous FX event invocations exact target, names, absent pair and boundary");
+var signatures=new byte[]{0x40,0x12,0,0,6,0,0,0,0x43,0x4f,0x4d,0x5f,0x43,0x4f,0x4e,0x54};
+int fxTotal=0;
+foreach(var (ordinal,expected,expectedSha) in new[]{(232613,7,"75e332e1cdffdc81d5a36cc1d48dde04626603a3c5c992fc456e8bec166ec71b"),
+ (39431,4,"fdd8f5996979f20eab6c3df157e5659b86898ed84ea0d2e164ab0cd1542e67ea"),
+ (232195,20,"76979aee2cbc283756ba75223276003c34fa266d05a5841660cef7e5bf0268a4")})
+{
+ var src=snapshot.Records.Single(r=>r.Ordinal==ordinal);if(src.StoredSize>MovieTimelineReader.MaximumBulkInputBytes)throw new InvalidDataException("Directed FX control exceeds bound");
+ var data=await res.ReadAsync(new(snapshot.IndexContentId,ordinal),0,checked((int)src.StoredSize));
+ Assert(Convert.ToHexString(System.Security.Cryptography.SHA256.HashData(data)).ToLowerInvariant()==expectedSha,"exact directed FX script hash "+ordinal);
+ var directed=new List<MovieTimelineAction>();var timelineReader=new MovieTimelineReader();
+ int scan=0;
+ while(scan<=data.Length-signatures.Length)
+ {
+  int rel=data.AsSpan(scan).IndexOf(signatures);if(rel<0)break;
+  int at=scan+rel;scan=at+signatures.Length;
+  var fxFrame=timelineReader.DecodeActionFromSnapshot(4288,data,at);
+  Assert(fxFrame.InvokeFxEvent is {StoredPair:{Type:0,Id:0},UnknownText:""}&&fxFrame.EndOffset+16<=data.Length&&
+   data.AsSpan(fxFrame.EndOffset+8,8).SequenceEqual("COM_CONT"u8),"directed FX exact v4 frame end and next object "+ordinal+":"+at);
+  directed.Add(fxFrame);
+ }
+ Assert(directed.Count==expected,"directed independently framed FX count "+ordinal);
+ if(ordinal==232613)
+ {
+  var full=directed.Single(a=>a.StartOffset==19841);
+  Assert(full.EndOffset==20152&&full.InvokeFxEvent is {TargetKey:0xDF0192C5669018ED,FXEventName:"",FXFullPath:"_FUN_FAIR_OUTSIDE_:qdInstance1|_FXS_FUNFAIROUTSIDE_:qdInstance1|Evt_SNOWSTEP_FADE_ON_TO_OFF"},
+   "exact OUTSIDE full-path event and raw target; not contiguous timeline or resolved NODE");
+  Assert(directed.Count(a=>a.InvokeFxEvent!.FXFullPathBytes.Length>0)==5,"five actual stored full-path events in directed OUTSIDE script");
+ }
+ if(ordinal==232195)
+  Assert(directed.Single(a=>a.StartOffset==6301).InvokeFxEvent is {TargetKey:0x74754F64B220FF2E,FXEventName:"Evt_SNOW_CAM_CYCLO_ON"}&&
+   directed.Single(a=>a.StartOffset==6536).InvokeFxEvent is {TargetKey:0x74754F64B220FF2E,FXEventName:"Evt_SNOW_CAM_CYCLO_OFF"},
+   "actual CYCLO named ON/OFF raw target keys, no node link");
+ fxTotal+=directed.Count;
+}
+Assert(fxTotal==31,"31 exact independently framed FX controls across three directed scripts");
+Console.WriteLine(JsonSerializer.Serialize(new{LookForFunFair=funFairEvent.Document.StoredMovieName,Known=funFairEvent.Actions.Count,Declared=funFairEvent.Document.DeclaredActionCount,Stop=funFairEvent.RangeStart+funFairEvent.Document.ListEnd,Tag=camera.CameraSystemEvent!.TagExpressionText,OtherTag=otherCamera.CameraSystemEvent!.TagExpressionText}));
 if(args.Length>1&&args[1]=="--bulk")
  await TimelineBulkCensus.RunAsync(snapshot);

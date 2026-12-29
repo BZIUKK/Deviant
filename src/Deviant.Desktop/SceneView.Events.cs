@@ -47,7 +47,7 @@ public partial class SceneView
     private async Task CancelSceneEventsAsync(){eventCancellation?.Cancel();try{await eventTask;}catch(OperationCanceledException){}}
     private void ClearSceneEvents()
     {
-        eventCancellation?.Cancel();eventDocument=null;eventInspection=null;RefreshComponentEventLinks();if(SceneEventRows is null)return;
+        ClearEventTargetOrigins();eventCancellation?.Cancel();eventDocument=null;eventInspection=null;RefreshComponentEventLinks();if(SceneEventRows is null)return;
         SceneEventRows.ItemsSource=null;SceneEventTargets.ItemsSource=null;SceneEventDetails.Text=eventDetailsBase="";SceneEventStatus.Text="Load a scene to inspect its stored events.";UpdateEventButtons();
     }
     private void UpdateEventButtons()
@@ -55,7 +55,7 @@ public partial class SceneView
         if(ReadSceneEventsButton is null||OpenEventTargetButton is null)return;
         if(InspectEventBytecodeButton is not null)InspectEventBytecodeButton.IsEnabled=!sceneEventsActive&&SceneEventRows.SelectedItem is EventRow&&ReferenceEquals(section?.Result.Value,eventDocument);
         ReadSceneEventsButton.IsEnabled=section?.Result.Value is not null&&!sceneEventsActive&&eventInspection is null;
-        CancelSceneEventsButton.IsEnabled=sceneEventsActive;OpenEventTargetButton.IsEnabled=SceneEventTargets.SelectedItem is EventTargetRow row&&CanOpenEventTarget(row.Value);
+        CancelSceneEventsButton.IsEnabled=sceneEventsActive;OpenEventTargetButton.IsEnabled=SceneEventTargets.SelectedItem is EventTargetRow row&&CanOpenEventTarget(row.Value); RefreshEventTargetOrigins();
         UpdateComponentEventButtons();
     }
     private bool ComponentEventsCurrent()=>componentNode is not null&&componentSource is not null&&

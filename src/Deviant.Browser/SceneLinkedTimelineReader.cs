@@ -101,7 +101,7 @@ public static class SceneLinkedTimelineReader
             actions=checked(actions+document.Actions.Count);
             if(actions>MaximumActions)throw new InvalidDataException("Selected script exceeds the timeline action summary cap.");
             var summaries=document.Actions.Select(a=>new SceneLinkedTimelineAction(FriendlyKind(a.ClassId),
-                SafeText(a.ScriptTop?.StringId??a.StoredScriptName,512),a.StoredStart,a.StoredEnd)).ToArray();
+                SafeText(a.InvokeFxEvent?.FXEventName,512)??SafeText(a.InvokeFxEvent?.FXFullPath,512)??SafeText(a.CameraSystemEvent?.TagExpressionText??a.ScriptTop?.StringId??a.StoredScriptName,512),a.StoredStart,a.StoredEnd)).ToArray();
             lists.Add(new(p,document.ListEnd,SafeText(document.StoredMovieName,65536),document.ListSha256,
                 document.DeclaredActionCount,summaries,document.Complete));
         }
@@ -115,7 +115,7 @@ public static class SceneLinkedTimelineReader
     private static string FriendlyKind(uint id)=>id switch
     {
         0xfba=>"Animation",0x10bf=>"Go to movie condition",0xfd8=>"Time control",
-        0xfbd=>"Sound",0x1195=>"Script marker",0x10f7=>"Script condition",0x1250=>"Parameter control",
+        0xfbd=>"Sound",0x1195=>"Script marker",0x10f7=>"Script condition",0x1250=>"Parameter control",0xff7=>"Camera system event",0x1240=>"FX event",
         _=>"Stored action"
     };
 }
