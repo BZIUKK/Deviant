@@ -31,6 +31,18 @@ class Program
     if(actual.Length!=9||actual[0].ActionClass!="TIME_CONTROL_ACTION"||!actual[0].Parameters.Contains("RatioTarget 0.200000003")||actual[0].SourceExtent!="[614, 823)"||actual[1].SourceExtent!="[823, 1195)"||!actual[1].Reference.StartsWith("2033:38257")||actual[5].ActionClass!="MOVIE_PLAY_SOUND_ACTION"||!actual[5].Reference.Contains("1023:15137")||!actual[5].Parameters.Contains("BRICK_VOLUME")||actual[5].SourceExtent!="[2307, 2621)"||!status.Text.Contains("9/22")||!status.Text.Contains("3563")||!status.Text.Contains("Remaining declared actions are unknown"))throw new Exception("Actual bounded chase timeline row/status mismatch: "+status.Text+" first "+actual.FirstOrDefault());
     ordinal.Text="9187";start.Text="282";end.Text="1268";partial.IsChecked=false;await Inspect();
     if((rows.ItemsSource??throw new Exception("Timeline rows unavailable")).Cast<MovieTimelineInspectionView.ActionRow>().Count()!=3||!status.Text.Contains("3/3"))throw new Exception("Existing exact SWAT list regressed");
+    ordinal.Text="232613";start.Text="513";end.Text="849";partial.IsChecked=false;await Inspect();
+    var condition=(rows.ItemsSource??throw new Exception("Condition rows unavailable")).Cast<MovieTimelineInspectionView.ActionRow>().Single();
+    if(condition.ActionClass!="MOVIE_SCRIPT_CONDITION"||condition.SourceExtent!="[585, 849)"||!condition.Parameters.Contains("0x20664C1F33DD2617 / 0x8B274BDE352E90D5")||!condition.Parameters.Contains("not evaluated")||!status.Text.Contains("1/1")||!status.Text.Contains("CONDITION_2"))throw new Exception("Actual complete condition UI mismatch: "+status.Text);
+    ordinal.Text="232613";start.Text="4882";end.Text="5679";partial.IsChecked=true;await Inspect();
+    var markerRows=(rows.ItemsSource??throw new Exception("Marker rows unavailable")).Cast<MovieTimelineInspectionView.ActionRow>().ToArray();
+    if(markerRows.Length!=3||markerRows[0].ActionClass!="PLAY_SCRIPT_TOP"||!markerRows[0].Parameters.Contains("StringID: TopStopLutherDial")||!markerRows[1].Parameters.Contains("StringID: TopOverThere")||markerRows[0].SourceExtent!="[4954, 5157)"||markerRows[1].SourceExtent!="[5157, 5350)"||!status.Text.Contains("3/21")||!status.Text.Contains("5671")||!status.Text.Contains("0x1288"))throw new Exception("Actual marker prefix UI mismatch: "+status.Text);
+    if(args.Length>2)
+    {
+        var tabs=(TabControl)view.FindName("InspectorTabs");tabs.SelectedItem=tabs.Items.OfType<TabItem>().Single(t=>ReferenceEquals(t.Content,timeline));
+        timeline.SetResourceReference(Control.BackgroundProperty,"WindowBackground");timeline.Measure(new Size(1500,720));timeline.Arrange(new Rect(0,0,1500,720));timeline.UpdateLayout();await dispatcher.InvokeAsync(()=>{},DispatcherPriority.Render);
+        var bmp=new RenderTargetBitmap(1500,720,96,96,PixelFormats.Pbgra32);bmp.Render(timeline);var encoder=new PngBitmapEncoder();encoder.Frames.Add(BitmapFrame.Create(bmp));using var file=File.Create(args[2]);encoder.Save(file);
+    }
     await view.ClearAsync();if(rows.ItemsSource is not null||budget.UsedBytes!=0)throw new Exception("Timeline clear retained rows or budget");await view.DisposeAsync();
     Console.WriteLine("Actual hidden chase timeline strict/prefix/legacy UI passed.");exit=0;return;
    }

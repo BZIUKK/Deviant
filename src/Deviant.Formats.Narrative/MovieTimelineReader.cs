@@ -14,6 +14,8 @@ public readonly record struct MovieAnimationAliasKeys(ulong Primary,ulong Second
 public sealed record MovieTimeControl(float StoredDuration,float FadeInTime,float FadeOutTime,float RatioTarget,byte UseSystemTimeRaw,ulong RatioVariableKey1,ulong RatioVariableKey2,int PayloadOffset);
 public sealed record MovieSoundParameter(byte StoredFlag,string? StoredParameterName,uint? NestedCurveCount,uint RawValue,string? StoredLabel);
 public sealed record MovieSoundControl(MovieTypedReference SourceReference,ReadOnlyMemory<byte> RawFixedFields,IReadOnlyList<MovieSoundParameter> Parameters,int PayloadOffset);
+public sealed record MovieScriptTop(string? StringId,int PayloadOffset);
+public sealed record MovieScriptCondition(ulong RawConditionKey1,ulong RawConditionKey2,int PayloadOffset);
 public sealed record MovieTimelineBlock(int Index,int Offset,uint? ClassId,uint? Sections,string Diagnostic);
 public sealed record MovieTimelineAction(int Index,int StartOffset,int EndOffset,uint ClassId,string NativeClass,
     uint SectionCount,float StoredStart,float StoredMiddleUnknown,float StoredEnd,
@@ -22,6 +24,8 @@ public sealed record MovieTimelineAction(int Index,int StartOffset,int EndOffset
     public string? StoredScriptName { get; init; }
     public MovieTimeControl? TimeControl { get; init; }
     public MovieSoundControl? SoundControl { get; init; }
+    public MovieScriptTop? ScriptTop { get; init; }
+    public MovieScriptCondition? ScriptCondition { get; init; }
     // The role of the second alias varies; preserve both values without assuming scene or attachment semantics.
     public MovieAnimationAliasKeys? StoredAliasKeys { get; init; }
     // ANIM v15 runtime+0x118, named MotionGraphSource by the native property writer.
@@ -40,7 +44,8 @@ public sealed record MovieTimelineDocument(int MovieOffset,int ListOffset,int Li
 
 /// <summary>
 /// Exact contiguous MOV_MISC v7/MOV_ELEM v1 subset, no tag scans.
-/// Qualified native classes: MOVIE_PLAY_ANIM_ACTION, MOVIE_GO_TO_MOVIE_CONDITION TIME_CONTROL_ACTION and the qualified empty nested-curve subset of MOVIE_PLAY_SOUND_ACTION.
+/// Qualified native classes: MOVIE_PLAY_ANIM_ACTION, MOVIE_GO_TO_MOVIE_CONDITION, TIME_CONTROL_ACTION,
+/// PLAY_SCRIPT_TOP, MOVIE_SCRIPT_CONDITION and the qualified empty nested-curve subset of MOVIE_PLAY_SOUND_ACTION.
 /// Serialized field widths proven by native callbacks; middle field/sentinels and
 /// time units are not asserted. No playback semantics or unknown-class skipping.
 /// </summary>
@@ -124,6 +129,8 @@ public sealed class MovieTimelineReader
                 0x10bf when sections==5=>"MOVIE_GO_TO_MOVIE_CONDITION",
                 0xfd8 when sections==6=>"TIME_CONTROL_ACTION",
                 0xfbd when sections==6=>"MOVIE_PLAY_SOUND_ACTION",
+                0x1195 when sections==6=>"PLAY_SCRIPT_TOP",
+                0x10f7 when sections==6=>"MOVIE_SCRIPT_CONDITION",
                 _=>throw new InvalidDataException($"Unsupported movie action class 0x{cls:X} / {sections} sections at byte {start}.")
         };
         c.Tag("COM_CONT"u8,6);c.Zero(4,"nested COM_CONT references");
@@ -138,17 +145,31 @@ public sealed class MovieTimelineReader
         (MovieTypedReference Reference,MovieAnimationAliasKeys Keys,MovieTypedReference? Graph,int? GraphOffset)? animation=cls==0xfba?ReadAnimation(c):null;
         var timeControl=cls==0xfd8?ReadTimeControl(c):null;
         var soundControl=cls==0xfbd?ReadSoundControl(c,token):null;
+        var scriptTop=cls==0x1195?ReadScriptTop(c):null;
+        var scriptCondition=cls==0x10f7?ReadScriptCondition(c):null;
         var dur=to-from;
         float? duration=from>=0&&to>=from&&float.IsFinite(dur)?dur:null;
         return new(index,start,c.Position,cls,label,sections,from,middle,to,duration,animation?.Reference,
                 data.AsMemory(start,c.Position-start))
-                {StoredScriptName=scriptName,StoredAliasKeys=animation?.Keys,MotionGraphSource=animation?.Graph,MotionGraphSourceOffset=animation?.GraphOffset,TimeControl=timeControl,SoundControl=soundControl};
+                {StoredScriptName=scriptName,StoredAliasKeys=animation?.Keys,MotionGraphSource=animation?.Graph,MotionGraphSourceOffset=animation?.GraphOffset,TimeControl=timeControl,SoundControl=soundControl,ScriptTop=scriptTop,ScriptCondition=scriptCondition};
 
     }
     private static string? OptionalText(ReadOnlySpan<byte> bytes)
     {
         try{return new System.Text.UTF8Encoding(false,true).GetString(bytes);}
         catch(System.Text.DecoderFallbackException){return null;}
+    }
+    private static MovieScriptTop ReadScriptTop(Cursor c)
+    {
+        c.Tag("MPST_CHK"u8,2);var offset=c.Position;
+        // Native reader 0x140AD9950 / writer 0x140AD9970, property StringID at +0x2A8.
+        return new(OptionalText(c.String()),offset);
+    }
+    private static MovieScriptCondition ReadScriptCondition(Cursor c)
+    {
+        c.Tag("SCPTCOND"u8,2);var offset=c.Position;
+        // Native v2 reader 0x140B94A30; the stored pair is not a typed archive reference.
+        return new(BinaryPrimitives.ReadUInt64LittleEndian(c.Take(8)),BinaryPrimitives.ReadUInt64LittleEndian(c.Take(8)),offset);
     }
     private static MovieTimeControl ReadTimeControl(Cursor c)
     {

@@ -82,5 +82,15 @@ foreach(var (ordinal,offset,nextStart,nextEnd) in new[]{(238101,543,823,1195),(2
  Assert(soundRows.Length==4&&soundRows.Select(a=>a.Action.SoundControl?.SourceReference.Id).SequenceEqual(new uint?[]{15137,15140,15136,15139})&&soundRows.All(a=>a.Action.SoundControl?.Parameters.Single().StoredParameterName=="BRICK_VOLUME"&&a.SoundResolution?.Status==ReferenceStatus.Unique)&&soundRows.Select(a=>a.SoundResolution!.Candidates.Single().Ordinal).SequenceEqual(new long[]{238104,234154,238103,234153}),"actual four exact sound-action frames and typed archive identities "+ordinal);
  Console.WriteLine(JsonSerializer.Serialize(new {ordinal,shot.Document.StoredMovieName,shot.Document.DeclaredActionCount,qualified=shot.Actions.Count,absoluteStop=shot.Document.ListEnd+offset,shot.Document.BlockedAction,first.TimeControl,clip=second.AnimationReference}));
 }
+var funFair=new ResourceIdentity(snapshot.IndexContentId,232613);
+var condition=await inspector.ReadAsync(snapshot,funFair,513,849);
+Assert(condition.Document.Complete&&condition.Document.DeclaredActionCount==1&&condition.Document.StoredMovieName=="CONDITION_2"&&condition.Actions.Single().Action is {NativeClass:"MOVIE_SCRIPT_CONDITION",StartOffset:72,EndOffset:336,ScriptCondition:{RawConditionKey1:0x20664C1F33DD2617,RawConditionKey2:0x8B274BDE352E90D5}},"actual complete 1-element condition exact extent and raw keys");
+var funFairRow=snapshot.Records.Single(r=>r.Ordinal==232613);
+var overThere=await inspector.ReadAsync(snapshot,funFair,4882,Math.Min(funFairRow.StoredSize,4882+1024*1024L),allowPrefix:true);
+Assert(overThere.Document.StoredMovieName=="OverThere01"&&overThere.Document.DeclaredActionCount==21&&overThere.Actions.Count>=2&&overThere.Actions[0].Action is {NativeClass:"PLAY_SCRIPT_TOP",ScriptTop.StringId:"TopStopLutherDial"}&&overThere.Actions[1].Action is {NativeClass:"PLAY_SCRIPT_TOP",ScriptTop.StringId:"TopOverThere"}&&overThere.Actions[0].Action.StartOffset+4882==4954&&overThere.Actions[0].Action.EndOffset+4882==5157&&overThere.Actions[1].Action.EndOffset+4882==5350,"actual two exact contiguous marker StringID frames");
+var res=new ArchiveResourceResolver(snapshot);var conditionBytes=await res.ReadAsync(funFair,21366,228);
+var independent=new MovieTimelineReader().DecodeAction(4288,conditionBytes,0);
+Assert(independent.EndOffset==228&&independent.ScriptCondition is {RawConditionKey1:0xE9575D350C4BD69F,RawConditionKey2:0xA573E1544813BEC1},"independent actual condition frame exact extent before next FBC action");
+Console.WriteLine(JsonSerializer.Serialize(new{Ordinal=232613,condition=condition.Document.StoredMovieName,conditionEnd=condition.RangeStart+condition.Document.ListEnd,markerList=overThere.Document.StoredMovieName,declared=overThere.Document.DeclaredActionCount,qualified=overThere.Actions.Count,absoluteStop=overThere.RangeStart+overThere.Document.ListEnd,overThere.Document.BlockedAction}));
 if(args.Length>1&&args[1]=="--bulk")
  await TimelineBulkCensus.RunAsync(snapshot);

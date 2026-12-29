@@ -92,6 +92,8 @@ public partial class MovieTimelineInspectionView : UserControl
     private static string Parameters(MovieTimelineAction a)=>a.TimeControl is {} t?
         $"Duration {F(t.StoredDuration)}; FadeInTime {F(t.FadeInTime)}; FadeOutTime {F(t.FadeOutTime)}; RatioTarget {F(t.RatioTarget)}; UseSystemTime raw {t.UseSystemTimeRaw}; RatioVariable keys 0x{t.RatioVariableKey1:X16} / 0x{t.RatioVariableKey2:X16} (not archive identities)":
         a.SoundControl is {} sound?$"Raw fixed fields {sound.RawFixedFields.Length} bytes; parameters {sound.Parameters.Count}: "+string.Join("; ",sound.Parameters.Select(p=>$"{p.StoredParameterName??"unknown"}/{p.StoredLabel??"unknown"}, flag {p.StoredFlag}, raw 0x{p.RawValue:X8}, nested {p.NestedCurveCount?.ToString()??"absent"}")):
+        a.ScriptTop is {} top?$"StringID: {top.StringId??"unknown text"} (stored marker, no execution)":
+        a.ScriptCondition is {} condition?$"Condition keys 0x{condition.RawConditionKey1:X16} / 0x{condition.RawConditionKey2:X16} (raw stored identifiers; not evaluated)":
         a.MotionGraphSource is {} g?$"MotionGraphSource {g.Type}:{g.Id}":"-";
     private void Render(MovieTimelineInspection result)
     {

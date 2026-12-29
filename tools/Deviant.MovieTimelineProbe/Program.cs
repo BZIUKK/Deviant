@@ -8,12 +8,12 @@ var reader=new MovieTimelineReader();
 var passed=0;
 void Check(bool v,string name){if(!v)throw new InvalidOperationException(name);Console.WriteLine($"PASS {name}");passed++;}
 void Reject(Action a,string name){try{a();}catch(InvalidDataException){Check(true,name);return;}throw new InvalidOperationException(name);}
-byte[] Fixture(uint cls=0x10bf,float end=3,bool optional=false,uint graphType=0,uint graphId=0,uint soundNestedCount=0)
+byte[] Fixture(uint cls=0x10bf,float end=3,bool optional=false,uint graphType=0,uint graphId=0,uint soundNestedCount=0,bool unknownTopName=false)
 {
  using var m=new MemoryStream();using var w=new BinaryWriter(m);
  void T(ReadOnlySpan<byte> t,uint v){w.Write(t);w.Write(v);}
  T("MOV_MISC"u8,7);w.Write(0u);w.Write(new byte[29]);
- T("MOV_ELEM"u8,1);w.Write(1u);w.Write(cls);w.Write(cls is 0xfba or 0xfd8 or 0xfbd?6u:5u);
+ T("MOV_ELEM"u8,1);w.Write(1u);w.Write(cls);w.Write(cls is 0xfba or 0xfd8 or 0xfbd or 0x1195 or 0x10f7?6u:5u);
  T("COM_CONT"u8,6);w.Write(0u);T("LOADCONT"u8,2);
  T("SCRIPT  "u8,5);w.Write(1u);w.Write((byte)255);w.Write(new byte[5]);
  T("SC_FRM_W"u8,0);w.Write(new byte[12]);T("MOVIEABC"u8,6);
@@ -27,6 +27,8 @@ byte[] Fixture(uint cls=0x10bf,float end=3,bool optional=false,uint graphType=0,
  }
  if(cls==0xfd8){T("MTICOA__"u8,1);w.Write(33333.332f);w.Write(0f);w.Write(0f);w.Write(.2f);w.Write((byte)0);w.Write(0xAABBCCDDEEFF0011ul);w.Write(0x123456789ABCDEF0ul);}
  if(cls==0xfbd){T("MSA_CHK_"u8,19);w.Write(1023u);w.Write(15137u);w.Write(new byte[67]);w.Write(1u);w.Write((byte)1);w.Write(12u);w.Write("BRICK_VOLUME"u8);w.Write(soundNestedCount);w.Write(0xA388D5F5u);w.Write(12u);w.Write("BRICK_VOLUME"u8);}
+ if(cls==0x1195){T("MPST_CHK"u8,2);if(unknownTopName){w.Write(2u);w.Write(new byte[]{0xff,0xfe});}else{w.Write(12u);w.Write("TopOverThere"u8);}}
+ if(cls==0x10f7){T("SCPTCOND"u8,2);w.Write(0x20664C1F33DD2617ul);w.Write(0x8B274BDE352E90D5ul);}
  w.Flush();return m.ToArray();
 }
 var sample=Fixture();var doc=reader.Decode(4288,sample,0);
@@ -64,6 +66,15 @@ Check(reader.DecodePrefix(4288,Fixture(cls:0xfbd,soundNestedCount:1),0).BlockedA
 var bounded=reader.DecodePrefix(4288,tc,0,tc.Length-1);
 Check(!bounded.Complete&&bounded.BlockedAction?.ClassId==0xfd8&&bounded.Actions.Count==0,"explicit source end prevents consuming subsequent script data even when snapshot contains bytes");
 var badSoundVersion=(byte[])soundFixture.Clone();int soundTag=soundFixture.AsSpan().IndexOf("MSA_CHK_"u8);BinaryPrimitives.WriteUInt32LittleEndian(badSoundVersion.AsSpan(soundTag+8),18);Reject(()=>reader.Decode(4288,badSoundVersion,0),"unqualified sound version rejected");
+var topFixture=Fixture(cls:0x1195);Check(reader.Decode(4288,topFixture,0).Actions.Single().NativeClass=="PLAY_SCRIPT_TOP","native counted StringID marker action");
+var conditionFixture=Fixture(cls:0x10f7);Check(reader.Decode(4288,conditionFixture,0).Actions.Single().NativeClass=="MOVIE_SCRIPT_CONDITION","native v2 condition action framing");
+var topAction=reader.Decode(4288,topFixture,0).Actions.Single();Check(topAction.ScriptTop is {StringId:"TopOverThere"}&&topAction.ScriptTop.PayloadOffset==topFixture.Length-16&&topAction.EndOffset==topFixture.Length&&topAction.AnimationReference is null,"top StringID exact extent, no typed reference inference");
+var malformedTop=Fixture(cls:0x1195,unknownTopName:true);var rawTop=reader.Decode(4288,malformedTop,0).Actions.Single();Check(rawTop.ScriptTop is {StringId:null}&&rawTop.EncodedAction.Span.SequenceEqual(malformedTop.AsSpan(61)),"malformed optional StringID text preserves exact frame and original bytes");
+var cond=reader.Decode(4288,conditionFixture,0).Actions.Single();Check(cond.ScriptCondition is {RawConditionKey1:0x20664C1F33DD2617,RawConditionKey2:0x8B274BDE352E90D5}&&cond.ScriptCondition.PayloadOffset==conditionFixture.Length-16&&cond.EndOffset==conditionFixture.Length&&cond.AnimationReference is null,"condition full-width raw keys and exact 16-byte extent, not typed archive or evaluated condition");
+Reject(()=>reader.Decode(4288,topFixture[..^1],0),"truncated top string rejected");Reject(()=>reader.Decode(4288,conditionFixture[..^1],0),"truncated condition key rejected");
+foreach(var (data,tag) in new[]{(topFixture,"MPST_CHK"),(conditionFixture,"SCPTCOND")})
+{var bad=(byte[])data.Clone();int at=bad.AsSpan().IndexOf(System.Text.Encoding.ASCII.GetBytes(tag));BinaryPrimitives.WriteUInt32LittleEndian(bad.AsSpan(at+8),1);Reject(()=>reader.Decode(4288,bad,0),"unqualified legacy "+tag+" version rejected");}
+var contiguous=topFixture.Concat(conditionFixture[61..]).Concat(Fixture(cls:0xfba)[61..]).Concat(Fixture(cls:0xdead)[61..]).ToArray();BinaryPrimitives.WriteUInt32LittleEndian(contiguous.AsSpan(57),4);var three=reader.DecodePrefix(4288,contiguous,0);Check(three.Actions.Count==3&&three.Actions[0].EndOffset==three.Actions[1].StartOffset&&three.Actions[1].EndOffset==three.Actions[2].StartOffset&&!three.Complete&&three.BlockedAction is {Index:3,ClassId:0xdead},"exact top+condition+animation contiguous prefix stops unknown without resync");
 var reference=action.AnimationReference!.Value;
 Check(MovieTimelineReader.ResolveAnimation(reference,"idx",[new("idx",1,2033,42),new("idx",2,2212,42),new("other",3,2033,42)]).Candidates.Single().Ordinal==1,"typed unique excludes wrong namespace/type");
 Check(MovieTimelineReader.ResolveAnimation(reference,"idx",[]).Status==MovieReferenceStatus.Missing,"missing typed candidate");
