@@ -44,7 +44,7 @@ public partial class AudioWindow
     private void SceneActivityChanged(object? sender, SceneActivityProgress progress)
     {
         if (closingInProgress || currentView != "scenes") return;
-        if (!progress.IsActive) StatusText.Text = progress.Stage switch
+        if (!progress.IsActive && !foregroundBusy && !displayingQueueProgress) StatusText.Text = progress.Stage switch
         {
             "Ready" => sceneView.CurrentRenderSnapshot is null ? "Scene list ready" : "Scene ready",
             "Cancelled" => "Scene loading cancelled",
@@ -115,7 +115,11 @@ public partial class AudioWindow
         ProgressBar.Value = Math.Clamp(completed, 0, Math.Max(1, total));
         WorkspaceCancelButton.Visibility = active ? Visibility.Visible : Visibility.Collapsed;
         WorkspaceCancelButton.IsEnabled = !workspaceCancellationActive && !(displayingQueueProgress && queueStop!.IsCancellationRequested);
-        if (active) StatusText.Text = FormatActivity(stage, completed, total);
+        if (active)
+        {
+            var nextStatus = FormatActivity(stage, completed, total);
+            if (StatusText.Text != nextStatus) StatusText.Text = nextStatus;
+        }
         else if ((workspaceActivityDisplayed || childChanged) && childActivity is { IsActive: false, Stage.Length: > 0 } settled) StatusText.Text = settled.Stage;
         else if (workspaceActivityDisplayed) StatusText.Text = currentView == "audio" ? audioResultStatus : "Ready";
         UpdateDiagnosticActivity(active, stage, completed, total);

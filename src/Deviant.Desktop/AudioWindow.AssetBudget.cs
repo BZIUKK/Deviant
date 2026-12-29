@@ -16,6 +16,16 @@ public partial class AudioWindow
         _ = Dispatcher.BeginInvoke(DispatcherPriority.Background, new Action(async () =>
         {
             if (!IsLoaded || closingInProgress || renderMemoryBudget is not { } budget) return;
+            if (parkedScene is { } parked && ReferenceEquals(parked.MemoryBudget, budget) &&
+                error.Data["MemoryAdmission"] is AssetMemoryAdmission admission &&
+                admission.MaximumBytes == budget.MaximumBytes && admission.RequestedBytes <= admission.MaximumBytes)
+            {
+                const string reason = "Scene released to free asset memory. Retry the requested operation.";
+                EvictParkedScene(reason);
+                await sceneNavigationDrain;
+                StatusText.Text = reason;
+                return;
+            }
             int current = (int)(budget.MaximumBytes / 1048576L);
             var ram = SystemRamSnapshot.Capture();
             if (budgetPrompts.TryOffer(error, current, cache.AssetMemoryMiB, ram) is not int suggested)

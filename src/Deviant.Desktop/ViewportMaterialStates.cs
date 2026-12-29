@@ -20,6 +20,18 @@ internal static class ViewportMaterialStates
     [BlendOption.Zero, BlendOption.Zero, BlendOption.Zero, BlendOption.Zero,
         BlendOption.One, BlendOption.One, BlendOption.Zero, BlendOption.Zero];
 
+    internal static ViewportMaterialState SuppressedCoverage()
+    {
+        var state = new BlendStateDescription();
+        var target = state.RenderTarget[0];
+        target.RenderTargetWriteMask = (ColorWriteMaskFlags)0;
+        state.RenderTarget[0] = target;
+        var depth = DefaultDepthStencilDescriptions.DSSDepthLessEqual;
+        depth.IsDepthEnabled = false;
+        depth.DepthWriteMask = DepthWriteMask.Zero;
+        return new(state, depth, false, "coverage-suppressed");
+    }
+
     public static ViewportMaterialState Create(NativeMaterialRenderParameters? source, bool separateAlpha = false,
         bool refraction = false)
     {

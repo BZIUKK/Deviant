@@ -58,7 +58,7 @@ public partial class AudioWindow
         HomeTexturesButton.Visibility = types.Contains(2229) || types.Contains(2230) ? Visibility.Visible : Visibility.Collapsed;
         HomeScenesButton.Visibility = types.Contains(29) ? Visibility.Visible : Visibility.Collapsed;
         HomeMoviesButton.Visibility = types.Contains(29) ? Visibility.Visible : Visibility.Collapsed; HomeAnimationButton.Visibility = types.Contains(Deviant.Formats.Animation.AnimationDataReader.ResourceType) ? Visibility.Visible : Visibility.Collapsed;
-        HomeShadersButton.Visibility = types.Contains(29) ? Visibility.Visible : Visibility.Collapsed;
+        HomeResearchButton.Visibility = Visibility.Visible;
     }
 
     private async void HomeView_Click(object sender, RoutedEventArgs e)
@@ -69,6 +69,8 @@ public partial class AudioWindow
 
     public async Task OpenHomeViewAsync(string view, CancellationToken token = default)
     {
+        if(IsLibraryRoute(view)){BeginNavigation();ShowLibrary(view);return;}
+        if(view=="home"){Home_Click(this,new());return;}
         if (!RequireWorkspaceNavigation() || session is null) return;
         var navigation = BeginNavigation();
         using var linked = CancellationTokenSource.CreateLinkedTokenSource(navigation.Token, token);
@@ -87,9 +89,8 @@ public partial class AudioWindow
                 case "scenes": await ShowScenesAsync(linked.Token); break;
                 case "records": ShowRecords(); break;
                 case "movies": await ShowMoviesAsync(linked.Token); break; case "animation": await ShowAnimationAsync(linked.Token); break;
-                case "shader-picker":
-                    var choice = ContainerChoiceDialog.Read(this, session.Snapshot);
-                    if (choice is not null) await InspectShaderResourceAsync(choice, linked.Token);
+                case "shader-picker": case "physics-picker": case "raw-archive":
+                    await OpenRecordCategoryAsync(view,linked.Token);
                     break;
                 default: throw new ArgumentException("Unknown home view.", nameof(view));
             }

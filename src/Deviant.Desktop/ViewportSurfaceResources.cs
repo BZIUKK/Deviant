@@ -43,7 +43,7 @@ public sealed partial class AssetViewportService
 
     private async Task<GraphTechniqueLease?> AcquireGraphTechniqueAsync(RenderAssetSnapshot snapshot,
         MaterialSurfaceGraph graph, IReadOnlySet<MaterialInput> inputs, IReadOnlyDictionary<int, RenderTexture> textures,
-        ViewportMaterialState state, List<string> diagnostics, int normalUv, int nodes, CancellationToken token)
+        ViewportMaterialState state, List<string> diagnostics, int normalUv, int nodes, CancellationToken token, bool scenePreview, bool opacityCoverageRequired)
     {
         using var timing = AssetLoadDiagnostics.Measure("ShaderPreparation");
         using var scratch = snapshot.MemoryBudget.Reserve(1024 * 1024, "material program conversion");
@@ -65,7 +65,7 @@ public sealed partial class AssetViewportService
         CompiledMaterialGraph CompileGraph()
         {
             using var duration = AssetLoadDiagnostics.Measure("SceneGraphCompile");
-            return MaterialGraphCompiler.Compile(graph, inputs, token, samplerGroups);
+            return MaterialGraphCompiler.Compile(graph, inputs, token, samplerGroups, scenePreview, opacityCoverageRequired);
         }
         CompiledMaterialGraph program;
         using (AssetLoadDiagnostics.Measure("SceneGraphWait"))
@@ -124,6 +124,28 @@ public sealed partial class AssetViewportService
         {
             var maskBytes = program.RequiresSceneColor && program.RequiresSceneDepth ? invariantMask?.Bytes : null;
             gpu = ReserveGpu(checked(bytecodes.Vertex.Length + bytecodes.Pixel.Length + (maskBytes?.Length ?? 0)), "material shaders");
+            var passes = new List<ShaderPassDescription>
+            {
+                new(DefaultPassNames.Default)
+                {
+                    ShaderList = [new ShaderDescription("SurfaceVertex", ShaderStage.Vertex, new ShaderReflector(), bytecodes.Vertex),
+                        new ShaderDescription(techniqueName, ShaderStage.Pixel, new ShaderReflector(), bytecodes.Pixel)],
+                    BlendStateDescription = state.Blend,
+                    DepthStencilStateDescription = state.Depth
+                }
+            };
+            // Blended surfaces rely on the native color pass, never an opaque
+            // prepass which would hide layers behind their translucent pixels.
+            // Opaque cutout surfaces execute the same coverage shader in depth.
+            if (maskBytes is not null || !state.IsTransparent && state.Depth.DepthWriteMask != DepthWriteMask.Zero)
+                passes.Add(new(maskBytes is null ? DefaultPassNames.DepthPrepass : SurfacePhongMaterial.MaskPass)
+                {
+                    ShaderList = [new ShaderDescription("SurfaceVertex", ShaderStage.Vertex, new ShaderReflector(), bytecodes.Vertex),
+                        new ShaderDescription(maskBytes is null ? techniqueName : SurfacePhongMaterial.MaskPass,
+                            ShaderStage.Pixel, new ShaderReflector(), maskBytes ?? bytecodes.Pixel)],
+                    BlendStateDescription = maskBytes is null ? DefaultBlendStateDescriptions.NoBlend : state.Blend,
+                    DepthStencilStateDescription = maskBytes is null ? DefaultDepthStencilDescriptions.DSSDepthLessEqual : state.Depth
+                });
             effects.AddTechnique(new TechniqueDescription(techniqueName)
             {
                 InputLayoutDescription = new InputLayoutDescription(bytecodes.Vertex,
@@ -131,21 +153,7 @@ public sealed partial class AssetViewportService
                         new InputElement("TEXCOORD", 6, SharpDX.DXGI.Format.R32G32_Float, 8, 1),
                         new InputElement("TEXCOORD", 7, SharpDX.DXGI.Format.R32G32_Float, 16, 1),
                         new InputElement("TEXCOORD", 8, SharpDX.DXGI.Format.R32G32_Float, 24, 1)]),
-                PassDescriptions = [new ShaderPassDescription(DefaultPassNames.Default)
-                {
-                    ShaderList = [new ShaderDescription("SurfaceVertex", ShaderStage.Vertex, new ShaderReflector(), bytecodes.Vertex),
-                        new ShaderDescription(techniqueName, ShaderStage.Pixel, new ShaderReflector(), bytecodes.Pixel)],
-                    BlendStateDescription = state.Blend,
-                    DepthStencilStateDescription = state.Depth
-                }, new ShaderPassDescription(maskBytes is null ? DefaultPassNames.DepthPrepass : SurfacePhongMaterial.MaskPass)
-                {
-                    ShaderList = [new ShaderDescription("SurfaceVertex", ShaderStage.Vertex, new ShaderReflector(), bytecodes.Vertex),
-                        new ShaderDescription(maskBytes is null ? techniqueName : SurfacePhongMaterial.MaskPass,
-                            ShaderStage.Pixel, new ShaderReflector(), maskBytes ?? bytecodes.Pixel)],
-                    // Helix NoBlend disables *all* target writes for its depth prepass.
-                    BlendStateDescription = maskBytes is null ? DefaultBlendStateDescriptions.NoBlend : state.Blend,
-                    DepthStencilStateDescription = maskBytes is null ? DefaultDepthStencilDescriptions.DSSDepthLessEqual : state.Depth
-                }]
+                PassDescriptions = passes
             });
             var entry = new GraphTechniqueEntry(techniqueName, retained, gpu, state.IsTransparent,
                 requiresSceneDepth: program.RequiresSceneDepth, requiresSceneColor: program.RequiresSceneColor);
@@ -184,7 +192,7 @@ public sealed partial class AssetViewportService
     }
 
     internal static MaterialSurfaceGraph RestrictMissingTextures(MaterialSurfaceGraph graph,
-        IReadOnlyDictionary<int, RenderTexture> textures, List<string> diagnostics, out int nodes)
+        IReadOnlyDictionary<int, RenderTexture> textures, List<string> diagnostics, out int nodes, bool scenePreview = false, bool opacityCoverageRequired = true)
     {
         int count = 0;
         var result = graph with
@@ -194,6 +202,7 @@ public sealed partial class AssetViewportService
         };
         nodes = count;
         return result;
+        Exception CoverageFailure(string message) => scenePreview ? new MaterialCoveragePreviewException(message) : new InvalidDataException(message);
         MaterialExpression? Check(string role, MaterialExpression? expression)
         {
             if (expression is null) return null;
@@ -205,20 +214,52 @@ public sealed partial class AssetViewportService
                 count++;
                 if (visited.Count > MaterialGraphCompiler.MaximumNodes)
                 {
-                    if (role is "Opacity" or "AlphaCutoff") throw new InvalidDataException($"{role}: The coverage expression is too large.");
-                    diagnostics.Add($"{role}: The expression is too large."); return null;
+                    if (role == "AlphaCutoff" || role == "Opacity" && opacityCoverageRequired) throw CoverageFailure($"{role}: The coverage expression is too large.");
+                    diagnostics.Add($"{role}: The expression is too large." + (role == "Opacity" && !opacityCoverageRequired ? " Unused alpha output omitted for this native opaque pass." : "")); return null;
                 }
                 if (node.Operation is MaterialExpressionOperation.TextureSample or MaterialExpressionOperation.CubeSample &&
                     (node.TextureSlot is not { } slot || !textures.TryGetValue(slot, out var texture) ||
                      (texture.Surface.EncodedDds?.Info.IsCubeMap == true) != (node.Operation == MaterialExpressionOperation.CubeSample)))
                 {
-                    if (role is "Opacity" or "AlphaCutoff") throw new InvalidDataException($"{role}: The coverage texture is unavailable.");
-                    diagnostics.Add($"{role}: The texture is unavailable."); return null;
+                    if (role == "AlphaCutoff" || role == "Opacity" && opacityCoverageRequired) throw CoverageFailure($"{role}: The coverage texture is unavailable (slot {node.TextureSlot?.ToString() ?? "unassigned"}).");
+                    diagnostics.Add($"{role}: The texture is unavailable." + (role == "Opacity" && !opacityCoverageRequired ? " Unused alpha output omitted for this native opaque pass." : "")); return null;
                 }
                 foreach (var argument in node.Arguments) pending.Push(argument);
             }
             return expression;
         }
+    }
+
+    // The native opaque blend (selector 0) does not use alpha for coverage
+    // unless the shader has a cutout/refraction dependency. Do not hide a
+    // proven opaque surface merely because an unused alpha output is unsupported.
+    internal static bool OpacityAffectsCoverage(RenderMaterial? source) =>
+        source?.Asset.NativeRenderParameters is not { BlendSelector: 0 } ||
+        source.Asset.SurfaceGraph is { } graph &&
+            (graph.AlphaCutoff is not null ||
+                graph.BaseColor?.Operation == MaterialExpressionOperation.SceneRefraction ||
+                HasUnresolvedCutoff(graph, true) || graph.Diagnostics.Contains("MaterialRefractionCoverageUnavailable"));
+
+    internal static bool RequiresCoveragePreview(RenderMaterial? source) =>
+        source?.Asset.NativeRenderParameters is { BlendSelector: > 0 } ||
+        source?.Asset.SurfaceGraph is { } graph &&
+            (graph.AlphaCutoff is not null ||
+                graph.BaseColor?.Operation == MaterialExpressionOperation.SceneRefraction ||
+                graph.Diagnostics.Contains("MaterialRefractionCoverageUnavailable") ||
+                OpacityAffectsCoverage(source) && (graph.Opacity is not null ||
+                    graph.Diagnostics.Contains("MaterialOpacityUnsupported") || HasUnresolvedCutoff(graph, false)));
+
+    private static bool HasUnresolvedCutoff(MaterialSurfaceGraph graph, bool opaqueEvidence) =>
+        graph.Diagnostics.Contains("MaterialAlphaCutoffUnsupported") &&
+        (!opaqueEvidence || !graph.Diagnostics.Contains("MaterialCoverageDiscardAbsent"));
+
+    private static void ValidateCoveragePreview(MaterialSurfaceGraph graph, bool opacityCoverageRequired)
+    {
+        if (graph.Diagnostics.FirstOrDefault(code =>
+            code == "MaterialAlphaCutoffUnsupported" && HasUnresolvedCutoff(graph, !opacityCoverageRequired) ||
+            code == "MaterialRefractionCoverageUnavailable" ||
+            opacityCoverageRequired && code == "MaterialOpacityUnsupported") is { } diagnostic)
+            throw new MaterialCoveragePreviewException($"Coverage is unavailable ({diagnostic}).");
     }
 
     private static SamplerStateDescription SurfaceSampler() => new()

@@ -249,7 +249,7 @@ public sealed partial class AssetViewportService : IDisposable
 
     internal async Task<MaterialLease> AcquireMaterialAsync(RenderAssetSnapshot snapshot, RenderMaterial? source,
         MeshPrimitive primitive, CancellationToken token, bool deferred = false, TextureReadAhead? ahead = null,
-        SceneMipReader? mipReader = null, int maximumEdge = 0)
+        SceneMipReader? mipReader = null, int maximumEdge = 0, bool scenePreview = false)
     {
         using var timing = AssetLoadDiagnostics.Measure("ViewportMaterial", source?.Asset.Identity.Key);
         dispatcher.VerifyAccess();
@@ -283,10 +283,13 @@ public sealed partial class AssetViewportService : IDisposable
         }
         bool refraction = source?.Asset.SurfaceGraph?.BaseColor?.Operation == MaterialExpressionOperation.SceneRefraction;
         var state = ViewportMaterialStates.Create(source?.Asset.NativeRenderParameters, refraction: refraction);
+        bool opacityCoverageRequired = !scenePreview || OpacityAffectsCoverage(source);
+        bool coveragePending = scenePreview && deferred && RequiresCoveragePreview(source);
         var key = deferred ? $"deferred/{snapshot.Revision}/{source?.Asset.NativeRenderParameters is not null}/{state.Key}" :
             $"{snapshot.Revision}/{source?.Asset.Identity.Key ?? "neutral"}/{string.Join(',', inputs.Order())}" +
             $"/normal-uv/{string.Join(',', primitiveNormalUvSets.Order())}/normals/{normalsAvailable}/tbn/{normalFrameAvailable}" +
             $"/samplers/{string.Join(';', source?.TexturesBySlot.OrderBy(pair => pair.Key).Select(pair => $"{pair.Key}:{pair.Value.Sampling?.RawWord}:{pair.Value.Surface.MipIndex}:{pair.Value.RgbaSha256}") ?? [])}/state/{state.Key}/deferred/{deferred}";
+        key += $"/scene/{scenePreview}/coverage-pending/{coveragePending}";
         if (maximumEdge > 0) key += $"/preview-edge/{maximumEdge}";
         bool materialHit = materials.TryGetValue(key, out var cached);
         AssetLoadDiagnostics.Cache("MaterialCache", key, materialHit);
@@ -325,22 +328,27 @@ public sealed partial class AssetViewportService : IDisposable
             if (!normalsAvailable)
                 diagnostics.Add("Normal: Face normals used for display.");
             if (source?.Asset.NativeRenderParameters is { BlendSelector: >= 8 } unavailableState)
-                diagnostics.Add($"Blend: Mode {unavailableState.BlendSelector} is unavailable.");
-            if (!deferred && source?.Asset.SurfaceGraph is { } graph)
             {
-                var availableGraph = RestrictMissingTextures(graph, source.TexturesBySlot, diagnostics, out int nodes);
+                string message = $"Blend: Mode {unavailableState.BlendSelector} is unavailable.";
+                diagnostics.Add(scenePreview && !deferred ? message + " Surface omitted from the material preview; geometry retained." : message);
+                if (scenePreview && !deferred) unavailableReason = message;
+            }
+            if (!deferred && unavailableReason is null && source?.Asset.SurfaceGraph is { } graph)
+            {
                 try
                 {
+                    if (scenePreview) ValidateCoveragePreview(graph, opacityCoverageRequired);
+                    var availableGraph = RestrictMissingTextures(graph, source.TexturesBySlot, diagnostics, out int nodes, scenePreview, opacityCoverageRequired);
                     if (refraction && (availableGraph.BaseColor is null ||
                         source.Asset.NativeRenderParameters is not { ProgramMode: 2, BlendSelector: 0, DrawSwitch: 0 }))
                         throw new UnsupportedMaterialPassException("The scene refraction inputs or render state are unavailable.");
                     var normalUv = source.Asset.Bindings.FirstOrDefault(binding => binding.Role == MaterialTextureRole.Normal)?.TextureCoordinateSet ?? 0;
-                    graphTechnique = await AcquireGraphTechniqueAsync(snapshot, availableGraph, inputs, source.TexturesBySlot, state, diagnostics, normalUv, nodes, token);
+                    graphTechnique = await AcquireGraphTechniqueAsync(snapshot, availableGraph, inputs, source.TexturesBySlot, state, diagnostics, normalUv, nodes, token, scenePreview, opacityCoverageRequired);
                 }
-                catch (UnsupportedMaterialPassException error)
+                catch (Exception error) when (error is UnsupportedMaterialPassException || scenePreview && error is MaterialCoveragePreviewException)
                 {
                     unavailableReason = error.Message;
-                    diagnostics.Add(error.Message);
+                    diagnostics.Add(scenePreview ? error.Message + " Surface omitted from the material preview; geometry retained." : error.Message);
                     WorkflowDiagnostics.Failure("Viewport.Material", error, source.Asset.Identity.Key,
                         partial: true, phase: UnsupportedMaterialPassIssueCode);
                 }
@@ -351,11 +359,14 @@ public sealed partial class AssetViewportService : IDisposable
                         graphTextures.Add(await UploadAsync(source.TexturesBySlot[slot], normalMap: false));
                 }
             }
-            if (unavailableReason is not null)
+            bool suppressCoverage = coveragePending || scenePreview && unavailableReason is not null;
+            if (suppressCoverage)
+                graphTechnique = AcquireNormalTechnique(snapshot, ViewportMaterialStates.SuppressedCoverage(), includeDepthPrepass: false);
+            else if (unavailableReason is not null)
                 graphTechnique = AcquireNormalTechnique(snapshot, state, includeDepthPrepass: false);
             else if (graphTechnique is null && source?.Asset.NativeRenderParameters is not null)
                 graphTechnique = AcquireNormalTechnique(snapshot, state,
-                    includeDepthPrepass: !deferred || state.Depth.DepthWriteMask != SharpDX.Direct3D11.DepthWriteMask.Zero);
+                    includeDepthPrepass: !state.IsTransparent && state.Depth.DepthWriteMask != SharpDX.Direct3D11.DepthWriteMask.Zero);
             var availableNormalUvSets = primitiveNormalUvSets.Where(index => graphTechnique?.IsSurfaceGraph != true || index < 4).ToHashSet();
             var normalTexture = unavailableReason is null && !deferred
                 ? ViewportMaterials.FindUsableNormalTexture(source, availableNormalUvSets, normalFrameAvailable) : null;
@@ -368,7 +379,7 @@ public sealed partial class AssetViewportService : IDisposable
             }, availableNormalUvSets, normalFrameAvailable);
             diagnostics.AddRange(prepared.Diagnostics);
             PhongMaterial material = prepared.Material;
-            if (unavailableReason is not null)
+            if (unavailableReason is not null && !suppressCoverage)
             {
                 material.DiffuseColor = new Color4(1, 0, 1, 1);
                 material.AmbientColor = new Color4(1, 0, 1, 1);
@@ -391,7 +402,7 @@ public sealed partial class AssetViewportService : IDisposable
                 return new(this, key, cached);
             }
             var entry = new MaterialEntry(material, texture, graphTextures, graphTechnique, uvSet, prepared.NormalMapped, diagnostics)
-            { UnavailableReason = unavailableReason, ReducedTextures = reduced, ResizedTextures = resized };
+            { UnavailableReason = unavailableReason, SuppressCoverage = suppressCoverage, ReducedTextures = reduced, ResizedTextures = resized };
             materials.Add(key, entry);
             return new(this, key, entry);
         }
@@ -727,6 +738,7 @@ public sealed partial class AssetViewportService : IDisposable
         public GraphTechniqueLease? GraphTechnique { get; } = graphTechnique;
         public IReadOnlyList<string> Diagnostics { get; } = diagnostics;
         internal string? UnavailableReason { get; init; }
+        internal bool SuppressCoverage { get; init; }
         internal int ReducedTextures { get; init; }
         internal int ResizedTextures { get; init; }
         public int UvSet { get; } = uvSet; public bool NormalMapped { get; } = normalMapped; public int References = 1;
@@ -752,6 +764,7 @@ public sealed partial class AssetViewportService : IDisposable
         public string TechniqueName => entry.GraphTechnique?.TechniqueName ?? DefaultRenderTechniqueNames.InstancingMesh;
         public IReadOnlyList<string> Diagnostics => entry.Diagnostics;
         internal bool IsUnavailable => entry.UnavailableReason is not null;
+        internal bool SuppressCoverage => entry.SuppressCoverage;
         internal int ReducedTextures => entry.ReducedTextures;
         internal int ResizedTextures => entry.ResizedTextures;
         public bool SurfaceMapped => entry.GraphTechnique?.IsSurfaceGraph == true;

@@ -6,6 +6,8 @@ using Deviant.Assets;
 
 namespace Deviant.Desktop;
 
+internal sealed class MaterialCoveragePreviewException(string message) : Exception(message);
+
 public sealed record CompiledMaterialGraph(string Declarations, string Body, string Signature,
     IReadOnlyList<int> TextureSlots, IReadOnlyList<string> Diagnostics,
     bool HasBaseColor, bool HasOpacity, bool HasAlphaCutoff)
@@ -26,7 +28,11 @@ public static class MaterialGraphCompiler
 
     public static CompiledMaterialGraph Compile(MaterialSurfaceGraph graph,
         IReadOnlySet<MaterialInput>? availableInputs = null, CancellationToken token = default,
-        IReadOnlyDictionary<int, int>? samplerGroups = null)
+        IReadOnlyDictionary<int, int>? samplerGroups = null) => Compile(graph, availableInputs, token, samplerGroups, false, true);
+
+    internal static CompiledMaterialGraph Compile(MaterialSurfaceGraph graph,
+        IReadOnlySet<MaterialInput>? availableInputs, CancellationToken token,
+        IReadOnlyDictionary<int, int>? samplerGroups, bool scenePreview, bool opacityCoverageRequired)
     {
         ArgumentNullException.ThrowIfNull(graph);
         availableInputs ??= new HashSet<MaterialInput>
@@ -44,8 +50,9 @@ public static class MaterialGraphCompiler
         string? color = EmitRole("BaseColor", graph.BaseColor, [MaterialValueType.Scalar, MaterialValueType.Vector3, MaterialValueType.Vector4]);
         string? opacity = EmitRole("Opacity", graph.Opacity, [MaterialValueType.Scalar]);
         string? cutoff = EmitRole("AlphaCutoff", graph.AlphaCutoff, [MaterialValueType.Scalar]);
-        if (graph.Opacity is not null && opacity is null || graph.AlphaCutoff is not null && cutoff is null)
-            throw new InvalidDataException("The material coverage inputs are unavailable: " + string.Join("; ", diagnostics));
+        if (opacityCoverageRequired && graph.Opacity is not null && opacity is null || graph.AlphaCutoff is not null && cutoff is null)
+            throw scenePreview ? new MaterialCoveragePreviewException("The material coverage inputs are unavailable: " + string.Join("; ", diagnostics)) :
+                new InvalidDataException("The material coverage inputs are unavailable: " + string.Join("; ", diagnostics));
         if (slots.Count > MaximumTextureSlots)
             throw new InvalidDataException("The material uses too many textures.");
         var slotArray = slots.ToArray();

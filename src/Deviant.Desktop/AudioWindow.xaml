@@ -57,11 +57,12 @@
                 <StackPanel Orientation="Horizontal" DockPanel.Dock="Left" VerticalAlignment="Center">
                     <Button x:Name="HistoryBack" Content="←" FontSize="17" Padding="8,2" Click="HistoryBack_Click" ToolTip="Back (Alt+Left)" AutomationProperties.Name="Back" IsEnabled="False"/>
                     <Button x:Name="HistoryForward" Content="→" FontSize="17" Padding="8,2" Click="HistoryForward_Click" ToolTip="Forward (Alt+Right)" AutomationProperties.Name="Forward" IsEnabled="False"/>
-                    <Button Content="Home" Click="Home_Click" />
+                    <Button Content="Home" Click="Home_Click" ToolTip="Return to the workspace home page"/>
+                    <Button x:Name="BookmarksButton" Content="Bookmarks" Click="Bookmarks_Click" ToolTip="Open your saved assets, even without an open archive"/>
                     <Button x:Name="OpenButton" Content="Open archive" Click="Open_Click" />
                     <Button x:Name="RefreshButton" Content="Refresh" Click="Refresh_Click" />
                     <TextBlock x:Name="SourceLabel" MaxWidth="155" TextTrimming="CharacterEllipsis" ToolTip="{Binding Text, RelativeSource={RelativeSource Self}}" VerticalAlignment="Center" Margin="10,0,0,0" Text="Home" />
-                    <Button x:Name="BookmarkButton" Content="Bookmark" Click="Bookmark_Click" IsEnabled="False" Margin="12,0,0,0" />
+                    <Button x:Name="BookmarkButton" Content="Save bookmark" Click="Bookmark_Click" IsEnabled="False" Margin="12,0,0,0" />
                     <Button x:Name="SaveFilterButton" Content="Save filter" Click="SaveFilter_Click" IsEnabled="False" />
                 </StackPanel>
                 <WrapPanel HorizontalAlignment="Right">
@@ -69,7 +70,7 @@
                     <Button Content="Cache &amp; memory" Click="Cache_Click" />
                     <Button x:Name="ExportQueueToggle" Content="Exports" Click="ExportQueue_Click" ToolTip="Show or hide the saved export queue" />
                     <Button Content="Diagnostics" Click="Diagnostics_Click" />
-                    <Button x:Name="AdvancedButton" Visibility="Collapsed" Content="Advanced" Click="Advanced_Click" />
+                    <Button x:Name="AdvancedButton" Visibility="Collapsed" Content="Advanced / Research" Tag="records" Click="HomeView_Click" />
                 </WrapPanel>
             </DockPanel>
         </Border>
@@ -183,8 +184,8 @@
                     <Button x:Name="HomeTexturesButton" Content="Textures" Tag="textures" Click="HomeView_Click" Style="{StaticResource WelcomeGlassButton}" Width="188" Height="54" Margin="6"/>
                     <Button x:Name="HomeScenesButton" Content="Scenes" Tag="scenes" Click="HomeView_Click" Style="{StaticResource WelcomeGlassButton}" Width="188" Height="54" Margin="6"/>
                     <Button x:Name="HomeMoviesButton" Content="Movies" Tag="movies" Click="HomeView_Click" Style="{StaticResource WelcomeGlassButton}" Width="188" Height="54" Margin="6"/><Button x:Name="HomeAnimationButton" Content="Animations" Tag="animation" Click="HomeView_Click" Style="{StaticResource WelcomeGlassButton}" Width="188" Height="54" Margin="6"/>
-                    <Button x:Name="HomeShadersButton" Content="Shader sources" Tag="shader-picker" Click="HomeView_Click" Style="{StaticResource WelcomeGlassButton}" Width="188" Height="54" Margin="6"/>
-                    <Button Content="Archive browser" Tag="archive" Click="Advanced_Click" Style="{StaticResource WelcomeGlassButton}" Width="188" Height="54" Margin="6"/>
+                    <Button Content="Bookmarks" Click="Bookmarks_Click" Style="{StaticResource WelcomeGlassButton}" Width="188" Height="54" Margin="6" ToolTip="Reopen saved assets"/>
+                    <Button x:Name="HomeResearchButton" Content="Advanced / Research" Tag="records" Click="HomeView_Click" Style="{StaticResource WelcomeGlassButton}" Width="188" Height="54" Margin="6" ToolTip="Specialist raw archive, shader and physics tools"/>
                 </WrapPanel>
                 <TextBlock x:Name="HomePrereleaseNotice" Visibility="Collapsed"
                            MaxWidth="540" TextAlignment="Center" TextWrapping="Wrap" Margin="0,26,0,0" Opacity="0.7"/>
@@ -193,8 +194,8 @@
             </ScrollViewer>
         </Grid>
         <Grid x:Name="LibraryHost" Visibility="Collapsed" Margin="18"><DockPanel>
-            <StackPanel DockPanel.Dock="Top"><TextBlock x:Name="LibraryTitle" FontSize="24" FontWeight="SemiBold"/><StackPanel Orientation="Horizontal" Margin="0,12,0,12"><Button Content="Open" Click="LibraryOpen_Click"/><Button Content="New collection" Click="NewCollection_Click"/><Button Content="Add to collection" Click="AddToCollection_Click"/><Button Content="Remove" Click="LibraryRemove_Click"/></StackPanel><TextBlock x:Name="LibraryEmpty" Margin="0,0,0,10"/></StackPanel>
-            <ListView x:Name="LibraryList" SelectionMode="Extended" MouseDoubleClick="Library_DoubleClick"><ListView.View><GridView><GridViewColumn Header="Name" DisplayMemberBinding="{Binding Label}" Width="360"/><GridViewColumn Header="View" DisplayMemberBinding="{Binding View}" Width="120"/><GridViewColumn Header="Workspace" DisplayMemberBinding="{Binding Workspace}" Width="250"/><GridViewColumn Header="Status" DisplayMemberBinding="{Binding Status}" Width="180"/></GridView></ListView.View></ListView>
+            <StackPanel DockPanel.Dock="Top"><TextBlock x:Name="LibraryTitle" FontSize="24" FontWeight="SemiBold"/><TextBlock x:Name="LibraryDescription" Margin="0,6,0,0" TextWrapping="Wrap"/><WrapPanel Margin="0,12,0,12"><Button x:Name="LibraryOpenButton" Content="Open selected asset" Click="LibraryOpen_Click" IsEnabled="False"/><Button x:Name="LibraryClearSelectionButton" Content="Clear selection" Click="LibraryClearSelection_Click" IsEnabled="False"/><Button Content="New collection" Click="NewCollection_Click"/><Button x:Name="LibraryAddToCollectionButton" Content="Add to collection" Click="AddToCollection_Click" IsEnabled="False"/><Button x:Name="LibraryRemoveButton" Content="Remove" Click="LibraryRemove_Click" IsEnabled="False"/></WrapPanel><TextBlock x:Name="LibrarySelectionStatus" Margin="0,0,0,5" TextWrapping="Wrap"/><TextBlock x:Name="LibraryEmpty" Margin="0,0,0,10" TextWrapping="Wrap" AutomationProperties.LiveSetting="Polite"/></StackPanel>
+            <ListView x:Name="LibraryList" SelectionMode="Extended" MouseDoubleClick="Library_DoubleClick" SelectionChanged="LibrarySelectionChanged" VirtualizingPanel.IsVirtualizing="True" VirtualizingPanel.VirtualizationMode="Recycling"><ListView.View><GridView><GridViewColumn Header="Name" DisplayMemberBinding="{Binding Label}" Width="360"/><GridViewColumn Header="View" DisplayMemberBinding="{Binding View}" Width="120"/><GridViewColumn Header="Workspace" DisplayMemberBinding="{Binding Workspace}" Width="250"/><GridViewColumn Header="Status" DisplayMemberBinding="{Binding Status}" Width="180"/></GridView></ListView.View></ListView>
         </DockPanel></Grid>
         <Grid Margin="10" x:Name="ContentHost" Visibility="Collapsed"><Grid x:Name="AudioLayout">
             <Grid.ColumnDefinitions><ColumnDefinition Width="180*" MinWidth="160" MaxWidth="420"/><ColumnDefinition Width="8"/><ColumnDefinition Width="900*" MinWidth="240"/><ColumnDefinition Width="8"/><ColumnDefinition Width="260*" MinWidth="230" MaxWidth="650"/></Grid.ColumnDefinitions>

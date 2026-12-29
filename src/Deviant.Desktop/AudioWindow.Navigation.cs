@@ -33,7 +33,7 @@ public partial class AudioWindow
     private readonly ObservableCollection<NavigationItem> explorerRoots=[];
     private readonly NavigationItem stringLanguageNavigation = new("Languages", "strings");
     private readonly NavigationItem collectionsNavigation = new("Collections", "collections");
-    private readonly NavigationItem inspectionNavigation = new("Records","records");
+    private readonly NavigationItem inspectionNavigation = new("Advanced / Research","records");
     private SourceRevision? animationLoadedRevision;
     private readonly Dictionary<string,NavigationItem> bankNodes = new(StringComparer.Ordinal);
     private readonly Dictionary<string,NavigationItem> audioLanguageNodes = new(StringComparer.OrdinalIgnoreCase);
@@ -57,9 +57,10 @@ public partial class AudioWindow
         stringsNavigation.Children.Add(stringLanguageNavigation);
         textureNavigation.Children.Add(ddsNavigation);
         textureExplorer.OpenDdsRequested += OpenDds_Click;
-        foreach(var node in new[]{new NavigationItem("Home","home"),audioNavigation,stringsNavigation,textureNavigation,charactersNavigation,scenesNavigation,new NavigationItem("Movies","movies"),inspectionNavigation,new NavigationItem("Bookmarks","bookmarks"),collectionsNavigation,new NavigationItem("Recent items","recent"),new NavigationItem("Saved filters","filters")})explorerRoots.Add(node);
+        foreach(var node in new[]{new NavigationItem("Home","home"),audioNavigation,stringsNavigation,textureNavigation,charactersNavigation,scenesNavigation,new NavigationItem("Movies","movies"),new NavigationItem("Animations","animation"),new NavigationItem("Bookmarks","bookmarks"),collectionsNavigation,new NavigationItem("Recent items","recent"),new NavigationItem("Saved filters","filters"),inspectionNavigation})explorerRoots.Add(node);
         ExplorerTree.ItemsSource=explorerRoots;
         recordsView.OpenCategoryRequested += OpenRecordCategory;
+        recordsView.OpenContainerRequested += OpenResearchContainer;
         stringsView.SelectedRecordChanged += (_, _) => SelectionForLibraryChanged();
         stringsView.ChoicesChanged += (_, _) => UpdateExplorerGroups();
         stringsView.EnrichmentFinished += (_, _) => RefreshPendingAudioDialogue();
@@ -103,7 +104,7 @@ public partial class AudioWindow
         relatedCancellation?.Cancel();relatedIdentity=null;
         audioRelationships?.ClearBankGraphCache();audioRelationships=null;relationshipSession=null;
         animationLoadedRevision=null;inspectionNavigation.Children.Clear();
-        if(snapshot.Records.Any(row=>row.Type==Deviant.Formats.Animation.AnimationDataReader.ResourceType))inspectionNavigation.Children.Add(new("Animation records","animation"));
+        inspectionNavigation.Children.Add(new("Raw archive browser","raw-archive"));
         if(snapshot.Records.Any(row=>row.Type==29))inspectionNavigation.Children.Add(new("Shader sources","shader-picker"));
         if(snapshot.Records.Any(row=>row.Type==29))inspectionNavigation.Children.Add(new("Physics","physics-picker"));
         recordsView.SetCategories(inspectionNavigation.Children);
@@ -139,8 +140,7 @@ public partial class AudioWindow
         PhysicsHost.Visibility = view == "physics" ? Visibility.Visible : Visibility.Collapsed;
         if (view != "textures") PauseTextureWorkForNavigation();
         if (view is not ("scenes" or "model"))
-            PauseSceneWorkForNavigation(lightweight: view == "records" ||
-                linkedTexture is not null && currentView == "scenes" && CanParkForTexture());
+            PauseSceneWorkForNavigation();
         if (view != "buffer") PauseCommonGroupsForNavigation();
         currentView = view;
         RememberPage(new(view, Texture: linkedTexture));
@@ -189,23 +189,31 @@ public partial class AudioWindow
     {
         if (session is null) return;
         if (view == "animation") { await ShowAnimationAsync(token); return; }
-        var choice = view is "shader-picker" or "physics-picker"
-            ? ContainerChoiceDialog.Read(this, session.Snapshot) : null;
-        if (choice is null)
-        {
-            if (!token.IsCancellationRequested) SelectExplorerView(currentView == "library" ? libraryView : currentView);
-            return;
-        }
         token.ThrowIfCancellationRequested();
-        if (view == "shader-picker") await InspectShaderResourceAsync(choice, token);
-        else await InspectPhysicsAsync(choice, token);
+        if(view=="raw-archive") { ShowBrowse("records"); Advanced_Click(this,new()); StatusText.Text="Raw archive browser opened in a separate window."; return; }
+        if(view is not ("shader-picker" or "physics-picker")) throw new ArgumentException("Unknown research tool.",nameof(view));
+        ShowBrowse("records");
+        recordsView.ShowContainerPicker(session.Snapshot,view);
+    }
+    private async void OpenResearchContainer(string view, ResourceIdentity identity)
+    {
+        if(!RequireWorkspaceNavigation() || session is null || session.Snapshot.IndexContentId!=identity.IndexContentId) return;
+        var navigation=BeginNavigation();
+        try
+        {
+            if(view=="shader-picker") await InspectShaderResourceAsync(identity,navigation.Token);
+            else if(view=="physics-picker") await InspectPhysicsAsync(identity,navigation.Token);
+            else throw new ArgumentException("Unknown research tool.",nameof(view));
+        }
+        catch(OperationCanceledException){}
+        catch(Exception error){NavigationError(error);}
     }
     public async Task ShowMoviesAsync(CancellationToken token=default){if(session is null)return;ShowBrowse("movies");await moviesView.LoadAsync(session.Snapshot,token);RefreshActivity();} private void Home_Click(object sender,RoutedEventArgs e)
     {
         SelectLibraryTab();
         SuspendPhysics();
         BeginNavigation();
-        PauseSceneWorkForNavigation(lightweight: true);
+        PauseSceneWorkForNavigation();
         PauseTextureWorkForNavigation();
         moviesView.Suspend();currentView="home";HomeHost.Visibility=Visibility.Visible;LibraryHost.Visibility=ContentHost.Visibility=AudioStatusPanel.Visibility=Visibility.Collapsed;
         RememberPage(new("home"));
@@ -284,6 +292,7 @@ public partial class AudioWindow
     private async void Explorer_SelectedItemChanged(object sender,RoutedPropertyChangedEventArgs<object> e)
     {
         if(synchronizingExplorer || e.NewValue is not NavigationItem node) return;
+        if (IsLibraryRoute(node.View)) { BeginNavigation(); ShowLibrary(node.View,node.Id); return; }
         if (!IsWorkspaceValidated && node.View != "home") { RequireWorkspaceNavigation(); return; }
         var navigation=BeginNavigation();
         try
@@ -294,9 +303,9 @@ public partial class AudioWindow
             if(node.View=="textures"){await ShowTexturesAsync(navigation.Token);if(node.Group is not null)await SelectTextureContextAsync(node.Group,navigation.Generation,navigation.Token);return;}
             if(node.View=="movies"){await ShowMoviesAsync(navigation.Token);return;}if(node.View=="scenes"){await ShowScenesAsync(navigation.Token);return;}
             if(node.View=="records"){ShowRecords();return;}
-            if(node.View is "animation" or "shader-picker" or "physics-picker")
+            if(node.View is "animation" or "shader-picker" or "physics-picker" or "raw-archive")
             {await OpenRecordCategoryAsync(node.View,navigation.Token);return;}
-            if(node.View is "bookmarks" or "recent" or "filters" or "collections" or "collection") { ShowLibrary(node.View,node.Id);return; }
+
             if(session is null) { Home_Click(this,new());HomeStatus.Text="Open a workspace to browse assets.";return; }
             if(node.View=="strings") { await ShowStringsAsync(navigation.Token);if(navigation.Generation!=navigationGeneration)return;if(node.Language is not null) await stringsView.ApplyFilterAsync(new Dictionary<string,string>{{"language",node.Language}},navigation.Token); }
             else
@@ -354,15 +363,19 @@ public partial class AudioWindow
         ["availability"]=AvailabilityBox.SelectedIndex.ToString(),["completeness"]=CompletenessBox.SelectedIndex.ToString(),["minimum"]=MinimumDurationBox.Text,["maximum"]=MaximumDurationBox.Text,
         ["sort"]=((AudioSortBox.SelectedItem as AssetSortChoice)?.Sort??AssetSort.Name).ToString(),["descending"]=(AudioDescending.IsChecked==true).ToString()
     };
+    private static bool IsLibraryRoute(string view)=>view is "bookmarks" or "recent" or "filters" or "collections" or "collection";
+    private void Bookmarks_Click(object sender,RoutedEventArgs e){BeginNavigation();ShowLibrary("bookmarks");}
     private void ShowLibrary(string view,Guid? collectionId=null)
     {
+        if(!IsLibraryRoute(view)) throw new ArgumentException("Unknown library page.",nameof(view));
         PauseCommonGroupsForNavigation();
         SelectLibraryTab();
-        PauseSceneWorkForNavigation(lightweight: true);
+        PauseSceneWorkForNavigation();
         SuspendPhysics();
         PauseTextureWorkForNavigation();
         moviesView.Suspend();currentView="library";libraryView=view;displayedCollection=collectionId;
         RememberPage(new(view, collectionId));
+        SelectExplorerView(view=="collection"?"collections":view);
         HomeHost.Visibility=ContentHost.Visibility=AudioStatusPanel.Visibility=Visibility.Collapsed;LibraryHost.Visibility=Visibility.Visible;
         BookmarkButton.IsEnabled=SaveFilterButton.IsEnabled=false;
         var names=libraryState.Workspaces.ToDictionary(item=>item.Id,item=>item.Label);
@@ -376,31 +389,55 @@ public partial class AudioWindow
             _=>libraryState.Bookmarks.Where(item=>view!="collection"||collection?.Bookmarks.Contains(item.Id)==true).Select(item=>new LibraryRow(item.Label,item.View,names.GetValueOrDefault(item.WorkspaceId,"Workspace"),RevisionStatus(item.WorkspaceId,item.Revision),item.WorkspaceId,item.Identity,item.Revision,item.Id))
         };
         var visible=rows.ToArray();LibraryList.ItemsSource=visible;
+        LibraryDescription.Text=view switch
+        {
+            "recent"=>"Reopen the assets you have inspected recently.",
+            "filters"=>"Apply saved search and filter settings to an asset browser.",
+            "collections"=>"Open a collection to browse its saved bookmarks.",
+            "collection"=>"Open a saved asset directly from this collection.",
+            _=>"Your saved assets. Select one and choose Open selected asset, or double-click it. Deviant will reopen its original workspace if needed."
+        };
         LibraryEmpty.Text=visible.Length==0 ? view switch
         {
             "filters" => "Set filters in Audio, Textures or Dialogue & Strings, then choose Save filter.",
             "collections" => "Create a collection to group your bookmarks.",
             "collection" => "Add a bookmark to this collection from Bookmarks.",
             "recent" => "Select an asset to see it here next time.",
-            _ => "Select an asset, then choose Bookmark to return to it here."
+            _ => "No bookmarks yet. Open a game installation from Home, select an asset, and choose Save bookmark. It will appear here."
         } : "";
+        UpdateLibraryActions();
         UpdatePlaybackPresentation();
         UpdateWorkspaceStatus();
     }
     private string RevisionStatus(Guid id,SourceRevision revision)=>libraryState.Workspaces.FirstOrDefault(item=>item.Id==id)?.Revision==revision?"":"Source changed";
-    private async void Library_DoubleClick(object sender,MouseButtonEventArgs e)=>await OpenLibrarySelectionAsync();
+    private void LibrarySelectionChanged(object sender,SelectionChangedEventArgs e)=>UpdateLibraryActions();
+    private void LibraryClearSelection_Click(object sender,RoutedEventArgs e){LibraryList.UnselectAll();UpdateLibraryActions();}
+    private void UpdateLibraryActions()
+    {
+        if(LibraryOpenButton is null || LibraryList is null)return;
+        int count=LibraryList.SelectedItems.Count;
+        LibraryOpenButton.IsEnabled=count==1;
+        LibraryClearSelectionButton.IsEnabled=count>0;
+        LibraryRemoveButton.IsEnabled=count>0;
+        LibraryAddToCollectionButton.IsEnabled=LibraryList.SelectedItems.Cast<LibraryRow>().Any(row=>row.BookmarkId is not null);
+        LibraryOpenButton.Content=libraryView switch{"filters"=>"Apply selected filter","collections"=>"Open collection",_=>"Open selected asset"};
+        LibrarySelectionStatus.Text=count switch{0=>LibraryList.Items.Count>0?"Select an item to open.":"",1=>"1 item selected.",_=>$"{count:N0} items selected. Choose one to open."};
+    }
+    private async void Library_DoubleClick(object sender,MouseButtonEventArgs e)
+    {if(e.OriginalSource is DependencyObject source&&ItemsControl.ContainerFromElement(LibraryList,source) is ListViewItem)await OpenLibrarySelectionAsync();}
     private async void LibraryOpen_Click(object sender,RoutedEventArgs e)=>await OpenLibrarySelectionAsync();
     private async Task OpenLibrarySelectionAsync()
     {
-        if(LibraryList.SelectedItem is not LibraryRow row)return;
+        if(LibraryList.SelectedItems.Count!=1||LibraryList.SelectedItem is not LibraryRow row){LibraryEmpty.Text="Select one saved item to open.";return;}
         var navigation=BeginNavigation();
         try
         {
             if(row.CollectionId is{}collection){ShowLibrary("collection",collection);return;}
             var saved=libraryState.Workspaces.FirstOrDefault(item=>item.Id==row.WorkspaceId)??throw new InvalidOperationException("Workspace unavailable.");
-            if(workspace?.Id!=saved.Id||session is null) await OpenAsync(saved.IndexPath);
+            LibraryEmpty.Text=$"Opening {row.Label}.";
+            if(workspace?.Id!=saved.Id||session is null) await OpenAsync(saved.IndexPath,navigation.Token);
             if(navigation.Generation!=navigationGeneration)return;
-            if(session is null||workspace?.Id!=saved.Id||!session.Snapshot.IndexPath.Equals(saved.IndexPath,StringComparison.OrdinalIgnoreCase))throw new InvalidOperationException("The requested workspace could not be opened.");
+            if(session is null||workspace?.Id!=saved.Id||!session.Snapshot.IndexPath.Equals(saved.IndexPath,StringComparison.OrdinalIgnoreCase))throw new InvalidOperationException($"Could not open saved workspace {saved.IndexPath}. {foregroundStage}");
             var revision=new SourceRevision(session.Snapshot.IndexContentId,session.Snapshot.PhysicalSourceStamp);
             if(row.Revision is not null&&!LibraryStore.MatchesRevision(row.Revision,revision))throw new InvalidOperationException("This bookmark needs a revision match.");
             if(row.Filter is{}filter){await ApplySavedFilterAsync(filter,navigation.Generation,navigation.Token);return;}
@@ -429,6 +466,7 @@ public partial class AudioWindow
         if(view=="scenes"){await ShowScenesAsync(token);if(generation!=navigationGeneration)return;await sceneView.SelectResourceAsync(identity,token);return;}
         if(view=="shader"){await InspectShaderResourceAsync(identity,token);if(generation!=navigationGeneration)return;await shaderView.SelectResourceAsync(identity,token);return;}
         if(view=="strings"){await ShowStringsAsync(token);if(generation!=navigationGeneration)return;await stringsView.SelectRecordAsync(identity,token);return;}
+        if(view!="audio")throw new InvalidOperationException($"The saved item category {view} is not supported by this build.");
         ShowBrowse("audio", queryOnEntry: false);StatusText.Text="Finding saved item…";
         var row=await current.PrepareSelectedMediaAsync(identity,token);
         if(generation!=navigationGeneration||!ReferenceEquals(current,session))return;

@@ -35,7 +35,7 @@ public partial class AssetViewport
     private int materialDeviceGeneration;
     internal bool CanRetainScene(RenderAssetSnapshot source, bool requireIdle) =>
         !disposed && ReferenceEquals(materialResidencySource, source) && ReferenceEquals(snapshot, source) &&
-        renderException is null && !materialResidencyPaused &&
+        renderException is null && (!materialResidencyPaused || !requireIdle && userPausedMaterials) &&
         (!requireIdle || !IsStreamingMaterials && materialResidencyCancellation is null && loadGate.CurrentCount == 1) &&
         service is not null && materialDeviceGeneration == service.DeviceGeneration &&
         service.GpuBytes <= service.GpuLimitBytes && source.MemoryBudget.UsedBytes <= source.MemoryBudget.MaximumBytes;
@@ -239,7 +239,7 @@ public partial class AssetViewport
                 leases.Add(binding.Placeholder);
                 continue;
             }
-            var material = await service!.AcquireMaterialAsync(source, binding.Material, binding.Primitive, token, deferred: true);
+            var material = await service!.AcquireMaterialAsync(source, binding.Material, binding.Primitive, token, deferred: true, scenePreview: true);
             binding.Placeholder = material.Retain(); leases.Add(binding.Placeholder);
             await BindPartMaterialAsync(source, binding, material, prepareGeometry: false, current, token);
             if ((binding.Index + 1) % 32 == 0 || binding.Index == materialBindings.Length - 1)
@@ -550,12 +550,12 @@ public partial class AssetViewport
                 if (RenderView.MSAA == HelixToolkit.SharpDX.MSAALevel.Disable) RenderView.MSAA = HelixToolkit.SharpDX.MSAALevel.Two;
             }
             using var timing = AssetLoadDiagnostics.Measure("MaterialNodeReplacement");
-            var model = new SurfaceInstancingModel(material.TechniqueName, RefractionFor(material))
+            var model = new SurfaceInstancingModel(material.TechniqueName, RefractionFor(material), material.SuppressCoverage)
             {
                 Geometry = geometry?.Geometry ?? old.Model.Geometry, Material = material.Material, IsTransparent = material.IsTransparent,
                 Instances = old.Model.Instances, InstanceParamArray = old.Model.InstanceParamArray, InstanceIdentifiers = old.Model.InstanceIdentifiers,
                 Visibility = old.Model.Visibility, FillMode = old.Model.FillMode,
-                OctreeManager = new InstancingModel3DOctreeManager(), CullMode = old.Model.CullMode, IsHitTestVisible = true
+                OctreeManager = new InstancingModel3DOctreeManager(), CullMode = old.Model.CullMode, IsHitTestVisible = !material.SuppressCoverage
             };
             // Rebinding an already displayed material must preserve its draw
             // order, including equal-depth surfaces and transparent layers.

@@ -24,9 +24,11 @@ public partial class SceneView
 
     public bool IsDiscoveringAll => automaticDiscoveryActive;
     private bool IsStreamingSceneMaterials => SceneViewport?.IsStreamingMaterials == true;
-    private bool MaterialUploadIsForeground => IsStreamingSceneMaterials && !exportActive &&
+    private bool HasPendingVisibleMaterials => IsStreamingSceneMaterials && !queriesSuspended &&
+        SceneViewport.VisibleMaterialPartCount > SceneViewport.ResidentVisibleMaterialPartCount;
+    private bool MaterialUploadIsForeground => HasPendingVisibleMaterials && !exportActive &&
         !renderLoadingActive && !regionsLoadingActive && !sectionLoadingActive && !scenePipelineActive;
-    public bool IsLoading => schemaActive || sceneEventsActive || linkedScriptsActive || exportActive || queryActive || automaticDiscoveryActive || batchDiscoveryActive || sectionLoadingActive || renderLoadingActive || scenePipelineActive || regionsLoadingActive || IsStreamingSceneMaterials;
+    public bool IsLoading => schemaActive || sceneEventsActive || linkedScriptsActive || exportActive || queryActive || automaticDiscoveryActive || batchDiscoveryActive || sectionLoadingActive || renderLoadingActive || scenePipelineActive || regionsLoadingActive || HasPendingVisibleMaterials;
 
     private static bool IsMaterialActivityStage(string? stage) => stage is
         "Materials streaming" or "Materials paused" or "Materials incomplete" or "Visible materials limited by GPU memory" or
@@ -146,7 +148,7 @@ public partial class SceneView
         {
             stage = "Finding regions"; completed = regionsCompleted; total = regionsTotal; known = total > 0;
         }
-        else if (queryActive && !sectionLoadingActive && !scenePipelineActive && !IsStreamingSceneMaterials)
+        else if (queryActive && !sectionLoadingActive && !scenePipelineActive && !HasPendingVisibleMaterials)
         {
             stage = "Searching scenes"; completed = total = 0; known = false;
         }
@@ -181,7 +183,7 @@ public partial class SceneView
         else if (cancellingActivity) { stage = "Cancelling…"; known = false; }
         else if (largeLoadDecision is not null) { stage = exportActive ? "Confirm export" : TopContinueLoad.Content + " this scene?"; }
         var update = new SceneActivityProgress(IsLoading, stage, completed, known ? total : 0);
-        var needsMaterials = IsStreamingSceneMaterials && SceneViewport.ResidentVisibleMaterialPartCount < SceneViewport.VisibleMaterialPartCount;
+        var needsMaterials = HasPendingVisibleMaterials;
         var viewportLoading = sectionLoadingActive || renderLoadingActive || scenePipelineActive || regionsLoadingActive || needsMaterials;
         var hasGeometry = SceneViewport.HasVisibleGeometry;
         ViewportLoadingOverlay.Visibility = viewportLoading || largeLoadDecision is not null ? Visibility.Visible : Visibility.Collapsed;
@@ -197,8 +199,17 @@ public partial class SceneView
         ViewportLoadingStage.Text = stage;
         ViewportLoadingCount.Text = known ? $"{completed:N0} / {total:N0}" : "";
         ViewportLoadingCount.Visibility = known ? Visibility.Visible : Visibility.Collapsed;
-        ActivityProgress = update;
-        ActivityProgressChanged?.Invoke(this, update);
+        if (ActivityProgress != update)
+        {
+            ActivityProgress = update;
+            ActivityProgressChanged?.Invoke(this, update);
+        }
+    }
+
+    internal void NoteRenderEviction(string reason)
+    {
+        Status.Text = reason;
+        SetActivityTerminal(reason);
     }
 
     private void SetActivityTerminal(string stage)

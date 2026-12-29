@@ -262,11 +262,11 @@ public partial class AssetViewport : UserControl, IAsyncDisposable
                         leases.Add(service.ReserveGpu(checked((long)job.Rows.Length * 104), "instance buffers"));
                         var keys = job.Rows.Select(x => Guid.NewGuid()).ToArray();
                         for (int i = 0; i < job.Rows.Length; i++) instanceKeys.Add(keys[i], job.Rows[i].Key);
-                        InstancingMeshGeometryModel3D model = new SurfaceInstancingModel(job.Material.TechniqueName, RefractionFor(job.Material));
+                        InstancingMeshGeometryModel3D model = new SurfaceInstancingModel(job.Material.TechniqueName, RefractionFor(job.Material), job.Material.SuppressCoverage);
                         model.Geometry = geometry.Geometry; model.Material = job.Material.Material;
                         model.IsTransparent = job.Material.IsTransparent;
                         model.OctreeManager = new InstancingModel3DOctreeManager();
-                        model.CullMode = SharpDX.Direct3D11.CullMode.None; model.IsHitTestVisible = true;
+                        model.CullMode = SharpDX.Direct3D11.CullMode.None; model.IsHitTestVisible = !job.Material.SuppressCoverage;
                         var partMaterial = job.Material.Retain(); leases.Add(partMaterial);
                         bool highlight = modelControls && job.Mesh.MaterialsByPrimitive?.TryGetValue(job.Primitive.Key, out var materialId) == true &&
                             source.Materials.GetValueOrDefault(materialId)?.Asset.SurfaceGraph?.IsHighlightOverlay == true;
@@ -320,7 +320,7 @@ public partial class AssetViewport : UserControl, IAsyncDisposable
                     if (mesh.MaterialsByPrimitive?.TryGetValue(primitive.Key, out var identity) == true)
                         source.Materials.TryGetValue(identity, out materialSource);
                     var material = await service.AcquireMaterialAsync(source, materialSource, primitive, cancellation.Token,
-                        deferred: append && materialSource is not null);
+                        deferred: append && materialSource is not null, scenePreview: append);
                     leases.Add(material);
                     if (material.RequiresSceneDepth)
                     {

@@ -43,14 +43,14 @@ public partial class AssetViewport
         }
 
         private Task<AssetViewportService.MaterialLease> AcquireAsync(MaterialBinding binding) =>
-            service.AcquireMaterialAsync(source, binding.Material, binding.Primitive, token, ahead: Ahead);
+            service.AcquireMaterialAsync(source, binding.Material, binding.Primitive, token, ahead: Ahead, scenePreview: true);
 
         public async Task<AssetViewportService.MaterialLease> TakeAsync(MaterialBinding binding)
         {
             using var wait = AssetLoadDiagnostics.Measure("MaterialForegroundWait");
             if (binding.TargetEdge > 0)
                 return await service.AcquireMaterialAsync(source, binding.Material, binding.Primitive, token,
-                    mipReader: mipReader ??= source.OpenSceneMips(), maximumEdge: binding.TargetEdge);
+                    mipReader: mipReader ??= source.OpenSceneMips(), maximumEdge: binding.TargetEdge, scenePreview: true);
             if (!pending.Remove(binding.Index, out var task)) return await AcquireAsync(binding);
             preparing.Remove(binding.Material!.Asset.Identity);
             return await task;

@@ -52,19 +52,23 @@ public partial class AudioWindow
     private void RefreshHistoryButtons()
     {
         if (HistoryBack is null || HistoryForward is null) return;
-        bool enabled = IsWorkspaceValidated && replayIndex is null && pageIndex >= 0;
-        HistoryBack.IsEnabled = enabled && (!OnHistoryPage || pageIndex > 0);
-        HistoryForward.IsEnabled = enabled && OnHistoryPage && pageIndex + 1 < pageHistory.Count;
+        bool enabled = !closingInProgress && replayIndex is null && pageIndex >= 0;
+        int backTarget=OnHistoryPage?pageIndex-1:pageIndex;
+        HistoryBack.IsEnabled=enabled && CanVisitHistory(backTarget);
+        HistoryForward.IsEnabled=enabled && OnHistoryPage && CanVisitHistory(pageIndex+1);
     }
+
+    private bool CanVisitHistory(int index) => (uint)index<(uint)pageHistory.Count &&
+        (IsWorkspaceValidated || pageHistory[index].View=="home" || IsLibraryRoute(pageHistory[index].View));
 
     private async void HistoryBack_Click(object sender, RoutedEventArgs e) => await MoveHistoryAsync(-1);
     private async void HistoryForward_Click(object sender, RoutedEventArgs e) => await MoveHistoryAsync(1);
 
     private async Task MoveHistoryAsync(int direction)
     {
-        if (!(direction < 0 ? HistoryBack : HistoryForward).IsEnabled || !IsWorkspaceValidated) return;
+        if (!(direction < 0 ? HistoryBack : HistoryForward).IsEnabled) return;
         int target = OnHistoryPage ? pageIndex + direction : pageIndex;
-        if ((uint)target >= (uint)pageHistory.Count) return;
+        if (!CanVisitHistory(target)) return;
         var visit = pageHistory[target];
         replayIndex = target;
         RefreshHistoryButtons();

@@ -102,7 +102,8 @@ public partial class SceneView : UserControl, IAsyncDisposable
         if (ReferenceEquals(session, source))
         {
             queriesSuspended = false;
-            await QueryAsync(token);
+            if (catalogRefreshPending || Rows.ItemsSource is null) await QueryAsync(token);
+            else UpdateLoadingProgress();
             return;
         }
         var generation = ++loadGeneration;
@@ -200,14 +201,14 @@ public partial class SceneView : UserControl, IAsyncDisposable
         }
     }
 
-    public async Task SuspendAsync()
+    public async Task SuspendAsync(bool preserveView = false)
     {
         await CancelLinkedScriptsAsync();
         await CancelSceneEventsAsync();
         await CancelSchemaAsync();
-        ClearComponentDebugArrows();
+        if (!preserveView) ClearComponentDebugArrows();
         queriesSuspended = true;
-        catalogRefreshPending = false;
+        catalogRefreshPending |= queryActive || searchTimer.IsEnabled || batchDiscoveryActive || automaticDiscoveryActive;
         catalogRefreshTimer.Stop();
         exportCancellation?.Cancel();
         try { await exportTask; } catch (OperationCanceledException) { } catch { }
@@ -628,7 +629,7 @@ public partial class SceneView : UserControl, IAsyncDisposable
         _ = Dispatcher.InvokeAsync(() =>
         {
             Interlocked.Exchange(ref catalogNotificationQueued, 0);
-            if (!ReferenceEquals(sender, session) || queriesSuspended || lifetime.IsCancellationRequested) return;
+            if (!ReferenceEquals(sender, session) || lifetime.IsCancellationRequested) return;
             catalogRefreshPending = true;
             ScheduleCatalogRefresh();
         });

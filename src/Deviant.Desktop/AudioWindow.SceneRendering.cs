@@ -16,7 +16,7 @@ public partial class AudioWindow
     private SceneRenderViewState? sceneReturnState;
     private RenderAssetSnapshot? parkedScene;
     private System.Windows.Threading.DispatcherTimer? parkedSceneTimer;
-    private long parkedSince;
+    private string? sceneEvictionReason;
     private Task sceneNavigationDrain = Task.CompletedTask;
     private WorkspacePreparationScheduler? workspacePreparation;
     private WorkspacePreparationScheduler EnsureWorkspacePreparation() => workspacePreparation ??= new();
@@ -156,7 +156,7 @@ public partial class AudioWindow
         var navigation = BeginNavigation();
         using var linked = CancellationTokenSource.CreateLinkedTokenSource(token, navigation.Token);
         await sceneNavigationDrain.WaitAsync(linked.Token);
-        CaptureSceneReturnState();
+        bool capturedScene = CaptureSceneReturnState();
         await EnsureViewportServiceAsync(linked.Token);
         linked.Token.ThrowIfCancellationRequested();
         ShowBrowse("model");
@@ -165,6 +165,11 @@ public partial class AudioWindow
         await modelView.LoadAsync(source, occurrence, linked.Token);
         modelView.SetBackLabel("Back to scene");
         await sceneView.ClearRenderingAsync();
+        if (capturedScene)
+        {
+            sceneEvictionReason = "Scene released for the selected model preview to free graphics and asset memory.";
+            sceneView.NoteRenderEviction(sceneEvictionReason);
+        }
     }
 
     public Task BackToSceneAsync() => BackToSceneAsync(CancellationToken.None);
@@ -183,12 +188,6 @@ public partial class AudioWindow
         var row = session?.Snapshot.FindRecord(selected.SourceIdentity.Ordinal);
         return OpenRenderedTextureAsync(selected with { Label = row is null ? "Texture" : $"Texture {row.Id:X8}" }, token);
     }
-
-    // An exact material link uses a selective preview. Keep one settled source
-    // only while its CPU budget can also accommodate source and metadata reads.
-    private bool CanParkForTexture() => renderMemoryBudget is { } budget &&
-        budget.MaximumBytes - budget.UsedBytes >= NativeTextureSession.MaximumRetainedSourceBytes +
-            NativeTextureSession.MaximumMetadataScratchBytes + 32L * 1024 * 1024;
 
     private async Task OpenRenderedTextureAsync(RenderTextureSelection selection, CancellationToken token)
     {
@@ -211,8 +210,7 @@ public partial class AudioWindow
         if (parkedScene is not null && textureExplorer.PreviewFailure?.Code == "AssetMemoryLimit" &&
             navigation.Generation == navigationGeneration && textureExplorer.SelectedIdentity == selection.SourceIdentity)
         {
-            ForgetParkedScene();
-            sceneNavigationDrain = ReleaseSceneViewsAsync(sceneNavigationDrain, Task.CompletedTask);
+            EvictParkedScene("Scene released to free asset memory for the texture preview.");
             await sceneNavigationDrain.WaitAsync(linked.Token);
             linked.Token.ThrowIfCancellationRequested();
             if (navigation.Generation != navigationGeneration || textureExplorer.SelectedIdentity != selection.SourceIdentity) return;
@@ -227,7 +225,7 @@ public partial class AudioWindow
     {
         await sceneNavigationDrain;
         if (!loadingRenderDependencies) ClearSceneReturnState();
-        if (nativeModels is null && sceneRenderer is null && modelView.CurrentSnapshot is null) return;
+        if (nativeModels is null && sceneRenderer is null && modelView.CurrentSnapshot is null && sceneView.CurrentRenderSnapshot is null) return;
         await modelView.UnloadAsync();
         if (!loadingRenderDependencies) await sceneView.ClearRenderingAsync();
         viewportService?.ReleaseUnusedResources();
@@ -279,55 +277,76 @@ public partial class AudioWindow
     {
         ForgetParkedScene();
         sceneReturnState?.Dispose(); sceneReturnState = null;
+        sceneEvictionReason = null;
     }
 
-    private void PauseSceneWorkForNavigation(bool lightweight = false)
+    private void PauseSceneWorkForNavigation()
     {
-        ForgetParkedScene();
-        if (sceneNavigationDrain.IsCompleted)
+        // A tab switch is not an unload request. Park one exact source, keep
+        // its viewport and leases, and never restart a timeout on hidden tabs.
+        if (parkedScene is { } resident && ReferenceEquals(resident, sceneView.CurrentRenderSnapshot))
         {
-            try
-            {
-                bool captured = CaptureSceneReturnState();
-                // Keep at most one settled viewport for a short navigation detour.
-                if (lightweight && captured && !sceneView.IsLoading && sceneRenderer is not null &&
-                    sceneView.CurrentRenderSnapshot is { } source && sceneView.CanRetainScene(source))
-                {
-                    parkedScene = source;
-                    parkedSince = System.Diagnostics.Stopwatch.GetTimestamp();
-                    parkedSceneTimer ??= new(TimeSpan.FromSeconds(1), System.Windows.Threading.DispatcherPriority.Background,
-                        CheckParkedScene, Dispatcher);
-                    parkedSceneTimer.Start();
-                }
-            }
-            catch (Exception error) { NavigationError(error); }
+            sceneNavigationDrain = ReleaseSceneViewsAsync(sceneNavigationDrain, Task.CompletedTask, resident);
+            TrackLibraryTask(sceneNavigationDrain);
+            return;
         }
-        var suspended = sceneView.SuspendAsync();
+        ForgetParkedScene();
+        try
+        {
+            if (sceneRenderer is not null && sceneView.CurrentRenderSnapshot is { } source &&
+                sceneView.CanRetainScene(source, requireIdle: false))
+            {
+                parkedScene = source;
+                parkedSceneTimer ??= new(TimeSpan.FromSeconds(1), System.Windows.Threading.DispatcherPriority.Background,
+                    CheckParkedScene, Dispatcher);
+                parkedSceneTimer.Start();
+            }
+            else if (sceneView.CurrentRenderSnapshot is not null)
+            {
+                // Interrupted/invalid renders cannot be retained; preserve a
+                // qualified camera/tree receipt where the remaining budget permits.
+                sceneEvictionReason = "Scene released because its render was not ready to retain.";
+                CaptureSceneReturnState();
+            }
+        }
+        catch (Exception error) { WorkflowDiagnostics.Failure("Scene.Retention", error); }
+        var suspended = sceneView.SuspendAsync(preserveView: parkedScene is not null);
         sceneNavigationDrain = ReleaseSceneViewsAsync(sceneNavigationDrain, suspended, parkedScene);
         TrackLibraryTask(sceneNavigationDrain);
     }
 
     private void CheckParkedScene(object? sender, EventArgs args)
     {
-        if (parkedScene is null || closingInProgress) { ForgetParkedScene(); return; }
-        try
-        {
-            if (System.Diagnostics.Stopwatch.GetElapsedTime(parkedSince) < TimeSpan.FromSeconds(30) &&
-                viewportService is { } service && service.GpuBytes <= service.GpuLimitBytes) return;
-        }
+        if (parkedScene is not { } source || closingInProgress) { ForgetParkedScene(); return; }
+        // No elapsed-time policy. Evict only when the actual configured
+        // reservation limit no longer covers the resident assets/device.
+        if (source.MemoryBudget.UsedBytes > source.MemoryBudget.MaximumBytes ||
+            viewportService is { } service && service.GpuBytes > service.GpuLimitBytes)
+            EvictParkedScene("Scene released to stay within the asset or graphics memory budget.");
+    }
+
+    private void EvictParkedScene(string reason)
+    {
+        if (parkedScene is null) return;
+        try { CaptureSceneReturnState(); }
         catch (Exception error) { WorkflowDiagnostics.Failure("Scene.Retention", error); }
         ForgetParkedScene();
-        sceneNavigationDrain = ReleaseSceneViewsAsync(sceneNavigationDrain, Task.CompletedTask);
+        sceneEvictionReason = reason;
+        sceneView.NoteRenderEviction(reason);
+        // The parked scene is background state. Do not close a currently
+        // visible character/model preview when reclaiming its memory.
+        sceneNavigationDrain = ReleaseSceneViewsAsync(sceneNavigationDrain, Task.CompletedTask, releaseModel: false);
         TrackLibraryTask(sceneNavigationDrain);
     }
 
-    private async Task ReleaseSceneViewsAsync(Task previous, Task suspended, RenderAssetSnapshot? keep = null)
+    private async Task ReleaseSceneViewsAsync(Task previous, Task suspended, RenderAssetSnapshot? keep = null, bool releaseModel = true)
     {
         await previous; await suspended;
-        await modelView.UnloadAsync();
+        if (releaseModel) await modelView.UnloadAsync();
         if (keep is not null && ReferenceEquals(keep, parkedScene) && ReferenceEquals(keep, sceneView.CurrentRenderSnapshot))
             return;
         await sceneView.ClearRenderingAsync();
+        viewportService?.ReleaseUnusedResources();
         if (sceneRenderer is not null) await sceneRenderer.DisposeAsync();
         nativeModels = null; sceneRenderer = null;
     }
@@ -338,7 +357,7 @@ public partial class AudioWindow
         parkedSceneTimer?.Stop();
         try
         {
-            bool valid = await VerifyResidentSceneAsync(source, token);
+            bool valid = await VerifyResidentSceneAsync(source, token, requireIdle: false);
             if (navigation != navigationGeneration || !ReferenceEquals(source, parkedScene) || closingInProgress)
             {
                 if (ReferenceEquals(source, parkedScene) && !closingInProgress) parkedSceneTimer?.Start();
@@ -360,19 +379,28 @@ public partial class AudioWindow
         {
             if (ReferenceEquals(source, parkedScene) && navigation == navigationGeneration)
             {
+                // A changed archive cannot use either the resident snapshot or
+                // a saved render receipt. Drain and retire the exact renderer
+                // and its source leases before reporting the source error.
                 ClearSceneReturnState();
-                await sceneView.ClearRenderingAsync();
+                sceneNavigationDrain = ReleaseSceneViewsAsync(sceneNavigationDrain, Task.CompletedTask);
+                await sceneNavigationDrain;
             }
             throw;
         }
-        ForgetParkedScene();
-        await sceneView.ClearRenderingAsync();
+        EvictParkedScene("Scene released because its resident render is no longer valid.");
+        await sceneNavigationDrain.WaitAsync(token);
         return false;
     }
 
     private async Task RestoreSceneReturnStateAsync(long navigation, AudioExplorerSession owner, CancellationToken token)
     {
         var state = sceneReturnState;
+        if (sceneEvictionReason is { } reason)
+        {
+            StatusText.Text = reason + (state is null ? " Reload the scene to continue." : " Restoring the scene.");
+            sceneView.NoteRenderEviction(reason);
+        }
         if (state is null) return;
         if (state.Revision != new SourceRevision(owner.Snapshot.IndexContentId, owner.Snapshot.PhysicalSourceStamp))
         { ClearSceneReturnState(); throw new ArchiveException("SourceChanged", "The saved scene belongs to another archive revision."); }

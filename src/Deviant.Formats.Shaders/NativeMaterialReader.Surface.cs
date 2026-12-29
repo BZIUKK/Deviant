@@ -468,6 +468,13 @@ public sealed partial class NativeMaterialReader
         if (sawColor && color is null) diagnostics.Add("MaterialBaseColorUnsupported");
         if (sawOpacity && opacity is null) diagnostics.Add("MaterialOpacityUnsupported");
         if (sawCutoff && cutoff is null) diagnostics.Add("MaterialAlphaCutoffUnsupported");
+        // Unused alpha-test declarations occur even in stock opaque shaders.
+        // This evidence is only admitted from the already verified *complete*
+        // stored source set, including preprocessing text. An unknown include,
+        // token paste or continuation can hide coverage-changing syntax.
+        if (sawCutoff && cutoff is null && sources.Count > 0 &&
+            HasVerifiedOpaqueCoverageDeclarations(sources, token))
+            diagnostics.Add("MaterialCoverageDiscardAbsent");
         if (UseSerializedScalarInitialValues && layout.ScalarConstants.Count != 0) diagnostics.Add("MaterialPreviewUsesSerializedScalarInitialValues");
         if (UseSerializedScalarInitialValues && layout.ArrayConstants.Count != 0) diagnostics.Add("MaterialPreviewUsesSourceInstanceParameters");
         var inputs = new HashSet<MaterialInput>(); var textureSlots = new HashSet<int>();
@@ -749,6 +756,44 @@ public sealed partial class NativeMaterialReader
             }
         }
         return (writes, qualified);
+    }
+
+    private static bool HasVerifiedOpaqueCoverageDeclarations(
+        IReadOnlyList<(StoredGlslSource Source, List<Token> Tokens)> sources, CancellationToken token)
+    {
+        bool assigned = false;
+        foreach (var source in sources)
+        {
+            if (!HasNoCoverageDiscard(source.Source.Text!, token)) return false;
+            var tokens = source.Tokens;
+            for (int i = 0; i + 1 < tokens.Count; ++i)
+            {
+                token.ThrowIfCancellationRequested();
+                if (tokens[i].Text != "alphaTestValue") continue;
+                if (tokens[i + 1].Text is "+=" or "-=" or "*=" or "/=" or "++" or "--" ||
+                    i > 0 && tokens[i - 1].Text is "++" or "--") return false;
+                if (tokens[i + 1].Text != "=") continue;
+                // Exact stored scalar -1.0 declaration, not an inferred default.
+                if (i + 4 >= tokens.Count || tokens[i + 2].Text != "-" ||
+                    tokens[i + 3].Text != "1.0" || tokens[i + 4].Text != ";") return false;
+                assigned = true;
+            }
+        }
+        return assigned;
+    }
+
+    private static bool HasNoCoverageDiscard(string text, CancellationToken token)
+    {
+        token.ThrowIfCancellationRequested();
+        if (text.Contains("##", StringComparison.Ordinal) ||
+            text.Contains("\\", StringComparison.Ordinal)) return false;
+        try
+        {
+            return !System.Text.RegularExpressions.Regex.IsMatch(text,
+                @"(?<![A-Za-z0-9_])(?:discard|clip|demote(?:ToHelperInvocation)?(?:EXT)?|terminateInvocation(?:EXT)?|gl_SampleMask[A-Za-z0-9_]*|gl_ClipDistance[A-Za-z0-9_]*)(?![A-Za-z0-9_])|#\s*include\b",
+                System.Text.RegularExpressions.RegexOptions.CultureInvariant, TimeSpan.FromMilliseconds(100));
+        }
+        catch (System.Text.RegularExpressions.RegexMatchTimeoutException) { return false; }
     }
 
     private static bool ZeroAlphaConditionConsumesCoverage(IReadOnlyList<Token> source,
