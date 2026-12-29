@@ -444,7 +444,26 @@ class Program
       bool Covered(double t)=>sequence.Coverage.Any(c=>c.Start<=t&&t<c.End);
       double gapTime=new[]{3.56766650390625,1d,7d,10d}.Where(t=>!Covered(t)&&t<sequence.Start).Select(t=>t-sequence.KnownStart).FirstOrDefault(double.NaN);
       if(!double.IsFinite(gapTime))throw new Exception("Actual prior unresolved gap not found.");
-      string gapShot;using(var proof=sequence.SampleStoredClock(gapTime))gapShot=proof.Stored?.Shot??throw new Exception("Gap stored shot unavailable.");
+      string gapShot;using(var proof=sequence.SampleStoredClock(gapTime))gapShot=proof.Stored?.Shot??throw new Exception("Earlier stored shot unavailable.");
+      int karaIndex=Enumerable.Range(0,2).Single(i=>sequence.Actors[i].Request.Action.Keys.Primary==0xE24E912719812319UL),aliceIndex=1-karaIndex;
+      int? KaraAction(CinematicSequenceSession.RoleCoverageInterval interval)=>karaIndex==0?interval.FirstAction:interval.SecondAction;
+      int? AliceAction(CinematicSequenceSession.RoleCoverageInterval interval)=>aliceIndex==0?interval.FirstAction:interval.SecondAction;
+      var karaSpans=sequence.RoleCoverage.Where(s=>KaraAction(s) is not null).ToArray();
+      if(karaSpans.Length!=4||karaSpans.Select(KaraAction).Distinct().Count()!=4||karaSpans[0].Start!=0||karaSpans.Zip(karaSpans.Skip(1)).Any(v=>v.First.End!=v.Second.Start)||karaSpans[^1].End!=sequence.End)throw new Exception("Four exact Kara authored occurrences did not qualify contiguously.");
+      foreach(var coverage in karaSpans)
+      {
+        var action=fairDoc.Actions.Single(a=>a.Index==KaraAction(coverage));var actor=sequence.Actors[karaIndex];
+        if(action.StoredAliasKeys?.Primary!=actor.Request.Action.Keys.Primary||action.AnimationReference!=actor.Request.Action.RawClip)throw new Exception("Kara source identity changed across repeated occurrence.");
+        var segment=AuthoredCinematicSegmentSpec.FromAction(action)?.Bind(actor.Clip.Binding.Timing)??throw new Exception("Exact Kara occurrence trim refused.");
+        foreach(double time in new[]{coverage.Start,(coverage.Start+coverage.End)*.5,Math.BitDecrement(coverage.End)})
+        {
+          using var frame=sequence.SampleStoredClock(time-sequence.KnownStart);var slot=frame.Slots[karaIndex]??throw new Exception("Kara slot absent.");
+          if(slot.ActionIndex!=action.Index||slot.SourceSeconds!=segment.SourceSeconds(frame.TimelineSeconds-segment.TimelineStart))throw new Exception("Kara repeated occurrence clock changed.");
+          using var direct=actor.Clip.CreateFrame(slot.SourceSeconds,true);foreach(var (key,p) in slot.Pose.Primitives){var q=direct.Primitives[key];if(p.Positions.Count!=q.Positions.Count||p.Positions.Zip(q.Positions).Any(v=>v.First!=v.Second||!float.IsFinite(v.First.X)||!float.IsFinite(v.First.Y)||!float.IsFinite(v.First.Z)))throw new Exception("Kara occurrence independent source vertex mismatch.");}
+          if(coverage.Start<sequence.Start&&(frame.Slots[aliceIndex] is not null||!frame.UnavailableReasons[aliceIndex]!.Contains("Overlapping")||AliceAction(coverage) is not null))throw new Exception("Ambiguous Alice appeared during earlier Kara walk.");
+        }
+        Console.WriteLine($"PASS exact Kara occurrence {action.Index} {coverage.Start:R}..{coverage.End:R}; independently sampled finite source vertices, Alice {(coverage.Start<sequence.Start?"blank":"qualified")}.");
+      }
       foreach(var coverage in sequence.Coverage)
       {
         using var frame=sequence.SampleStoredClock((coverage.Start+coverage.End)*.5-sequence.KnownStart);
@@ -480,11 +499,11 @@ class Program
       using(var before=sequence.SampleStoredClock(Math.BitDecrement(actorOffset)))if(before.HasQualifiedActors!=Covered(before.TimelineSeconds)||before.Stored is null)throw new Exception("Pose before verified actor start.");
       using(var at=sequence.SampleStoredClock(actorOffset))if(!at.HasQualifiedActors||at.TimelineSeconds!=sequence.Start||at.Stored?.Shot!="Crane NEW")throw new Exception("Exact actor/shot start boundary incorrect.");
       using(var last=sequence.SampleStoredClock(Math.BitDecrement(actorEnd)))if(!last.HasQualifiedActors||last.TimelineSeconds>=sequence.End)throw new Exception("Last qualified half-open actor interval unavailable.");
-      using(var after=sequence.SampleStoredClock(actorEnd))if(after.HasQualifiedActors||after.TimelineSeconds!=sequence.End||after.Stored?.Shot!="Crane NEW")throw new Exception("Actor coverage end retained stale pose or lost stored shot.");
-      using(var gap=sequence.SampleStoredClock(gapTime))if(gap.HasQualifiedActors||gap.Poses.Count!=0||gap.SourceSeconds.Count!=0||gap.Stored?.Shot!=gapShot||gap.Stored.Camera is null)throw new Exception("Unqualified gap lost exact stored camera/shot or invented actor pose.");
+      using(var after=sequence.SampleStoredClock(actorEnd))if(after.HasQualifiedActors||after.Poses.Count!=0||after.TimelineSeconds!=sequence.End||after.Stored?.Shot!="Crane NEW")throw new Exception("Actor coverage end retained stale pose or lost stored shot.");
+      using(var gap=sequence.SampleStoredClock(gapTime))if(gap.HasQualifiedActors||gap.Poses.Count!=1||gap.SourceSeconds.Count!=1||gap.Slots[karaIndex] is null||gap.Slots[aliceIndex] is not null||gap.Stored?.Shot!=gapShot||gap.Stored.Camera is null)throw new Exception("Unqualified gap lost exact stored camera/shot or invented actor pose.");
       using(var end=sequence.SampleStoredClock(sequence.KnownDuration))if(end.HasQualifiedActors||end.TimelineSeconds!=sequence.KnownEnd)throw new Exception("Known finite endpoint inferred actor continuation.");
       try{using var cancelled=sequence.SampleStoredClock(gapTime,new CancellationToken(true));throw new Exception("Gap cancellation ignored.");}catch(OperationCanceledException){}
-      Console.WriteLine($"PASS exact finite stored clock {sequence.KnownStart:R}..{sequence.KnownEnd:R}, {sequence.UnspecifiedEnds} unspecified end, verified half-open actor start/end and gap-only camera.");
+      Console.WriteLine($"PASS exact finite stored clock {sequence.KnownStart:R}..{sequence.KnownEnd:R}, {sequence.UnspecifiedEnds} unspecified end, verified half-open actor start/end and independent partial actor camera.");
       var entered=new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);var release=new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
       bool hold=false,fail=false;var uploaded=new List<(int Actor,ulong Sequence)>();
       await using var window=new CutsceneSequencePreviewWindow(sequence,null,seqToken,
@@ -502,14 +521,14 @@ class Program
       if(!window.PublicationPending||window.PublishedTimelineSeconds is not null)throw new Exception("Rejected tile exposed partial publication.");
       fail=false;await window.SeekAsync(actorOffset+sequence.Duration*.3);if(window.PublicationPending||window.PublishedSourceSeconds.Count!=2)throw new Exception("Qualified shared preview did not recover after a rejected tile.");
       var beforeGapUploads=uploaded.Count;await window.SeekAsync(gapTime);
-      if(window.PublicationPending||!window.ActorTilesBlank||window.PublishedTimelineSeconds!=gapTime+sequence.KnownStart||window.PublishedSourceSeconds.Count!=0||window.PublishedShot!=gapShot||uploaded.Count!=beforeGapUploads)throw new Exception("Backward gap exposed stale actor tile or failed to publish stored shot.");
+      if(window.PublicationPending||window.TileIsBlank(karaIndex)||!window.TileIsBlank(aliceIndex)||window.PublishedTimelineSeconds!=gapTime+sequence.KnownStart||window.PublishedSourceSeconds.Count!=1||window.PublishedActorSlots[karaIndex] is null||window.PublishedActorSlots[aliceIndex] is not null||!window.PublishedUnavailableReasons[aliceIndex]!.Contains("Overlapping")||window.PublishedShot!=gapShot||uploaded.Count!=beforeGapUploads+1||uploaded.Single(a=>a.Sequence==window.PublishedSequence).Actor!=karaIndex)throw new Exception("Backward partial seek exposed stale Alice or failed to publish Kara/stored shot.");
       await window.SeekAsync(actorOffset);if(window.PublicationPending||window.ActorTilesBlank||window.PublishedSourceSeconds.Count!=2)throw new Exception("Return from gap did not restore both exact actors.");
       entered=new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);release=new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
       hold=true;var late=window.SeekAsync(actorOffset+sequence.Duration*.7);
       try{await entered.Task.WaitAsync(TimeSpan.FromSeconds(5));hold=false;var backGap=window.SeekAsync(gapTime);release.TrySetResult();await Task.WhenAll(late,backGap);}
       finally{release.TrySetResult();}
-      if(window.PublicationPending||!window.ActorTilesBlank||window.PublishedSourceSeconds.Count!=0||window.PublishedShot!=gapShot||uploaded.Any(a=>a.Sequence==window.PublishedSequence))throw new Exception("Late actor upload reappeared across backward gap.");
-      Console.WriteLine("PASS delayed actor frame invalidated by backward gap; stored shot publishes with both tiles blank and no actor upload receipt.");
+      if(window.PublicationPending||window.TileIsBlank(karaIndex)||!window.TileIsBlank(aliceIndex)||window.PublishedSourceSeconds.Count!=1||window.PublishedActorSlots[aliceIndex] is not null||window.PublishedShot!=gapShot||uploaded.Where(a=>a.Sequence==window.PublishedSequence).Select(a=>a.Actor).Single()!=karaIndex)throw new Exception("Late Alice upload reappeared across partial backward seek.");
+      Console.WriteLine("PASS delayed two-actor frame invalidated by backward partial seek; Kara and stored shot publish, Alice blank with no Alice receipt.");
       await window.SeekAsync(actorEnd);if(window.PublicationPending||!window.ActorTilesBlank||window.PublishedSourceSeconds.Count!=0||window.PublishedShot!="Crane NEW")throw new Exception("Actor end boundary did not blank both tiles.");
       Console.WriteLine("PASS hidden two-tile shared publication barrier: delayed/rejected actor cannot expose mixed frame; backward seek and recovery exact.");
       Console.WriteLine($"PASS actual simultaneous stored actor overlap {sequence.Name} {sequence.Start:R}..{sequence.End:R}: {string.Join(" + ",sequence.Actors.Select(a=>$"{a.Label} key {a.Request.Action.Keys.Primary:X} clip {a.Request.Clip.Ordinal} rig {a.Request.SourceRig.Ordinal}"))}; forward/backward source vertices independently matched.");
