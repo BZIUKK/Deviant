@@ -4,6 +4,26 @@ using Deviant.Browser;
 namespace Deviant.Desktop;
 public partial class AudioWindow
 {
+    private Task OpenCinematicSequenceAsync(CinematicSequenceRequest request,CancellationToken token)=>TrackLibraryTask(OpenCinematicSequenceCoreAsync(request,token));
+    private async Task OpenCinematicSequenceCoreAsync(CinematicSequenceRequest request,CancellationToken token)
+    {
+        var owner=session??throw new InvalidOperationException("Open a workspace first.");
+        if(!IsWorkspaceValidated||currentView!="animation"||closingInProgress)throw new InvalidOperationException("Cutscene workspace unavailable.");
+        var budget=renderMemoryBudget??throw new InvalidOperationException("Asset budget unavailable.");
+        long nav=navigationGeneration;using var foreground=BeginRenderForeground();
+        // Isolate this bounded preview from persistent geometry/cache preparation; use the existing source and live budget.
+        await using var refs=new CatalogReferenceProvider(owner.Snapshot,budget);
+        await using var catalog=new TextureCatalogSession(owner.Snapshot,request.Entry.Revision,referenceProvider:refs);
+        using var pause=catalog.PauseBackgroundDiscovery();await using var texture=new NativeTextureSession(catalog);
+        var models=new NativeModelSession(texture,budget);
+        using var sequence=await Task.Run(()=>CinematicSequenceSession.OpenAsync(owner.Snapshot,request,refs,models,budget,token),token);
+        token.ThrowIfCancellationRequested();if(!ReferenceEquals(owner,session)||nav!=navigationGeneration||currentView!="animation")throw new OperationCanceledException(token);
+        await EnsureViewportServiceAsync(token);token.ThrowIfCancellationRequested();if(!ReferenceEquals(owner,session)||nav!=navigationGeneration||currentView!="animation")throw new OperationCanceledException(token);
+        await using var window=new CutsceneSequencePreviewWindow(sequence,viewportService!,token){Owner=this};
+        window.ShowDialog();
+        token.ThrowIfCancellationRequested();if(window.LastFailure is {} error)throw new InvalidOperationException(error);
+        if(window.PublishedSequence==0)throw new OperationCanceledException(token);
+    }
     private Task OpenAuthoredCinematicClipAsync(AuthoredCinematicClipRequest request,bool export,CancellationToken token)=>
         TrackLibraryTask(OpenAuthoredCinematicClipCoreAsync(request,export,token));
     private async Task OpenAuthoredCinematicClipCoreAsync(AuthoredCinematicClipRequest request,bool export,CancellationToken token)

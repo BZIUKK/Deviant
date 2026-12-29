@@ -14,5 +14,6 @@
   <Slider x:Name="PositionSlider" Minimum="0" Maximum="1" ValueChanged="PositionChanged" IsEnabled="False" AutomationProperties.Name="Animation position" />
   <TextBlock x:Name="TimeText" Text="0:00 / 0:00" HorizontalAlignment="Right" Margin="0,3,0,0" />
    <TextBlock x:Name="TimelineText" Visibility="Collapsed" TextWrapping="Wrap" Margin="0,6,0,0"/>
+   <Expander x:Name="CameraValuesPanel" Header="Stored camera values" Visibility="Collapsed" IsExpanded="False" Margin="0,6,0,0"><TextBlock x:Name="CameraValuesText" TextWrapping="Wrap" Margin="8,3,0,0"/></Expander>
  </StackPanel>
 </UserControl>

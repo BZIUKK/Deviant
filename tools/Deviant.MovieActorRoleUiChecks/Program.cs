@@ -10,6 +10,7 @@ using Deviant.Archives;
 using Deviant.Assets;
 using Deviant.Browser;
 using Deviant.Desktop;
+using Deviant.Formats.Narrative;
 class Program
 {
  [STAThread] static void Main(string[] args){
@@ -19,6 +20,18 @@ class Program
    var snapshot=await new ArchiveReader().OpenAsync(args[0]);var budget=new AssetMemoryBudget(args.Length>1&&args[1]=="--library"?2L*1024*1024*1024:AssetMemoryBudget.DefaultMaximumBytes);var view=new AnimationRecordView();await view.LoadAsync(snapshot,default,budget);
    if(args.Length>1&&args[1]=="--segment-preview")
    {
+    // Independent synthetic admission: absent, duplicate, nonmonotone and capped channels never become guessed values.
+    MovieShotCurve Curve(string name,params MovieCurveKey[] keys)=>new(1,ReadOnlyMemory<byte>.Empty,name,keys);
+    MovieCurveKey Key(float t,float v)=>new(t,v,0,0,0,0);
+    var primary=new MovieShotCurveBlock(1,ReadOnlyMemory<byte>.Empty,"fixture",ReadOnlyMemory<byte>.Empty,"Fixture",[
+      Curve("Pos X",Key(0,10)),Curve("Pos Y",Key(0,20)),Curve("Pos Y",Key(0,30)),Curve("Pos Z"),
+      Curve("Rot X",Key(0,10),Key(.5f,20)),Curve("Rot Y",Key(1,10),Key(0,20)),Curve("Fov",Key(0,38))]);
+    var shot=new MovieShotEntry(0,0,primary,7,0,0,[],[],17,0,[]);
+    var act=new MovieTimelineAction(0,1,2,0xfbc,"MOVIE_PLAY_SHOT_ACTION",6,1000,1000,2000,1000,null,ReadOnlyMemory<byte>.Empty){Shot=new MovieShotAction(0,[shot],0)};
+    var cameraProfile=StoredCameraProfile.Create(act,100)??throw new Exception("Synthetic stored camera profile refused.");
+    var camera=cameraProfile.Sample(1.25)??throw new Exception("Synthetic stored camera sample refused.");
+    if(camera.LocalSeconds!=1.25||!camera.RelativeTarget||camera.Values[0].Value!=10||camera.Values[1].Value is not null||camera.Values[2].Value is not null||camera.Values[3].Value!=20||!camera.Values[3].EndpointHeld||camera.Values[4].Value is not null||camera.Values[5].Value is not null||camera.Values[6].Value!=38||!camera.Describe().Contains("target unresolved")||cameraProfile.Sample(2) is not null||cameraProfile.Sample(.999) is not null||cameraProfile.Sample(double.NaN) is not null||StoredCameraProfile.Create(act,0) is not null||StoredCameraProfile.Create(act with{StoredEnd=-1},100) is not null||StoredCameraProfile.Create(act with{Shot=new MovieShotAction(0,[shot,shot],0)},100) is not null)throw new Exception("Synthetic curve admission, cutoff, relative or units guard failed.");
+    Console.WriteLine("PASS stored camera missing/duplicate/nonmonotone, relative target, endpoint hold, finite half-open interval, single entry and cap guards.");
     await using var playback=new AnimationPlaybackView();
     var spec=new AuthoredCinematicSegmentSpec(Deviant.Formats.Narrative.MoviePhysicalTiming.FromRaw(10000,1000,12000),new(1,1,0,240));
     var segment=spec.Bind(new Deviant.Formats.Animation.AnimationVersion14Timing(301,.033333335f,10.000001f))??throw new Exception("Exact WPF segment fixture refused.");
@@ -335,6 +348,7 @@ class Program
       const double epsilon=.001;
       var times=new[]{(Time:cutTime-epsilon,Expected:"MARCHE2"),(Time:cutTime+epsilon,Expected:"2 SHOT")}.Where(t=>t.Time>=begin&&t.Time<=end&&!testedSides.Contains(t.Expected)).ToArray();
       if(times.Length==0)continue;
+      if(times.Any(t=>t.Expected=="MARCHE2"))times=times.Append((2.0666675567627,"MARCHE2")).ToArray();
       var request=AuthoredCinematicClipRequest.Create(snapshot,cutIndex,cutRegistry,cutCompatibility,candidate,true,funFair);
       var spec=await request.RevalidateAsync(snapshot,budget);if(spec is null)continue;
       using var inline=await NativeInlineAnimationClipSession.OpenAsync(snapshot,request.Clip,request.Action.RawClip.Id,budget);
@@ -352,17 +366,90 @@ class Program
         var actualSpec=await actual.RevalidateAsync(snapshot,budget,ct);if(actualSpec?.Bind(inline.Samples.Timing) is not {} actualSegment)throw new Exception("FunFair selected segment not qualified.");
         await using var playback=new AnimationPlaybackView();var uiClock=(TextBlock)playback.FindName("TimeText");var uiTimeline=(TextBlock)playback.FindName("TimelineText");
         var storedContext=await CinematicTimelinePreview.OpenAsync(snapshot,funFair,actual.Action,budget,ct);
-        float sampled=-1;await playback.SetClipAsync(actualSegment.Duration,(t,_,token)=>{token.ThrowIfCancellationRequested();sampled=actualSegment.SourceSeconds(t);return Task.CompletedTask;},storedSegment:actualSegment,storedTimeline:storedContext);
+        bool holdSeek=false;var inFlight=new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);var letFinish=new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        float sampled=-1;await playback.SetClipAsync(actualSegment.Duration,async(t,_,token)=>{if(holdSeek&&t>3){inFlight.TrySetResult();await letFinish.Task;}token.ThrowIfCancellationRequested();sampled=actualSegment.SourceSeconds(t);},storedSegment:actualSegment,storedTimeline:storedContext);
+        var panel=(Expander)playback.FindName("CameraValuesPanel");var cameraText=(TextBlock)playback.FindName("CameraValuesText");
+        if(panel.IsExpanded||panel.Visibility!=Visibility.Visible)throw new Exception("Stored camera details not optional by default.");panel.IsExpanded=true;
         var slider=(Slider)playback.FindName("PositionSlider");
-        foreach(var t in times){slider.Value=t.Time-begin;await dispatcher.InvokeAsync(()=>{},DispatcherPriority.Background);if(!uiTimeline.Text.Contains(t.Expected)||!uiClock.Text.Contains("source")||sampled!=actualSegment.SourceSeconds(t.Time-begin))throw new Exception("FunFair UI shot, pose request and time publication diverged.");}
+        foreach(var t in times){slider.Value=t.Time-begin;await dispatcher.InvokeAsync(()=>{},DispatcherPriority.Background);if(!uiTimeline.Text.Contains(t.Expected)||!uiClock.Text.Contains("source")||sampled!=actualSegment.SourceSeconds(t.Time-begin)||!cameraText.Text.Contains("Position XYZ (raw units)")||!cameraText.Text.Contains("Rotation XYZ (degrees)")||!cameraText.Text.Contains("FOV (degrees)")||!cameraText.Text.Contains("viewport unchanged"))throw new Exception("FunFair UI shot, pose request and time publication diverged.");}
+        if(times.Length==2&&times.All(t=>t.Expected=="MARCHE2"))
+        {
+          holdSeek=true;slider.Value=times[0].Time-begin;await inFlight.Task.WaitAsync(TimeSpan.FromSeconds(5));
+          if(!cameraText.Text.Contains("not yet published")||!uiClock.Text.Contains("Updating"))throw new Exception("Pending camera snapshot showed stale data.");
+          slider.Value=times[1].Time-begin;letFinish.TrySetResult();
+          for(int i=0;i<100&&cameraText.Text.Contains("not yet published");i++)await Task.Delay(10);
+          if(sampled!=actualSegment.SourceSeconds(times[1].Time-begin)||!cameraText.Text.Contains("Stored camera time: 2.067")||!uiTimeline.Text.Contains("MARCHE2"))throw new Exception("Stale camera or actor published after backward seek.");
+          Console.WriteLine("PASS delayed actual stored camera/actor seek cancelled; backward published together.");
+        }
         verifiedHandoff=true;
       };
       if(!preview.IsEnabled)throw new Exception("FunFair exact occurrence preview unavailable in real controls.");
       preview.RaiseEvent(new RoutedEventArgs(Button.ClickEvent));while(library.IsProcessing)await Task.Delay(20);if(!verifiedHandoff)throw new Exception("FunFair preview handoff not verified: "+library.ActivityStatus);
-      foreach(var t in times){var f=context.Sample(segment,t.Time-begin);if(f.Shot!=t.Expected||f.ActorOccurrence!=act.Index||f.SourceSeconds!=segment.SourceSeconds(t.Time-begin))throw new Exception($"Exact cut boundary mismatched {f.Shot} expected {t.Expected}.");testedSides.Add(t.Expected);Console.WriteLine($"PASS FunFair actual overlapping action {act.Index}, movie {f.TimelineSeconds:R}, source {f.SourceSeconds:R}, stored shot {f.Shot}");}
+      foreach(var t in times){var f=context.Sample(segment,t.Time-begin);
+        var cam=f.Camera??throw new Exception("Qualified actual stored camera sample unavailable.");
+        var shotStart=t.Expected=="MARCHE2"?0:cutTime;
+        if(Math.Abs(cam.LocalSeconds-(t.Time-shotStart))>1e-9||cam.RelativeTarget||cam.Values.Any(v=>v.Value is null))throw new Exception("Stored camera clock/channel qualification mismatch.");
+        if(t.Time==2.0666675567627){double[] expected=[1.01464056968689,1.17136859893799,-259.48713684082,1.36209577322006,-129.558006286621,.736375898122788,37.9999771118164];if(cam.Values.Select(v=>v.Value!.Value).Zip(expected).Any(v=>Math.Abs(v.First-v.Second)>1e-5))throw new Exception("Independent MARCHE2 camera sample differed.");Console.WriteLine("PASS independent MARCHE2 midpoint camera XYZ, rotation degrees and FOV degrees within 1e-5.");}if(f.Shot!=t.Expected||f.ActorOccurrence!=act.Index||f.SourceSeconds!=segment.SourceSeconds(t.Time-begin))throw new Exception($"Exact cut boundary mismatched {f.Shot} expected {t.Expected}.");testedSides.Add(t.Expected);Console.WriteLine($"PASS FunFair actual overlapping action {act.Index}, movie {f.TimelineSeconds:R}, source {f.SourceSeconds:R}, stored shot {f.Shot}");}
       if(testedSides.Count==2)break;
     }
     if(testedSides.Count!=2)throw new Exception("No verified isolated actor occurrence on one or both sides of actual first FunFair cut: "+string.Join(",",testedSides));
+    long beforeSequence=0;
+    {
+      var sequenceButton=(Button)library.FindName("PreviewCutscene");bool openedSequence=false;
+      view.ScriptRoles.SequenceProvider=async(seqRequest,seqToken)=>{
+      if(!ReferenceEquals(seqRequest.Entry,funFair))throw new Exception("Cutscene button substituted stored list.");
+      openedSequence=true;
+      await using var refs=new CatalogReferenceProvider(snapshot,budget);
+      await using var texCatalog=new TextureCatalogSession(snapshot,new SourceRevision(snapshot.IndexContentId,snapshot.PhysicalSourceStamp),referenceProvider:refs);
+      using var pause=texCatalog.PauseBackgroundDiscovery();await using var texture=new NativeTextureSession(texCatalog);
+      var loader=new NativeModelSession(texture,budget);
+      var available=budget.MaximumBytes-budget.UsedBytes;
+      using(var pressure=budget.Reserve(Math.Max(0,available-8*1024*1024),"sequence budget refusal fixture"))
+      {
+        long occupied=budget.UsedBytes;
+        try{using var refused=await CinematicSequenceSession.OpenAsync(snapshot,seqRequest,refs,loader,budget,seqToken);throw new Exception("Sequence exceeded the authorized memory budget.");}
+        catch(Deviant.Core.ArchiveException e) when(e.Code=="AssetMemoryLimit"){}
+        if(budget.CategoryUsage.ContainsKey("sequence exact list proof")||budget.CategoryUsage.ContainsKey("two-actor cutscene session metadata"))throw new Exception("Budget-refused sequence retained its own memory.");
+        Console.WriteLine($"PASS bounded sequence budget refused before list proof; other provider ledger {occupied:N0} -> {budget.UsedBytes:N0}.");
+      }
+      using var sequence=await CinematicSequenceSession.OpenAsync(snapshot,seqRequest,refs,loader,budget,seqToken);
+      if(sequence.Actors.Count!=2||sequence.Actors.Select(a=>a.Request.Action.Keys.Primary).Distinct().Count()!=2||sequence.Actors.Select(a=>a.Request.Role.ObjectGuid).Distinct().Count()!=2||sequence.Duration<=0)throw new Exception("Distinct exact actor sequence refused.");
+      foreach(double elapsed in new[]{0d,sequence.Duration*.6,sequence.Duration*.2,sequence.Duration})
+      {
+        using var frame=sequence.Sample(elapsed);if(frame.Poses.Count!=2||frame.SourceSeconds.Count!=2||frame.TimelineSeconds<sequence.Start||frame.TimelineSeconds>=sequence.End||frame.Timeline is {} timelineFrame&&timelineFrame.TimelineSeconds!=frame.TimelineSeconds)throw new Exception("Shared actor/shot clock mismatch.");
+        for(int a=0;a<2;a++){
+          var actor=sequence.Actors[a];var mapped=actor.Segment.SourceSeconds(frame.TimelineSeconds-actor.Segment.TimelineStart);
+          if(mapped!=frame.SourceSeconds[a])throw new Exception("Distinct source clock mismatch.");
+          using var direct=actor.Clip.CreateFrame(mapped,true);foreach(var (key,primitive) in frame.Poses[a].Primitives){var q=direct.Primitives[key];if(primitive.Positions.Count!=q.Positions.Count||primitive.Positions.Zip(q.Positions).Any(v=>v.First!=v.Second||!float.IsFinite(v.First.X)||!float.IsFinite(v.First.Y)||!float.IsFinite(v.First.Z)))throw new Exception("Shared frame and independent source skin mismatch.");}
+        }
+      }
+      try{using var cancelled=sequence.Sample(0,new CancellationToken(true));throw new Exception("Sequence cancellation ignored.");}catch(OperationCanceledException){}
+      var entered=new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);var release=new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+      bool hold=false,fail=false;var uploaded=new List<(int Actor,ulong Sequence)>();
+      await using var window=new CutsceneSequencePreviewWindow(sequence,null,seqToken,
+        (actor,model,ct)=>{ct.ThrowIfCancellationRequested();if(!ReferenceEquals(model,sequence.Actors[actor].Model))throw new Exception("Mismatched exact tiled model.");return Task.CompletedTask;},
+        async(actor,pose,ct)=>{if(hold&&actor==1){entered.TrySetResult();await release.Task;}ct.ThrowIfCancellationRequested();if(fail&&actor==1)return false;uploaded.Add((actor,pose.Sequence));return true;});
+      await window.InitializeAsync();if(window.IsVisible||window.PublicationPending||window.PublishedTimelineSeconds!=sequence.Start||window.PublishedSourceSeconds.Count!=2)throw new Exception("Hidden two-tile initial frame not jointly published.");
+      hold=true;var forward=window.SeekAsync(sequence.Duration*.8);
+      try{
+        await entered.Task.WaitAsync(TimeSpan.FromSeconds(5));
+        if(!window.PublicationPending||window.PublishedTimelineSeconds is not null||window.PublishedSourceSeconds.Count!=0)throw new Exception("One actor upload published before both receipts.");
+        hold=false;var backward=window.SeekAsync(sequence.Duration*.2);release.TrySetResult();await Task.WhenAll(forward,backward);
+      }finally{release.TrySetResult();}
+      using(var expected=sequence.Sample(sequence.Duration*.2))if(window.PublicationPending||window.PublishedTimelineSeconds!=expected.TimelineSeconds||!window.PublishedSourceSeconds.SequenceEqual(expected.SourceSeconds)||window.PublishedShot!=expected.Timeline?.Shot||uploaded.Where(a=>a.Sequence==window.PublishedSequence).Select(a=>a.Actor).Distinct().Count()!=2)throw new Exception("Backward seek published mixed actor/shot generations.");
+      fail=true;try{await window.SeekAsync(sequence.Duration*.4);throw new Exception("Partial tile rejection accepted.");}catch(InvalidOperationException e)when(e.Message.Contains("Both actor tiles")){}
+      if(!window.PublicationPending||window.PublishedTimelineSeconds is not null)throw new Exception("Rejected tile exposed partial publication.");
+      fail=false;await window.SeekAsync(sequence.Duration*.3);if(window.PublicationPending||window.PublishedSourceSeconds.Count!=2)throw new Exception("Qualified shared preview did not recover after a rejected tile.");
+      Console.WriteLine("PASS hidden two-tile shared publication barrier: delayed/rejected actor cannot expose mixed frame; backward seek and recovery exact.");
+      Console.WriteLine($"PASS actual simultaneous stored actor overlap {sequence.Name} {sequence.Start:R}..{sequence.End:R}: {string.Join(" + ",sequence.Actors.Select(a=>$"{a.Label} key {a.Request.Action.Keys.Primary:X} clip {a.Request.Clip.Ordinal} rig {a.Request.SourceRig.Ordinal}"))}; forward/backward source vertices independently matched.");
+      };
+      cutsceneList.SelectedItem=null;cutsceneList.SelectedItem=await FindCutscene(funFair);beforeSequence=budget.UsedBytes;
+      if(!sequenceButton.IsEnabled)throw new Exception("One-click sequence preview not enabled for exact qualified roles.");
+      sequenceButton.RaiseEvent(new RoutedEventArgs(Button.ClickEvent));while(library.IsProcessing)await Task.Delay(20);
+      if(!openedSequence||!library.ActivityStatus.Contains("complete"))throw new Exception("Actual cutscene button sequence handoff failed: "+library.ActivityStatus);
+      view.ScriptRoles.SequenceProvider=null;
+    }
+    if(budget.UsedBytes!=beforeSequence)throw new Exception($"Sequence resource ledger not released: {beforeSequence} -> {budget.UsedBytes}");
     // Exact Broom action, not a substituted rigid candidate. Existing presenter receives
     // a genuine fully opened product session; the existing Window remains unshown.
     var broomCut=cutEntries.SelectMany(e=>e.ExactIndexedAnimations.Select(a=>(Entry:e,Action:a)))

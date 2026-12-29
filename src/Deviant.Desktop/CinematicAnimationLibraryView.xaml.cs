@@ -218,7 +218,17 @@ public partial class CinematicAnimationLibraryView : UserControl
         bool ready=!busy&&research is not null&&SelectedLibraryModel() is {} model&&models.Contains(model)&&SelectedModelClip(model) is {} clip&&(IsCutsceneFirst||model.Clips.Contains(clip))&&
             (model.IsRigid?clip.Item is not null&&NativeRigidItemAnimationSession.CanAttempt(clip.Item):clip.Item is null&&research.AuthoredClipProvider is not null);
         PreviewAnimation.IsEnabled=ExportAnimation.IsEnabled=ready;
+        if(PreviewCutscene is not null)PreviewCutscene.IsEnabled=!busy&&IsCutsceneFirst&&CurrentCutsceneSources()&&research?.SequenceProvider is not null&&CutsceneList.SelectedItem is CutsceneChoice selectedCutscene&&projectedRegistry is {} registry&&projectedCompatibility is {} compatibility&&CinematicSequenceRequest.CanAttempt(selectedCutscene.Entry,registry,compatibility);
         if(!busy)SelectedAnimationStatus.Text=SelectedLibraryModel() is {} activeModel&&SelectedModelClip(activeModel) is {} selected?"Selected: "+selected.Name+" — the model and motion are validated before preview or export.":IsCutsceneFirst?"Choose a stored animation and an eligible associated model.":Models.SelectedItem is ModelChoice chosen&&chosen.HeadContext is not null?"Model name from stored head context. Choose an animation.":IsAnimationFirst&&Animations.SelectedItem is GlobalClipChoice?"Choose one of the associated models to preview or export.":"Choose a model and an animation.";
+    }
+    private async void PreviewCutscene_Click(object sender,RoutedEventArgs e)
+    {
+        if(operation is not null||!PreviewCutscene.IsEnabled||research is not {} r||CutsceneList.SelectedItem is not CutsceneChoice row)return;
+        long current=generation;using var own=new CancellationTokenSource();operation=own;UpdateButtons();LibraryStatus.Text="Qualifying two exact overlapping character roles.";
+        try{await r.RunLibrarySequenceAsync(row.Entry,own.Token);own.Token.ThrowIfCancellationRequested();if(current==generation)LibraryStatus.Text=r.StatusText;}
+        catch(OperationCanceledException){if(current==generation)LibraryStatus.Text="Cutscene preview cancelled.";}
+        catch(Exception error){if(current==generation)LibraryStatus.Text="Cutscene preview unavailable: "+error.Message;}
+        finally{if(ReferenceEquals(operation,own))operation=null;UpdateButtons();}
     }
     private async Task RunAsync(bool export)
     {

@@ -24,7 +24,7 @@ public sealed class RigidItemPreviewWindow : Window,IDisposable
     private readonly Slider time;
     private readonly Button play,export,cancel;
     private readonly CheckBox loop;
-    private readonly TextBlock status;
+    private readonly TextBlock status,cameraValues;
     private readonly PerspectiveCamera camera;
     private readonly AssetMemoryBudget.Reservation renderMemory;
     private CancellationTokenSource? exportCancellation;
@@ -58,6 +58,8 @@ public sealed class RigidItemPreviewWindow : Window,IDisposable
         export=new Button{Content="Export animated FBX",Margin=new Thickness(0,0,6,0)};export.Click+=Export_Click;buttons.Children.Add(export);
         cancel=new Button{Content="Cancel export",IsEnabled=false};cancel.Click+=(_,_)=>exportCancellation?.Cancel();buttons.Children.Add(cancel);
         status=new TextBlock{TextWrapping=TextWrapping.Wrap,Margin=new Thickness(0,7,0,0)};footer.Children.Add(status);
+        cameraValues=new TextBlock{TextWrapping=TextWrapping.Wrap,Margin=new Thickness(8,3,0,0)};
+        footer.Children.Add(new Expander{Header="Stored camera values",Visibility=timeline is not null&&source.PreviewSegment is not null?Visibility.Visible:Visibility.Collapsed,IsExpanded=false,Content=cameraValues,Margin=new Thickness(0,6,0,0)});
         var surface=new Border{BorderThickness=new Thickness(1),CornerRadius=new CornerRadius(3)};
         surface.SetResourceReference(Border.BorderBrushProperty,"ControlBorder");surface.SetResourceReference(Border.BackgroundProperty,"WindowBackground");
         panel.Children.Add(surface);
@@ -111,7 +113,7 @@ public sealed class RigidItemPreviewWindow : Window,IDisposable
         string clock=session.PreviewSegment is {} segment
             ?$"Cutscene {segment.TimelineStart+elapsed:0.###} / {segment.TimelineEnd:0.###} s (source {sourceTime:0.###} s)"
             :$"{time.Value:F2} / {session.Duration:F2} s";
-        if(timeline is {} context&&session.PreviewSegment is {} aligned){var sample=context.Sample(aligned,elapsed);clock+=$" | {context.Name} | {sample.Shot} | {sample.Markers}";}
+        if(timeline is {} context&&session.PreviewSegment is {} aligned){var sample=context.Sample(aligned,elapsed);clock+=$" | {context.Name} | {sample.Shot} | {sample.Markers}";cameraValues.Text=sample.Camera?.Describe()??"Stored camera values unavailable for this shot/time.";}
         status.Text=$"{clock} • {models.Count} mesh primitives • native root ({world[0].M41:F3}, {world[0].M42:F3}, {world[0].M43:F3})";
     }
     private void FitCamera()

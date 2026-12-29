@@ -7,6 +7,16 @@ public partial class MovieActorRoleView
     private bool authoredActionActive;private CancellationTokenSource? authoredActionCancellation;
     private void CancelAuthoredAction(){if(authoredActionCancellation is not null){authoredActionCancellation.Cancel();RoleStatus.Text="Authored clip operation cancelled.";}}
     public Func<AuthoredCinematicClipRequest,bool,CancellationToken,Task>? AuthoredClipProvider{get;set;}
+    public Func<CinematicSequenceRequest,CancellationToken,Task>? SequenceProvider{get;set;}
+    public async Task RunLibrarySequenceAsync(CinematicCutsceneEntry entry,CancellationToken token=default)
+    {
+        if(authoredActionActive||itemWindowProcessing||cancellation is not null||snapshot is not {} source||bulkIndex is not {} cinematic||registryRoleIndex is not {} registry||rigCompatibilityIndex is not {} compatibility||SequenceProvider is not {} provider)throw new InvalidOperationException("Cutscene preview is unavailable.");
+        long current=generation;using var own=CancellationTokenSource.CreateLinkedTokenSource(token);authoredActionCancellation=own;authoredActionActive=true;UpdateButtons();RoleStatus.Text="Qualifying two exact overlapping actor poses.";
+        try{var request=CinematicSequenceRequest.Create(source,cinematic,registry,compatibility,entry);await provider(request,own.Token);own.Token.ThrowIfCancellationRequested();if(current==generation)RoleStatus.Text="Two independently qualified actor previews complete.";}
+        catch(OperationCanceledException){if(current==generation)RoleStatus.Text="Cutscene preview cancelled.";}
+        catch(Exception error){if(current==generation)RoleStatus.Text="Cutscene preview unavailable: "+error.Message;}
+        finally{if(ReferenceEquals(authoredActionCancellation,own))authoredActionCancellation=null;authoredActionActive=false;UpdateButtons();}
+    }
     private void UpdateAuthoredClipButtons()
     {
         if(PreviewAuthoredClip is null||ExportAuthoredClip is null||RoleRows is null||BulkPrevious is null||IndexRigCompatibility is null)return;

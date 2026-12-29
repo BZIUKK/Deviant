@@ -1,4 +1,5 @@
 using System.Security.Cryptography;
+using System.Globalization;
 using Deviant.Assets;
 using Deviant.Core;
 using Deviant.Formats.Narrative;
@@ -8,15 +9,16 @@ namespace Deviant.Browser;
 /// <summary>A bounded, exact stored list's nominal timeline, not runtime scene placement or playback.</summary>
 public sealed class CinematicTimelinePreview : IDisposable
 {
-    public sealed record Track(int Index, string Label, double Start, double End, bool IsShot,bool IsMarker);
-    public sealed record Frame(double TimelineSeconds, float SourceSeconds, int ActorOccurrence, string Shot, string Markers);
+    public sealed record Track(int Index, string Label, double Start, double End, bool IsShot,bool IsMarker,StoredCameraProfile? Camera=null);
+    public sealed record Frame(double TimelineSeconds, float SourceSeconds, int ActorOccurrence, string Shot, string Markers,StoredCameraSample? Camera);
     private readonly IReadOnlyList<Track> tracks;
     private IDisposable? retention;
+    private IDisposable? cameraRetention;
     private readonly MoviePhysicalTiming actorClock;
     public string Name { get; }
     public int ActorOccurrence { get; }
-    private CinematicTimelinePreview(string name,int occurrence,MoviePhysicalTiming actorClock,IReadOnlyList<Track> tracks,IDisposable retained)
-    {Name=name;ActorOccurrence=occurrence;this.actorClock=actorClock;this.tracks=tracks;retention=retained;}
+    private CinematicTimelinePreview(string name,int occurrence,MoviePhysicalTiming actorClock,IReadOnlyList<Track> tracks,IDisposable retained,IDisposable? cameraRetained)
+    {Name=name;ActorOccurrence=occurrence;this.actorClock=actorClock;this.tracks=tracks;retention=retained;cameraRetention=cameraRetained;}
     public static async Task<CinematicTimelinePreview?> TryOpenAsync(ArchiveSnapshot source,CinematicCutsceneEntry entry,CinematicActionReference actor,AssetMemoryBudget budget,CancellationToken token=default)
     {
         try{return await OpenAsync(source,entry,actor,budget,token).ConfigureAwait(false);}
@@ -44,7 +46,29 @@ public sealed class CinematicTimelinePreview : IDisposable
             .Select(a=>new Track(a.Index,Label(a),a.PhysicalTiming.StartSeconds!.Value,a.PhysicalTiming.EndSeconds!.Value,a.Shot is not null,a.InvokeFxEvent is not null||a.CameraSystemEvent is not null||a.ScriptTop is not null||a.ScriptCondition is not null||a.TimeControl is not null||a.SoundControl is not null)).ToArray();
         token.ThrowIfCancellationRequested();
         var retained=budget.Reserve(checked(4096+tracks.Length*1024L),"compact shared cutscene timeline");
-        return new(entry.DisplayName,exact.Index,exact.PhysicalTiming,Array.AsReadOnly(tracks),retained);
+        IDisposable? cameraRetained=null;
+        try
+        {
+            // Optional, aggregate-bounded primary curve projection; no encoded script/list buffers retained.
+            const int maximumCameraKeys=16384;
+            var eligible=doc.Actions.Where(a=>a.Shot is {Shots.Count:1}).ToArray();
+            int keys=0;
+            foreach(var action in eligible){token.ThrowIfCancellationRequested();keys=checked(keys+StoredCameraProfile.CountKeys(action));if(keys>maximumCameraKeys)break;}
+            if(keys<=maximumCameraKeys&&keys>0)
+            {
+                try{cameraRetained=budget.Reserve(checked(4096L+eligible.Length*4096L+keys*64L),"optional stored camera curves");}
+                catch(ArchiveException error) when(error.Code=="AssetMemoryLimit"){ }
+                if(cameraRetained is not null)
+                {
+                    var profiles=eligible.ToDictionary(a=>a.Index,a=>StoredCameraProfile.Create(a,maximumCameraKeys,token));
+                    for(int i=0;i<tracks.Length;i++)if(profiles.TryGetValue(tracks[i].Index,out var profile))tracks[i]=tracks[i] with{Camera=profile};
+                }
+            }
+            token.ThrowIfCancellationRequested();
+            return new(entry.DisplayName,exact.Index,exact.PhysicalTiming,Array.AsReadOnly(tracks),retained,cameraRetained);
+        }
+        catch{cameraRetained?.Dispose();retained.Dispose();throw;}
+
     }
     public Frame Sample(AuthoredCinematicSegment segment,double elapsed)
     {
@@ -56,12 +80,61 @@ public sealed class CinematicTimelinePreview : IDisposable
         var shots=tracks.Where(a=>a.IsShot&&a.Start<=t&&t<a.End).Take(2).ToArray();
         var markers=tracks.Where(a=>a.IsMarker&&a.Index!=ActorOccurrence&&a.Start<=t&&(t<a.End||a.Start==a.End&&a.Start==t)).Take(8)
             .Select(a=>$"{a.Label} ({a.Start:0.###}-{a.End:0.###} s)");
-        return new(t,segment.SourceSeconds(elapsed),ActorOccurrence,shots.Length==1?shots[0].Label:shots.Length==0?"No stored shot at this time":"Overlapping shots; runtime choice unresolved",string.Join("; ",markers));
+        return new(t,segment.SourceSeconds(elapsed),ActorOccurrence,shots.Length==1?shots[0].Label:shots.Length==0?"No stored shot at this time":"Overlapping shots; runtime choice unresolved",string.Join("; ",markers),shots.Length==1?shots[0].Camera?.Sample(t):null);
     }
     private static string Safe(string? s,string fallback)=>string.IsNullOrWhiteSpace(s)||s.Any(char.IsControl)?fallback:s.Length>128?s[..128]:s;
     private static string Label(MovieTimelineAction a)=>a.Shot is {} shot
         ?shot.Shots.Count==1?Safe(shot.Shots[0].Primary.Name,"Unnamed shot"):"Multiple shot entries; runtime choice unresolved"
         :Safe(a.InvokeFxEvent?.FXEventName??a.CameraSystemEvent?.TagExpressionText??a.ScriptTop?.StringId??a.StoredScriptName,a.NativeClass);
     private static string Hash(ReadOnlySpan<byte> bytes)=>Convert.ToHexString(SHA256.HashData(bytes)).ToLowerInvariant();
-    public void Dispose()=>Interlocked.Exchange(ref retention,null)?.Dispose();
+    public void Dispose(){Interlocked.Exchange(ref cameraRetention,null)?.Dispose();Interlocked.Exchange(ref retention,null)?.Dispose();}
+}
+
+/// <summary>One qualified stored primary shot, mathematical nominal forward values only.</summary>
+public sealed class StoredCameraProfile
+{
+    private static readonly string[] Names=["Pos X","Pos Y","Pos Z","Rot X","Rot Y","Rot Z","Fov"];
+    private readonly MoviePhysicalTiming timing;
+    private readonly MovieShotCurveSampler?[] channels;
+    private readonly bool relative;
+    private StoredCameraProfile(MoviePhysicalTiming timing,MovieShotCurveSampler?[] channels,bool relative)
+    {this.timing=timing;this.channels=channels;this.relative=relative;}
+    public static int CountKeys(MovieTimelineAction action)=>action.Shot is {Shots.Count:1} shot
+        ?shot.Shots[0].Primary.Curves.Where(c=>c.Name is not null&&Names.Contains(c.Name,StringComparer.Ordinal)).Sum(c=>c.Keys.Count):0;
+    public static StoredCameraProfile? Create(MovieTimelineAction action,int maximumKeys,CancellationToken token=default)
+    {
+        token.ThrowIfCancellationRequested();var timing=action.PhysicalTiming;
+        if(action.Shot is not {Shots.Count:1} shot||timing is not {StartSeconds:>=0,EndSeconds:not null,DurationSeconds:>0,LocalOffsetSeconds:not null}||CountKeys(action)>maximumKeys)return null;
+        var entry=shot.Shots[0];if(entry.Primary.PresentRaw!=1)return null;
+        var channels=new MovieShotCurveSampler?[Names.Length];
+        for(int i=0;i<Names.Length;i++)
+        {
+            token.ThrowIfCancellationRequested();var matching=entry.Primary.Curves.Where(c=>c.Name==Names[i]).Take(2).ToArray();
+            if(matching.Length==1)channels[i]=MovieShotCurveSampler.Create(matching[0],token);
+        }
+        return channels.All(c=>c is null)?null:new(timing,channels,entry.RawKey!=0);
+    }
+    public StoredCameraSample? Sample(double timelineSeconds)
+    {
+        if(!double.IsFinite(timelineSeconds)||!(timelineSeconds>=timing.StartSeconds&&timelineSeconds<timing.EndSeconds))return null;
+        double local=timelineSeconds-timing.StartSeconds!.Value+timing.LocalOffsetSeconds!.Value;
+        if(!double.IsFinite(local))return null;
+        var values=new StoredCameraValue[Names.Length];
+        for(int i=0;i<values.Length;i++)
+        {
+            var s=channels[i];values[i]=s is null?new(Names[i],null,false):new(Names[i],s.Sample(local),s.Start!=s.End&&(local<s.Start||local>s.End));
+        }
+        return new(local,relative,Array.AsReadOnly(values));
+    }
+}
+
+public sealed record StoredCameraValue(string Channel,double? Value,bool EndpointHeld);
+public sealed record StoredCameraSample(double LocalSeconds,bool RelativeTarget,IReadOnlyList<StoredCameraValue> Values)
+{
+    public string Describe()
+    {
+        string Value(int i)=>Values[i].Value is {} v?v.ToString("0.###",CultureInfo.InvariantCulture)+(Values[i].EndpointHeld?" (endpoint held)":""):"unavailable";
+        return $"Stored camera time: {LocalSeconds:0.###} s\nPosition XYZ (raw units): {Value(0)}, {Value(1)}, {Value(2)}\nRotation XYZ (degrees): {Value(3)}, {Value(4)}, {Value(5)}\nFOV (degrees): {Value(6)}\n"+
+            (RelativeTarget?"Target-relative camera; target unresolved. ":"No stored relative target. ")+"Scene placement, runtime choices and reverse/loop are unresolved; viewport unchanged.";
+    }
 }
