@@ -2,7 +2,11 @@
   <PropertyGroup><OutputType>Exe</OutputType></PropertyGroup>
   <ItemGroup>
     <ProjectReference Include="../Deviant.Archives/Deviant.Archives.csproj" />
+    <ProjectReference Include="../Deviant.Assets/Deviant.Assets.csproj" />
+    <ProjectReference Include="../Deviant.Browser/Deviant.Browser.csproj" />
     <ProjectReference Include="../Deviant.Catalog/Deviant.Catalog.csproj" />
     <ProjectReference Include="../Deviant.Export/Deviant.Export.csproj" />
+    <ProjectReference Include="../Deviant.Export.Localization/Deviant.Export.Localization.csproj" />
+    <ProjectReference Include="../Deviant.Formats.Localization/Deviant.Formats.Localization.csproj" />
   </ItemGroup>
 </Project>

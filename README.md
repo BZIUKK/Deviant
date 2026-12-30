@@ -78,7 +78,14 @@ deviant list --input <index-or-directory> [filters] [--offset 0] [--limit 100] [
 deviant inspect --input <index-or-directory> [filters] [--ordinal <n[,n...]>] [--json]
 deviant verify --input <index-or-directory> [--full-content] [--json]
 deviant extract --input <index-or-directory> --output <directory> (--all | filters) [--ordinal <n[,n...]>] [--overwrite] [--json]
+
+deviant strings list --input <index-or-directory> [--search <text>] [--language <code>] [--kind <Text|Pointer|Opaque>] [--status <Complete|Unresolved|Malformed|Unsupported>] [--source <ordinal>] [--exact-key <key>] [--sort <Default|Name|Language|Codec|Availability>] [--descending] [--offset 0] [--limit 100] [--json]
+deviant strings show --input <index-or-directory> --identity <identity-key> [--json]
+deviant strings export --input <index-or-directory> --output <file> [--format <json|csv>] [filters | --identity <key>[,<key>...]] [--json]
+deviant strings sources --input <index-or-directory> [--json]
 ```
+
+Run `deviant --help`, `deviant strings --help`, or `deviant strings <subcommand> --help` for command-specific usage. The `strings` commands wait for localization indexing to finish and write progress only to stderr.
 
 `--type`, `--id`, `--package`
 Filter by a decimal or `0x` hexadecimal value.
@@ -98,6 +105,15 @@ Replace existing output files.
 `--full-content`
 Hash the index, referenced volumes, and present sidecars during verification.
 
+Localization `strings` options:
+
+- `--language <code>` filters by localization language as stored by the session.
+- `--kind <Text|Pointer|Opaque>`, `--status <Complete|Unresolved|Malformed|Unsupported>`, `--exact-key <key>`, and `--sort <Default|Name|Language|Codec|Availability>` filter and order localized records. `--descending` reverses the sort. `--status Complete` maps to available records and `Unresolved` maps to missing records.
+- `--source <ordinal>` selects a localization resource (type `1016`) listed by `deviant strings sources`.
+- `--identity <identity-key>` uses `<IndexContentId>:<Ordinal>:<MemberPath>`, the identity shown by `strings list`. `strings show` requires one identity. `strings export` accepts repeatable or comma-separated identities and rejects duplicates and mixing identities with query filters.
+- `strings export --output <file>` writes a JSON or CSV data file (`--format`, default `json`) and a manifest at `<file>.manifest.json`. With no filters or identities, all localized records are exported. `--offset` and `--limit` are pagination options for `strings list` only.
+- `strings sources` lists languages and localization sources (ordinal, identity key, label, volume, package, count) with index and summary details.
+
 `--cache <directory>`
 Choose a cache location. The default is `%LOCALAPPDATA%/Deviant/cache`. Keep cache and export folders outside the archive source folder.
 
@@ -107,7 +123,7 @@ Print machine-readable output.
 `--cancel-after <milliseconds>`
 Cancel after the given time. Ctrl+C also cancels an operation.
 
-Exit codes are `0` for success, `1` for usage or source errors, `2` for partial or invalid results, and `130` for a cancelled export with a completed manifest.
+Exit codes are `0` for success, `1` for usage or source errors, `2` for partial or invalid results (including localization export entries that failed or a manifest that could not be written after data was retained), and `130` for a cancelled export with a completed manifest.
 
 ## Building from source
 

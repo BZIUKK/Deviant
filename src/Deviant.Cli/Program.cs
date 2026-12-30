@@ -2,14 +2,17 @@ using System.Globalization;
 using System.Text.Json;
 using System.Text.Json.Serialization;
 using Deviant.Archives;
+using Deviant.Assets;
 using Deviant.Catalog;
 using Deviant.Core;
 using Deviant.Export;
+using Deviant.Export.Localization;
+using Deviant.Formats.Localization.Model;
 using System.Diagnostics;
 
 namespace Deviant.Cli;
 
-public static class Program
+public static partial class Program
 {
     private static readonly JsonSerializerOptions JsonOptions = new()
     {
@@ -31,6 +34,11 @@ public static class Program
         try
         {
             var options = parsedOptions = Options.Parse(args);
+            if (options.Help)
+            {
+                Console.Out.WriteLine(options.HelpText());
+                return 0;
+            }
             if (options.CancelAfterMilliseconds is int delay) timer.Change(delay, Timeout.Infinite);
             return await RunAsync(options, cancellation.Token);
         }
@@ -57,6 +65,18 @@ public static class Program
             }
             return 2;
         }
+        catch (LocalizationManifestWriteException ex)
+        {
+            var failure = new { error = "LocalizationManifestWriteFailed", message = "The localization data output was retained, but the export manifest could not be finalized.", ex.DataPath, ex.ManifestPath, ex.Manifest };
+            if (parsedOptions?.Json == true) Console.Error.WriteLine(JsonSerializer.Serialize(failure, JsonOptions));
+            else
+            {
+                Console.Error.WriteLine($"Manifest finalization failed at {ex.ManifestPath}; data output was retained at {ex.DataPath}.");
+                Console.Error.WriteLine($"Matched: {ex.Manifest.MatchedCount}; completed: {ex.Manifest.CompletedCount}; failed: {ex.Manifest.FailedCount}; cancelled: {ex.Manifest.CancelledCount}.");
+                if (ex.Manifest.FailureDiagnostic is not null) Console.Error.WriteLine(ex.Manifest.FailureDiagnostic);
+            }
+            return 2;
+        }
         catch (Exception ex)
         {
             Console.Error.WriteLine($"{ex.GetType().Name}: {ex.Message}");
@@ -73,6 +93,8 @@ public static class Program
         token.ThrowIfCancellationRequested();
         var reader = new ArchiveReader();
         var snapshot = await reader.OpenAsync(options.Input!, new ConsoleProgress(), token);
+        if (options.Command == "strings")
+            return await RunStringsAsync(options, snapshot, token);
         using var catalog = CatalogService.Open(snapshot, options.Cache, token);
         switch (options.Command)
         {
@@ -91,7 +113,7 @@ public static class Program
             case "extract":
                 return await ExtractAsync(options, snapshot, catalog, token);
             default:
-                throw new UsageException("Command must be list, inspect, extract, or verify.");
+                throw new UsageException("Command must be list, inspect, extract, verify, or strings.");
         }
     }
 
@@ -268,7 +290,13 @@ public static class Program
 
     public sealed class Options
     {
+        private static readonly string[] StringOnlyOptions = ["--language", "--kind", "--status", "--source", "--exact-key", "--sort", "--descending", "--format", "--identity"];
+        private static readonly string[] QueryFilterOptions = ["--search", "--language", "--kind", "--status", "--source", "--exact-key", "--sort", "--descending"];
+        private static readonly string[] CommonOptions = ["--input", "--cache", "--json", "--cancel-after"];
+
         public required string Command { get; init; }
+        public string? Subcommand { get; private set; }
+        public bool Help { get; private set; }
         public string? Input { get; private set; }
         public string? Cache { get; private set; }
         public bool Json { get; private set; }
@@ -284,20 +312,103 @@ public static class Program
         public bool FullContent { get; private set; }
         public int? CancelAfterMilliseconds { get; private set; }
         public List<long> Ordinals { get; } = [];
+        public string? Language { get; private set; }
+        public LocalizationRecordKind? Kind { get; private set; }
+        public LocalizationRecordStatus? Status { get; private set; }
+        public long? SourceOrdinal { get; private set; }
+        public string? ExactKey { get; private set; }
+        public AssetSort Sort { get; private set; } = AssetSort.Default;
+        public bool Descending { get; private set; }
+        public LocalizationExportFormat Format { get; private set; } = LocalizationExportFormat.Json;
+        public List<ResourceIdentity> Identities { get; } = [];
 
         public ResourceQuery Query() => new(Type, Id, Package, Search, Offset, Limit);
 
-        public static string Usage => "Usage: deviant <list|inspect|extract|verify> --input <index> [--cache <dir>] [--json] [--type <uint>] [--id <uint>] [--package <uint>] [--search <text>] [--offset <n>] [--limit <1..10000>] [--ordinal <n[,n...]>] [--all] [--output <dir>] [--overwrite] [--full-content] [--cancel-after <ms>]";
+        public static string Usage =>
+            """
+            Usage: deviant <list|inspect|extract|verify> --input <index> [--cache <dir>] [--json] [--type <uint>] [--id <uint>] [--package <uint>] [--search <text>] [--offset <n>] [--limit <1..10000>] [--ordinal <n[,n...]>] [--all] [--output <dir>] [--overwrite] [--full-content] [--cancel-after <ms>]
+                   deviant strings list --input <index> [--search <text>] [--language <code>] [--kind <Text|Pointer|Opaque>] [--status <Complete|Unresolved|Malformed|Unsupported>] [--source <ordinal>] [--exact-key <key>] [--sort <Default|Name|Language|Codec|Availability>] [--descending] [--offset <n>] [--limit <1..10000>] [--cache <dir>] [--json] [--cancel-after <ms>]
+                   deviant strings show --input <index> --identity <identity-key> [--cache <dir>] [--json] [--cancel-after <ms>]
+                   deviant strings export --input <index> --output <file> [--format <json|csv>] [filters] [--identity <key>[,<key>...]] [--cache <dir>] [--json] [--cancel-after <ms>]
+                   deviant strings sources --input <index> [--cache <dir>] [--json] [--cancel-after <ms>]
+            """;
+
+        public string HelpText() => Command switch
+        {
+            "strings" => Subcommand switch
+            {
+                "list" => """
+                    Usage: deviant strings list --input <index-or-folder> [--search <text>] [--language <code>] [--kind <Text|Pointer|Opaque>] [--status <Complete|Unresolved|Malformed|Unsupported>] [--source <resource-ordinal>] [--exact-key <stored-key>] [--sort <Default|Name|Language|Codec|Availability>] [--descending] [--offset <n>] [--limit <1..10000>] [--cache <dir>] [--json] [--cancel-after <ms>]
+
+                    Search or list localized records after localization indexing completes.
+                    --search matches localization keys, text, language codes, and diagnostics.
+                    --status Complete maps to available records, Unresolved to missing, and Malformed/Unsupported to their status.
+                    """,
+                "show" => """
+                    Usage: deviant strings show --input <index-or-folder> --identity <identity-key> [--cache <dir>] [--json] [--cancel-after <ms>]
+
+                    Show one localized record, same-resource same-key language variants, and occurrences in other localization resources.
+                    The identity key format is <IndexContentId>:<Ordinal>:<MemberPath>.
+                    """,
+                "export" => """
+                    Usage: deviant strings export --input <index-or-folder> --output <file> [--format <json|csv>] [--search <text>] [--language <code>] [--kind <Text|Pointer|Opaque>] [--status <Complete|Unresolved|Malformed|Unsupported>] [--source <resource-ordinal>] [--exact-key <stored-key>] [--sort <Default|Name|Language|Codec|Availability>] [--descending] [--identity <key>[,<key>...]] [--cache <dir>] [--json] [--cancel-after <ms>]
+
+                    Export all matching localized records or selected identities to a JSON or CSV data file.
+                    A manifest is written next to the data file as <output>.manifest.json. With no filters or identities, all records are exported.
+                    --identity is repeatable and comma-separated; it cannot be combined with query filters. --offset and --limit are not export options.
+                    """,
+                "sources" => """
+                    Usage: deviant strings sources --input <index-or-folder> [--cache <dir>] [--json] [--cancel-after <ms>]
+
+                    List localization source choices (ordinal, identity, label, volume, package, count), languages, and index summary details.
+                    """,
+                _ => """
+                    Usage: deviant strings <list|show|export|sources> --input <index-or-folder> [options]
+
+                    Subcommands:
+                      list    Search or list localized records with filters and pagination.
+                      show    Show one record with language variants and other occurrences.
+                      export  Export matching records or selected identities as JSON or CSV.
+                      sources List localization sources and languages.
+
+                    Run 'deviant strings <subcommand> --help' for command-specific options.
+                    """
+            },
+            "list" => "Usage: deviant list --input <index> [filters] [--offset 0] [--limit 100] [--cache <dir>] [--json] [--cancel-after <ms>]",
+            "inspect" => "Usage: deviant inspect --input <index> [filters] [--ordinal <n[,n...]>] [--cache <dir>] [--json] [--cancel-after <ms>]",
+            "extract" => "Usage: deviant extract --input <index> --output <directory> (--all | filters) [--ordinal <n[,n...]>] [--overwrite] [--cache <dir>] [--json] [--cancel-after <ms>]",
+            "verify" => "Usage: deviant verify --input <index> [--full-content] [--cache <dir>] [--json] [--cancel-after <ms>]",
+            _ => Usage
+        };
 
         public static Options Parse(string[] args)
         {
             if (args.Length == 0) throw new UsageException("A command is required.");
             var command = args[0].ToLowerInvariant();
-            if (command is not ("list" or "inspect" or "extract" or "verify")) throw new UsageException("Unknown command: " + args[0]);
-            var result = new Options { Command = command };
-            for (var i = 1; i < args.Length; i++)
+            if (command is "--help" or "-h") return new Options { Command = "help", Help = true };
+            if (command is not ("list" or "inspect" or "extract" or "verify" or "strings"))
+                throw new UsageException("Unknown command: " + args[0]);
+            string? subcommand = null;
+            var start = 1;
+            if (command == "strings")
+            {
+                if (args.Length == 1) throw new UsageException("strings requires a subcommand: list, show, export, or sources.");
+                var candidate = args[1].ToLowerInvariant();
+                if (candidate is "--help" or "-h")
+                    return new Options { Command = command, Help = true };
+                if (candidate is not ("list" or "show" or "export" or "sources"))
+                    throw new UsageException("Unknown strings subcommand: " + args[1] + ". Expected list, show, export, or sources.");
+                subcommand = candidate;
+                start = 2;
+            }
+            var result = new Options { Command = command, Subcommand = subcommand };
+            var seen = new HashSet<string>(StringComparer.Ordinal);
+            for (var i = start; i < args.Length; i++)
             {
                 var option = args[i];
+                if (option is "--help" or "-h")
+                    return new Options { Command = command, Subcommand = subcommand, Help = true };
+                seen.Add(option);
                 string Value()
                 {
                     if (++i >= args.Length || args[i].StartsWith("--", StringComparison.Ordinal)) throw new UsageException($"{option} requires a value.");
@@ -327,18 +438,133 @@ public static class Program
                     case "--overwrite": result.Overwrite = true; break;
                     case "--full-content": result.FullContent = true; break;
                     case "--cancel-after": result.CancelAfterMilliseconds = ParseBoundedInt(Value(), option, 0, int.MaxValue); break;
+                    case "--language": result.Language = Value(); break;
+                    case "--kind":
+                        result.Kind = ParseEnumName(Value(), option, LocalizationRecordKind.Text, LocalizationRecordKind.Pointer, LocalizationRecordKind.Opaque);
+                        break;
+                    case "--status":
+                        result.Status = ParseEnumName(Value(), option, LocalizationRecordStatus.Complete, LocalizationRecordStatus.Unresolved,
+                            LocalizationRecordStatus.Malformed, LocalizationRecordStatus.Unsupported);
+                        break;
+                    case "--source":
+                        var sourceOrdinal = ParseLong(Value(), option);
+                        if (sourceOrdinal < 0) throw new UsageException("--source must be zero or greater.");
+                        result.SourceOrdinal = sourceOrdinal;
+                        break;
+                    case "--exact-key": result.ExactKey = Value(); break;
+                    case "--sort":
+                        result.Sort = ParseEnumName(Value(), option, AssetSort.Default, AssetSort.Name, AssetSort.Language, AssetSort.Codec, AssetSort.Availability);
+                        break;
+                    case "--descending": result.Descending = true; break;
+                    case "--format":
+                        var format = Value();
+                        result.Format = format.Equals("json", StringComparison.OrdinalIgnoreCase) ? LocalizationExportFormat.Json
+                            : format.Equals("csv", StringComparison.OrdinalIgnoreCase) ? LocalizationExportFormat.Csv
+                            : throw new UsageException("--format must be json or csv.");
+                        break;
+                    case "--identity":
+                        var entries = Value().Split(',');
+                        foreach (var rawEntry in entries)
+                        {
+                            var entry = rawEntry.Trim();
+                            if (entry.Length == 0) throw new UsageException("--identity contains an empty identity key.");
+                            result.Identities.Add(ParseIdentityKey(entry, option));
+                        }
+                        break;
                     default: throw new UsageException("Unknown option: " + option);
                 }
             }
             if (string.IsNullOrWhiteSpace(result.Input)) throw new UsageException("--input is required.");
+            if (command == "strings") ValidateStringsOptions(result, seen);
+            else ValidateLegacyOptions(result, seen);
+            return result;
+        }
+
+        private static void ValidateLegacyOptions(Options result, HashSet<string> seen)
+        {
+            foreach (var option in StringOnlyOptions)
+                if (seen.Contains(option)) throw new UsageException($"{option} applies only to strings.");
             if (result.Ordinals.Distinct().Count() != result.Ordinals.Count) throw new UsageException("An ordinal was selected more than once.");
-            if (command != "extract" && (result.Output is not null || result.Overwrite || result.All)) throw new UsageException("--output, --overwrite, and --all apply only to extract.");
-            if (command == "extract" && string.IsNullOrWhiteSpace(result.Output)) throw new UsageException("extract requires --output <directory>.");
-            if (command == "extract" && !result.All && result.Type is null && result.Id is null && result.Package is null &&
+            if (result.Command != "extract" && (result.Output is not null || result.Overwrite || result.All)) throw new UsageException("--output, --overwrite, and --all apply only to extract.");
+            if (result.Command == "extract" && string.IsNullOrWhiteSpace(result.Output)) throw new UsageException("extract requires --output <directory>.");
+            if (result.Command == "extract" && !result.All && result.Type is null && result.Id is null && result.Package is null &&
                 string.IsNullOrWhiteSpace(result.Search) && result.Ordinals.Count == 0)
                 throw new UsageException("extract requires --all or at least one selection filter.");
-            if (command != "verify" && result.FullContent) throw new UsageException("--full-content applies only to verify.");
-            return result;
+            if (result.Command != "verify" && result.FullContent) throw new UsageException("--full-content applies only to verify.");
+        }
+
+        private static void ValidateStringsOptions(Options result, HashSet<string> seen)
+        {
+            foreach (var option in new[] { "--type", "--id", "--package", "--ordinal" })
+                if (seen.Contains(option)) throw new UsageException($"{option} is not supported by strings commands.");
+            if (seen.Contains("--overwrite")) throw new UsageException("--overwrite applies only to extract.");
+            if (seen.Contains("--all")) throw new UsageException("--all applies only to extract.");
+            if (seen.Contains("--full-content")) throw new UsageException("--full-content applies only to verify.");
+
+            var allowed = new HashSet<string>(CommonOptions, StringComparer.Ordinal);
+            switch (result.Subcommand)
+            {
+                case "list":
+                    allowed.UnionWith(QueryFilterOptions);
+                    allowed.UnionWith(["--offset", "--limit"]);
+                    break;
+                case "show":
+                    allowed.Add("--identity");
+                    break;
+                case "export":
+                    allowed.UnionWith(QueryFilterOptions);
+                    allowed.UnionWith(["--output", "--format", "--identity"]);
+                    break;
+                case "sources":
+                    break;
+            }
+            foreach (var option in seen)
+            {
+                if (allowed.Contains(option)) continue;
+                if (result.Subcommand == "export" && (option is "--offset" or "--limit"))
+                    throw new UsageException($"{option} is a pagination option for strings list and cannot be used with strings export.");
+                throw new UsageException($"{option} does not apply to strings {result.Subcommand}.");
+            }
+
+            if (result.Identities.Distinct().Count() != result.Identities.Count)
+                throw new UsageException("An identity was selected more than once.");
+            if (result.Subcommand == "show" && result.Identities.Count == 0)
+                throw new UsageException("strings show requires --identity <identity-key>.");
+            if (result.Subcommand == "show" && result.Identities.Count > 1)
+                throw new UsageException("strings show accepts exactly one --identity.");
+            if (result.Subcommand == "export" && string.IsNullOrWhiteSpace(result.Output))
+                throw new UsageException("strings export requires --output <file>.");
+            if (result.Subcommand == "export" && result.Identities.Count > 0)
+            {
+                var filter = QueryFilterOptions.FirstOrDefault(seen.Contains);
+                if (filter is not null)
+                    throw new UsageException($"--identity cannot be combined with query filter option {filter}.");
+            }
+        }
+
+        private static TEnum ParseEnumName<TEnum>(string text, string option, params TEnum[] allowed) where TEnum : struct, Enum
+        {
+            foreach (var candidate in allowed)
+                if (string.Equals(candidate.ToString(), text, StringComparison.OrdinalIgnoreCase)) return candidate;
+            throw new UsageException($"{option} must be one of: {string.Join(", ", allowed.Select(value => value.ToString()))}.");
+        }
+
+        private static ResourceIdentity ParseIdentityKey(string text, string option)
+        {
+            var first = text.IndexOf(':');
+            var second = first < 0 ? -1 : text.IndexOf(':', first + 1);
+            if (first <= 0 || second < 0)
+                throw new UsageException($"{option} must use the identity key format <IndexContentId>:<Ordinal>:<MemberPath>.");
+            var indexContentId = text[..first];
+            if (string.IsNullOrWhiteSpace(indexContentId))
+                throw new UsageException($"{option} has an empty index content ID.");
+            var ordinalText = text[(first + 1)..second];
+            if (!long.TryParse(ordinalText, NumberStyles.None, CultureInfo.InvariantCulture, out var ordinal) || ordinal < 0)
+                throw new UsageException($"{option} has an invalid resource ordinal: {ordinalText}.");
+            var memberPath = text[(second + 1)..];
+            if (memberPath.Length == 0)
+                throw new UsageException($"{option} has an empty member path.");
+            return new ResourceIdentity(indexContentId, ordinal, memberPath);
         }
 
         private static uint ParseUInt(string text, string option)
