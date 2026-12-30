@@ -1,12 +1,12 @@
 import React, { memo, useCallback, useEffect, useRef, useState } from 'react';
 import { createRoot } from 'react-dom/client';
-import { ReactFlow, Controls, Handle, Position, MarkerType } from '@xyflow/react';
+import { ReactFlow, Controls, MiniMap, Panel, useReactFlow, Handle, Position, MarkerType, BaseEdge, getSmoothStepPath } from '@xyflow/react';
 import '@xyflow/react/dist/style.css';
 import './flowchart.css';
 import { emptyGraph, outbound, parseHostMessage, sides } from './contract.mjs';
+import {projectedGuidePath,initialViewport} from './routing.mjs';
 
 const position = { top:Position.Top,right:Position.Right,bottom:Position.Bottom,left:Position.Left };
-const palette = {light:{},dark:{},contrast:{}};
 const post = m => { if (m) window.chrome?.webview?.postMessage(m); };
 
 function Thumb({data}) {
@@ -14,20 +14,66 @@ function Thumb({data}) {
   useEffect(()=>setFailed(false),[data.image]);
   if (data.image && !failed) return <img className="node-image" alt="" src={data.image} draggable={false} onError={()=>setFailed(true)}/>;
   if (!data.imageExpected && !data.image) return null;
-  return <div className="node-image missing" aria-label="Image unavailable"><span>◇</span> Image unavailable</div>;
+  const message=!failed&&data.imageState==='deferred'?'Preview not loaded':'Image unavailable'; return <div className="node-image missing" aria-label={message}><span>◇</span> {message}</div>;
 }
 const StoryNode = memo(function StoryNode({id,data,selected}) {
-  return <article className={'story-card '+data.variant+(data.authoredWidth?' authored-width':'')+(data.authoredHeight?' authored-height':'')+(selected?' selected':'')} data-story-id={id} role="button" tabIndex={0} aria-label={data.kind+': '+data.label} aria-pressed={selected} onClick={()=>data.select(id)} onMouseEnter={()=>data.hover(id)} onMouseLeave={()=>data.hover(null)} onFocus={()=>data.hover(id)} onBlur={()=>data.hover(null)} onKeyDown={e=>{if(e.key==='Enter'||e.key===' '){e.preventDefault();e.stopPropagation();data.select(id)}else if(e.key==='Escape'){e.stopPropagation();data.select(null)}}}>
-    {sides.flatMap(side=>[
-      <Handle key={'in-'+side} id={'in-'+side} type="target" position={position[side]} isConnectable={false}/>,
-      <Handle key={'out-'+side} id={'out-'+side} type="source" position={position[side]} isConnectable={false}/>
-    ])}
-    <Thumb data={data}/>
-    <div className="card-label"><span className="node-kind"><i aria-hidden="true">◇</i>{data.kind}</span><strong>{data.label}</strong>
-      {!data.localized && <span className="unresolved">Translation unavailable</span>}</div>
+  const mark = data.localized ? '' : data.labelOrigin==='stored'?'Stored label; translation not loaded':
+    data.labelOrigin==='variable'?'Stored variable; translation not loaded':'Event identifier; translation not loaded';
+  const handlers={onClick:()=>data.select(id),onMouseEnter:()=>data.hover(id),onMouseLeave:()=>data.hover(null),
+    onFocus:()=>data.hover(id),onBlur:()=>data.hover(null),onKeyDown:e=>{
+      if(e.key==='Enter'||e.key===' '){e.preventDefault();e.stopPropagation();data.select(id)}
+      else if(e.key==='Escape'){e.stopPropagation();data.select(null)}
+    }};
+  const ports=sides.flatMap(side=>[
+    <Handle key={'in-'+side} id={'in-'+side} type="target" position={position[side]} isConnectable={false}/>,
+    <Handle key={'out-'+side} id={'out-'+side} type="source" position={position[side]} isConnectable={false}/>
+  ]);
+  const label=<span className="node-title">{data.label}{mark&&<small className="unresolved" aria-label={mark} title={mark}>·</small>}</span>;
+  if(data.variant==='group')return <div className="sandbox-zone">{ports}
+    <button data-story-id={id} className={'sandbox-label'+(selected?' selected':'')} type="button" {...handlers} title={data.label}>
+      <span className="node-kind">Sandbox</span>{label}
+    </button></div>;
+  return <article className={'story-card '+data.variant+(selected?' selected':'')} data-story-id={id} role="button" tabIndex={0}
+    aria-label={data.kind+': '+data.label+(mark?' ('+mark+')':'')} aria-pressed={selected} title={data.label+(mark?' • '+mark:'')} {...handlers}>
+    {ports}<Thumb data={data}/>
+    <div className="card-label"><span className="node-kind"><i aria-hidden="true">◇</i>{data.kind}</span>{label}</div>
   </article>;
 });
 const nodeTypes = {story:StoryNode};
+function GuidedEdge({id,sourceX,sourceY,targetX,targetY,sourcePosition,targetPosition,data,markerEnd,style}) {
+  const routed=projectedGuidePath({sourceX,sourceY,targetX,targetY,...data});
+  const [fallback]=getSmoothStepPath({sourceX,sourceY,targetX,targetY,sourcePosition,targetPosition,borderRadius:6});
+  return <BaseEdge id={id} path={routed??fallback} markerEnd={markerEnd} style={style}/>;
+}
+const edgeTypes={guided:GuidedEdge};
+
+function GraphNavigator({nodes,selection,choose,reduced}) {
+  const {setCenter,fitView}=useReactFlow();
+  const [search,setSearch]=useState('');
+  const ordered=nodes.slice().sort((a,b)=>a.position.x-b.position.x||a.position.y-b.position.y);
+  const start=ordered.find(n=>n.data.variant!=='group');
+  const q=search.trim().toLocaleLowerCase();
+  const matches=ordered.filter(n=>!q||[n.data.label,n.data.kind,n.id].some(x=>String(x).toLocaleLowerCase().includes(q)));
+  const jump=id=>{
+    const n=ordered.find(n=>n.id===id);if(!n)return;
+    const group=n.data.variant==='group';
+    setCenter(n.position.x+(group?Math.min(n.width/2,320):n.width/2),
+      n.position.y+(group?Math.min(n.height/2,240):n.height/2),{zoom:.9,duration:reduced?0:150});
+    choose(id);
+  };
+  return <Panel position="top-right" className="graph-nav">
+    <input aria-label="Find event" type="search" placeholder="Find event…" value={search} onChange={e=>setSearch(e.target.value)}/>
+    <select aria-label="Jump to event" data-flow-jump value="" onChange={e=>jump(e.target.value)}>
+      <option value="">Jump to event ({matches.length})</option>
+      {matches.map(n=><option key={n.id} value={n.id}>{n.data.label} · {n.data.kind}</option>)}
+    </select>
+    <div className="graph-nav-buttons">
+      <button type="button" onClick={()=>start&&jump(start.id)} disabled={!start}>Start</button>
+      <button type="button" onClick={()=>fitView({padding:.14,maxZoom:.9,duration:reduced?0:150})}>Fit all</button>
+      <button type="button" disabled={!selection} onClick={()=>selection&&fitView({nodes:[{id:selection}],padding:.22,maxZoom:.9,duration:reduced?0:150})}>Fit selection</button>
+    </div>
+  </Panel>;
+}
 
 function App() {
   const [graph,setGraph] = useState(emptyGraph), [selection,select] = useState(null);
@@ -36,7 +82,6 @@ function App() {
   useEffect(()=>{current.current=graph;},[graph]);
   const bounds = useCallback(id=>{
     if (!id || !root.current) return null;
-    // Do not make a selector from an authored ID.
     const element=Array.from(root.current.querySelectorAll('[data-story-id]')).find(e=>e.dataset.storyId===id);
     if (!element) return null;
     const r=element.getBoundingClientRect();
@@ -53,6 +98,7 @@ function App() {
       }
     });
   },[bounds]);
+  useEffect(()=>{scheduleBounds();},[graph,scheduleBounds]);
   const choose=useCallback(id=>{
     if(selected.current===id)return;
     selected.current=id;select(id);post(outbound('selection',current.current.session,id));scheduleBounds();
@@ -62,7 +108,6 @@ function App() {
       const m=parseHostMessage(event.data);
       if(!m)return;
       if(m.type==='graph'){
-        // Retire old selection independently of any asynchronous browser event.
         current.current=m; hovered.current=null; selected.current=m.selectedId; select(m.selectedId); setGraph(m);
       }else if(m.type==='appearance')setAppearance(m);
     };
@@ -73,21 +118,25 @@ function App() {
     return ()=>{window.chrome?.webview?.removeEventListener('message',receive); resize.disconnect();cancelAnimationFrame(frame.current);};
   },[scheduleBounds]);
   const hover=useCallback(id=>{hovered.current=id;scheduleBounds();},[scheduleBounds]);
+  const defaultViewport=initialViewport(graph.nodes,graph.edges,root.current?.clientWidth,root.current?.clientHeight);
+  const edgeColor=appearance.theme==='light'?'#376b98':'#8dbbdf';
   const style={};
-  for(const [key,value] of Object.entries({...palette[appearance.theme],...appearance.palette}))style['--host-'+key]=value;
+  for(const [key,value] of Object.entries(appearance.palette))style['--host-'+key]=value;
   return <section ref={root} className={'flowchart '+appearance.theme} data-reduced={appearance.reducedMotion} style={style}>
     {graph.session===null ? <div className="empty">Select a chapter to browse its flowchart.</div> : <ReactFlow
-      key={graph.session} colorMode={appearance.theme==='light'?'light':'dark'} nodes={graph.nodes.map(n=>({...n,data:{...n.data,select:choose,hover},selected:n.id===selection}))}
-      edges={graph.edges.map(e=>({...e,markerEnd:{type:MarkerType.ArrowClosed},className:e.data.anchorResolved?'authored-edge':'unresolved-edge'}))}
-      nodeTypes={nodeTypes} nodesDraggable={false} nodesConnectable={false} nodesFocusable={false}
-      edgesFocusable={false} edgesReconnectable={false} elementsSelectable selectionOnDrag={false}
-      deleteKeyCode={null} multiSelectionKeyCode={null} fitView fitViewOptions={{padding:0.14,maxZoom:1}}
-      minZoom={0.12} maxZoom={2} onMove={scheduleBounds} onMoveEnd={scheduleBounds}
+      key={graph.session} colorMode={appearance.theme==='light'?'light':'dark'}
+      nodes={graph.nodes.map(n=>({...n,style:n.data.variant==='group'?{pointerEvents:'none'}:undefined,data:{...n.data,select:choose,hover},selected:n.id===selection}))}
+      edges={graph.edges.map(e=>({...e,markerEnd:{type:MarkerType.ArrowClosed,color:edgeColor},className:(e.data.anchorResolved?'authored-edge':'unresolved-edge')+(selection?(e.source===selection||e.target===selection)?' related-edge':' dim-edge':'')}))}
+      nodeTypes={nodeTypes} edgeTypes={edgeTypes} nodesDraggable={false} nodesConnectable={false} nodesFocusable={false}
+      edgesFocusable={false} edgesReconnectable={false} elevateNodesOnSelect={false} elementsSelectable selectionOnDrag={false}
+      deleteKeyCode={null} multiSelectionKeyCode={null} defaultViewport={defaultViewport} fitViewOptions={{padding:0.14,maxZoom:1}}
+      minZoom={0.025} maxZoom={2} onMove={scheduleBounds} onMoveEnd={scheduleBounds}
       onNodeClick={(_,n)=>choose(n.id)} onNodeMouseEnter={(_,n)=>{hovered.current=n.id;scheduleBounds();}}
       onNodeMouseLeave={()=>{hovered.current=null;scheduleBounds();}} onPaneClick={()=>choose(null)}
       onNodesChange={changes=>{const next=changes.find(c=>c.type==='select'&&c.selected);if(next)choose(next.id);}}
       onInit={scheduleBounds} proOptions={{hideAttribution:false}}>
-      <Controls showInteractive={false} position="bottom-left"/>
+      <GraphNavigator nodes={graph.nodes} selection={selection} choose={choose} reduced={appearance.reducedMotion}/><Controls showInteractive={false} position="bottom-left"/>
+      <MiniMap pannable zoomable position="bottom-right" nodeColor={n=>n.data.variant==='group'?'#63758a':edgeColor} nodeStrokeWidth={1}/>
     </ReactFlow>}
   </section>;
 }

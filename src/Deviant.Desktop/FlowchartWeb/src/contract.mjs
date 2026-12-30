@@ -1,3 +1,4 @@
+import {normalizeSide,parseGuide,parseOffset} from './routing.mjs';
 // A bounded projection for display only. The archive document remains in the native host.
 export const ORIGIN = 'https://deviant-flowchart.invalid';
 export const VERSION = 1;
@@ -11,28 +12,31 @@ const color = x => typeof x === 'string' && /^#[0-9a-f]{6}([0-9a-f]{2})?$/i.test
 function graph(message) {
   if (!token(message.session) || !Array.isArray(message.nodes) || message.nodes.length > 20000 ||
       !Array.isArray(message.edges) || message.edges.length > 50000) return null;
-  const ids = new Set(), edgeIds = new Set(), nodes = [], edges = [];
+  const ids = new Set(), edgeIds = new Set(), nodes = [], edges = [], byId=new Map();
   for (const n of message.nodes) {
     if (!n || !token(n.id) || ids.has(n.id) || !coord(n.x) || !coord(n.y)) return null;
     ids.add(n.id);
     const variant = ['checkpoint','group','event'].includes(n.variant) ? n.variant : 'event';
-    const dimensions = {};
-    if (extent(n.width)) dimensions.width=n.width;
-    if (extent(n.height)) dimensions.height=n.height;
-    if (coord(n.z)) dimensions.zIndex=n.z;
-    nodes.push({ id:n.id, position:{x:n.x,y:n.y}, ...dimensions, type:'story', data:{
-      variant, authoredWidth:extent(n.width), authoredHeight:extent(n.height),
-      label:text(n.label) ?? 'Unresolved title', localized:n.localized === true,
-      kind:text(n.kind) ?? 'Event', image:thumb(n.image), imageExpected:n.imageExpected === true
-    }});
+    const dimensions = {width:extent(n.width)?n.width:variant==='checkpoint'?180:142,height:extent(n.height)?n.height:variant==='checkpoint'?136:62,
+      zIndex:variant==='group'?-1:1};
+    const node={ id:n.id, position:{x:n.x,y:n.y}, ...dimensions, type:'story', data:{
+      variant,label:text(n.label) ?? n.id, localized:n.localized === true,
+      labelOrigin:['localized','stored','variable','identifier'].includes(n.labelOrigin)?n.labelOrigin:'identifier',
+      kind:text(n.kind) ?? 'Event', image:thumb(n.image), imageExpected:n.imageExpected === true,imageState:['loaded','deferred','failed','unavailable'].includes(n.imageState)?n.imageState:'unavailable'
+    }};
+    nodes.push(node);byId.set(n.id,node);
   }
   for (const e of message.edges) {
     if (!e || !token(e.id) || edgeIds.has(e.id) || !ids.has(e.source) || !ids.has(e.target)) return null;
     edgeIds.add(e.id);
-    const sourceHandle=sides.includes(e.sourceSide) ? 'out-'+e.sourceSide : undefined;
-    const targetHandle=sides.includes(e.targetSide) ? 'in-'+e.targetSide : undefined;
-    edges.push({id:e.id, source:e.source, target:e.target, sourceHandle,targetHandle,
-      type:'smoothstep', data:{anchorResolved:sourceHandle !== undefined && targetHandle !== undefined}});
+    const sourceSide=normalizeSide(e.sourceSide),targetSide=normalizeSide(e.targetSide);
+    const sourceHandle=sourceSide?'out-'+sourceSide:undefined,targetHandle=targetSide?'in-'+targetSide:undefined;
+    const guides=parseGuide(e.anchors),originOffset=parseOffset(e.offsetOrigin),targetOffset=parseOffset(e.offsetTarget);
+    const sourceNode=byId.get(e.source),targetNode=byId.get(e.target);
+    const valid=!!sourceSide&&!!targetSide&&guides!==null&&originOffset!==null&&targetOffset!==null;
+    edges.push({id:e.id,source:e.source,target:e.target,sourceHandle,targetHandle,type:'guided',
+      data:{anchorResolved:valid,sourceSide,targetSide,guides,originOffset,targetOffset,
+        sourceWidth:sourceNode.width,sourceHeight:sourceNode.height,targetWidth:targetNode.width,targetHeight:targetNode.height}});
   }
   return {session:message.session,nodes,edges,selectedId:ids.has(message.selectedId)?message.selectedId:null};
 }
@@ -41,7 +45,6 @@ export function parseHostMessage(m) {
   if (m.type === 'graph') { const g=graph(m); return g ? {type:'graph',...g} : null; }
   if (m.type === 'appearance') {
     if (m.theme !== 'light' && m.theme !== 'dark' && m.theme !== 'contrast') return null;
-    // Only named palette values, never arbitrary CSS.
     const palette = {};
     for (const key of ['foreground','surface','border','accent','muted','focus','selection','selectionForeground'])
       if (color(m.palette?.[key])) palette[key] = m.palette[key];

@@ -5,30 +5,36 @@ using Deviant.Formats.Narrative;
 
 namespace Deviant.Desktop;
 
-internal sealed record FlowchartRenderProjection(string Session,string Json,IReadOnlyList<string> NodeIds);
+internal sealed record FlowchartRenderProjection(string Session,string Json,IReadOnlyList<string> NodeIds,IReadOnlyDictionary<string,FlowchartPlacement> Placements);
 
 /// <summary>Read-only display projection from qualified authored menu data. Never generates absent positions or status.</summary>
 internal static class FlowchartProjection
 {
     internal static FlowchartRenderProjection Build(FlowchartMenuDocument current,
-        IReadOnlyDictionary<string,string> labels,IReadOnlyDictionary<string,string> imageHashes,string? selectedId=null)
+        IReadOnlyDictionary<string,string> labels,IReadOnlyDictionary<string,string> imageHashes,string? selectedId=null,string? priorSession=null,IReadOnlySet<string>? imageFailures=null)
     {
-        var positioned=current.Nodes.Where(n=>n.HasAuthoredPosition).ToArray();
+        var placements=FlowchartNativeLayout.Resolve(current);
+        var positioned=current.Nodes.Where(n=>placements.ContainsKey(n.Id)).ToArray();
         var ids=positioned.Select(n=>n.Id).ToHashSet(StringComparer.Ordinal);
-        var nodes=positioned.Select(n=>new
+        var nodes=positioned.Select(n=>
         {
-            id=n.Id,x=n.X!.Value,y=n.Y!.Value,z=n.Z!.Value,label=Label(n,labels),
-            localized=n.LocalizationKey is null||labels.ContainsKey(n.LocalizationKey),
-            kind=Friendly(n.Type),variant=n.Type=="checkpoint"?"checkpoint":n.Type=="sandbox"?"group":"event",
-            width=Dimension(n,"width"),height=Dimension(n,"height"),imageExpected=n.ThumbnailStatus!=FlowchartThumbnailStatus.NotApplicable,
-            image=Image(n,imageHashes)
+            var p=placements[n.Id];
+            return new
+            {
+                id=n.Id,x=p.X,y=p.Y,rawX=p.RawX,rawY=p.RawY,rawZ=p.RawZ,nativeCenterX=p.CenterX,nativeCenterY=p.CenterY,
+                label=Label(n,labels),localized=n.LocalizationKey is null||labels.ContainsKey(n.LocalizationKey),labelOrigin=LabelOrigin(n,labels),
+                kind=Friendly(n.Type),variant=n.Type=="checkpoint"?"checkpoint":n.Type=="sandbox"?"group":"event",
+                width=p.Width,height=p.Height,imageExpected=n.ThumbnailStatus!=FlowchartThumbnailStatus.NotApplicable,image=Image(n,imageHashes),imageState=Image(n,imageHashes) is not null?"loaded":n.ThumbnailStatus==FlowchartThumbnailStatus.Exact?(imageFailures?.Contains(n.Id)==true?"failed":"deferred"):"unavailable"
+            };
         }).ToArray();
-        // Nested choices have no canvas position; their exact links remain in the native parent inspector.
+        // Unpositioned subchoices have no native canvas coordinate. All exact source links remain
+        // in the native inspector; only positioned endpoints are rendered as native placements.
         var edges=current.Links.Select((l,i)=>(l,i)).Where(x=>ids.Contains(x.l.Origin)&&ids.Contains(x.l.Target))
-            .Select(x=>new{id=$"link-{x.i}",source=x.l.Origin,target=x.l.Target,sourceSide=x.l.OriginPoint,targetSide=x.l.TargetPoint}).ToArray();
-        var session=Guid.NewGuid().ToString("N");
+            .Select(x=>new{id=$"link-{x.i}",source=x.l.Origin,target=x.l.Target,sourceSide=x.l.OriginPoint,targetSide=x.l.TargetPoint,
+                offsetOrigin=x.l.OffsetOrigin,offsetTarget=x.l.OffsetTarget,anchors=x.l.Authored.Attributes.GetValueOrDefault("anchors")}).ToArray();
+        var session=priorSession??Guid.NewGuid().ToString("N");
         var json=JsonSerializer.Serialize(new{version=1,type="graph",session,nodes,edges,selectedId=selectedId is not null&&ids.Contains(selectedId)?selectedId:null});
-        return new(session,json,positioned.Select(n=>n.Id).ToArray());
+        return new(session,json,positioned.Select(n=>n.Id).ToArray(),placements);
     }
     private static string? Image(FlowchartMenuNode node,IReadOnlyDictionary<string,string> hashes)
     {
@@ -36,9 +42,6 @@ internal static class FlowchartProjection
             !hashes.TryGetValue(node.Id,out string? hash)||hash.Length!=64||hash.Any(c=>!char.IsAsciiHexDigitLower(c)))return null;
         return "https://deviant-flowchart.invalid/thumb/"+hash;
     }
-    private static double? Dimension(FlowchartMenuNode node,string key)=>
-        node.Authored.Attributes.TryGetValue(key,out var raw)&&double.TryParse(raw,NumberStyles.Float,CultureInfo.InvariantCulture,out var value)
-            &&double.IsFinite(value)&&value>0&&value<=20000?value:null;
     internal static byte[] EncodePng(FlowchartThumbnailPreview preview)
     {
         if(preview.Width is < 1 or > 512||preview.Height is < 1 or > 512||preview.Rgba8.Length!=checked(preview.Width*preview.Height*4))
@@ -69,8 +72,22 @@ internal static class FlowchartProjection
             .Select(r=>r.Text!).Distinct(StringComparer.Ordinal).ToArray();
         return texts.Length==1?texts[0]:null;
     }
-    internal static string Label(FlowchartMenuNode node,IReadOnlyDictionary<string,string> labels) => node.LocalizationKey is { } key
-        ? labels.GetValueOrDefault(key,"Unresolved title") : Friendly(node.Type);
-    internal static string Friendly(string name)=>string.IsNullOrEmpty(name)?"Event":
-        char.ToUpperInvariant(name[0])+name[1..].Replace('_',' ');
+    internal static string Label(FlowchartMenuNode node,IReadOnlyDictionary<string,string> labels)
+    {
+        if(node.LocalizationKey is { } key&&labels.TryGetValue(key,out string? localized))return localized;
+        if(!string.IsNullOrWhiteSpace(node.Label))return Friendly(node.Label);
+        if(!string.IsNullOrWhiteSpace(node.Variable))return Friendly(node.Variable);
+        return Friendly(node.Type)+" • "+node.Id;
+    }
+    private static string LabelOrigin(FlowchartMenuNode node,IReadOnlyDictionary<string,string> labels)=>
+        node.LocalizationKey is { } key&&labels.ContainsKey(key)?"localized":
+        !string.IsNullOrWhiteSpace(node.Label)?"stored":!string.IsNullOrWhiteSpace(node.Variable)?"variable":"identifier";
+    internal static string Friendly(string name)
+    {
+        if(string.IsNullOrWhiteSpace(name))return "Event";
+        string spaced=System.Text.RegularExpressions.Regex.Replace(name.Replace('_',' '),"(?<=[a-z])(?=[A-Z])|(?<=[A-Za-z])(?=[0-9])"," ");
+        if(spaced.All(c=>!char.IsLetter(c)||char.IsUpper(c)))spaced=spaced.ToLowerInvariant();
+        spaced=char.ToUpperInvariant(spaced[0])+spaced[1..];
+        return spaced.Length>180?spaced[..177]+"…":spaced;
+    }
 }

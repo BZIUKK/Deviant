@@ -50,3 +50,13 @@ uses synthetic public fixtures; game samples are excluded from distribution.
 The shared scene/model viewport uses HelixToolkit. Its adapted shader layouts
 retain the upstream copyright notice; the full license is included in
 `notices/HelixToolkit-MIT.txt`.
+
+## Flowchart renderer
+
+Deviant embeds React Flow (`@xyflow/react` 13.1.0), MIT licensed:
+https://github.com/xyflow/xyflow. React and React DOM 19.3.1 are MIT licensed:
+https://github.com/facebook/react. Exact bundled dependency licenses, including
+transitive packages, are produced from the pinned lock and included in
+`notices/FlowchartWeb-THIRD-PARTY-NOTICES.txt` and
+`notices/FlowchartWeb-flowchart.js.LEGAL.txt`. The renderer is local-only,
+with no game assets or remote CDN included.

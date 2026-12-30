@@ -25,14 +25,19 @@ internal static class Program
     [STAThread]
     private static int Main(string[] args)
     {
+        if(args.Length==2&&args[0]=="--actual-layout")return ProductionProjectionChecks.RunActualLayoutChecksAsync(args[1]).GetAwaiter().GetResult();
+        if(args.Length==1&&args[0]=="--layout")return ProductionProjectionChecks.RunNativeLayoutChecks();
         if(args.Length==1&&args[0]=="--labels")return ProductionProjectionChecks.RunLabelPolicyChecks();
         if(args.Length==2&&args[0]=="--actual-projection")return ProductionProjectionChecks.RunAsync(args[1]).GetAwaiter().GetResult();
-        if (args.Length != 1 || !Path.IsPathFullyQualified(args[0])) return 2;
+        bool actualVisual=args.Length==3&&args[0]=="--actual-visual";
+        if(!actualVisual&&(args.Length != 1 || !Path.IsPathFullyQualified(args[0])))return 2;
+        string profile=actualVisual?args[2]:args[0];if(!Path.IsPathFullyQualified(profile))return 2;
+        ActualVisualFixture? actual=actualVisual?ProductionProjectionChecks.LoadActualVisualAsync(args[1]).GetAwaiter().GetResult():null;
         var app = new Application { ShutdownMode = ShutdownMode.OnExplicitShutdown };
         app.Startup += async (_, _) =>
         {
             int result;
-            try { await RunAsync(Path.GetFullPath(args[0])); result = 0; }
+            try { await RunAsync(Path.GetFullPath(profile),actual); result = 0; }
             catch (Exception error) { Console.Error.WriteLine(error); result = 1; }
             app.Shutdown(result);
         };
@@ -45,13 +50,13 @@ internal static class Program
         Console.WriteLine("PASS " + label);
     }
 
-    private static async Task RunAsync(string profile)
+    private static async Task RunAsync(string profile,ActualVisualFixture? actual=null)
     {
         var window = new Window { ShowActivated = false, ShowInTaskbar = false, Left = -16000, Top = -16000,
-            WindowStyle = WindowStyle.ToolWindow, ResizeMode = ResizeMode.NoResize, Width = 1000, Height = 640 };
+            WindowStyle = WindowStyle.ToolWindow, ResizeMode = ResizeMode.NoResize, Width = actual is null?1000:1780, Height = actual is null?640:900 };
         var grid = new Grid();
         grid.ColumnDefinitions.Add(new ColumnDefinition());
-        grid.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(245) });
+        grid.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(actual is null?245:260) });
         var canvas = new Grid();
         var surface = new WelcomeMotionSurface { ThemeBrush = Brushes.Black };
         var view = new WebView2CompositionControl { DefaultBackgroundColor = System.Drawing.Color.Transparent };
@@ -158,6 +163,7 @@ internal static class Program
             core.Navigate(Origin + "/");
             await ready.Task.WaitAsync(TimeSpan.FromSeconds(20));
             Check(localRequests >= 3, "embedded-only page, script and stylesheet loaded");
+            if(actual is not null){await CheckActualVisualAsync(core,grid,canvas,surface,inspector,clock,actual,profile);return;}
             core.PostWebMessageAsJson(JsonSerializer.Serialize(new { version = 1, type = "graph", session = Session,
                 nodes = new object[] {
                     new { id = First, x = 20, y = 40, label = "Opening event", localized = true, kind = "Event", imageExpected = false },
@@ -168,7 +174,7 @@ internal static class Program
             var count = await core.ExecuteScriptAsync("document.querySelectorAll('.story-card').length");
             Check(count == "2", "React Flow rendered two synthetic nodes");
             Check(await core.ExecuteScriptAsync("document.querySelectorAll('.react-flow__edge').length") == "1", "authored link rendered");
-            Check(await core.ExecuteScriptAsync("document.querySelector('.unresolved')?.textContent") == "\"Translation unavailable\"", "unresolved localization is explicit");
+            Check(await core.ExecuteScriptAsync("document.querySelector('.unresolved')?.getAttribute('aria-label')") == "\"Event identifier; translation not loaded\"", "unresolved localization is explicit");
             Check(await core.ExecuteScriptAsync("document.querySelector('.missing')?.getAttribute('aria-label')") == "\"Image unavailable\"", "unresolved image is explicit");
             Check(await core.ExecuteScriptAsync("getComputedStyle(document.body).backgroundColor") == "\"rgba(0, 0, 0, 0)\"", "transparent browser CSS");
             // Test-only synthetic DOM input; no foreground or global keyboard/mouse.
@@ -220,5 +226,98 @@ internal static class Program
             Console.WriteLine($"Local resources {localRequests}; denied requests {deniedRequests}; rejected messages {rejectedMessages}");
         }
         finally { try { view.Dispose(); } catch (Exception e) { Console.Error.WriteLine("Dispose: "+e.Message); } window.Close(); }
+    }
+
+    private static async Task CheckActualVisualAsync(CoreWebView2 core,Grid grid,Grid canvas,WelcomeMotionSurface surface,TextBlock inspector,
+        WelcomeMotionClock clock,ActualVisualFixture fixture,string profile)
+    {
+
+        var actual=fixture.Projection;
+        string? session=null,selection=null;
+        core.WebMessageReceived+=(_,e)=>
+        {
+            if(e.Source!=Origin+"/"||e.WebMessageAsJson.Length>8192)return;
+            try{
+                using var message=JsonDocument.Parse(e.WebMessageAsJson);
+                var j=message.RootElement;
+                if(j.GetProperty("version").GetInt32()!=1||j.GetProperty("type").GetString()!="selection"||j.GetProperty("session").GetString()!=session)return;
+                string? id=j.GetProperty("id").GetString();if(id is null||!actual.Placements.ContainsKey(id))return;
+                var node=fixture.Chart.Nodes.Single(n=>n.Id==id);selection=id;
+                string label=FlowchartProjection.Label(node,fixture.Labels);
+                var local=fixture.Chart.StateDependencies.Where(d=>d.SourceNodeId==id||d.TargetNodeId==id).ToArray();
+                var conditions=fixture.Chart.Links.Where(l=>l.Origin==id||l.Target==id).SelectMany(l=>l.Conditions).ToArray();
+                inspector.Text="Selected event\n\n"+label+"\n\nType: "+node.Type+"\nVariable: "+(node.Variable??"—")+
+                    "\n\nExact local state dependencies: "+local.Length+"\nLocal condition operands: "+conditions.Length+
+                    "\n\nNative center: "+actual.Placements[id].CenterX+", "+actual.Placements[id].CenterY+
+                    "\n\nRead-only selected source.";
+            }catch(Exception){ }
+        };
+        foreach(string theme in new[]{"dark","light"})
+        {
+            session=Guid.NewGuid().ToString("N");selection=null;core.PostWebMessageAsJson(actual.Json.Replace(actual.Session,session,StringComparison.Ordinal));
+            var brush=theme=="dark"?new SolidColorBrush(Color.FromRgb(32,32,32)):new SolidColorBrush(Color.FromRgb(248,248,248));
+            grid.Background=canvas.Background=brush;inspector.Foreground=theme=="dark"?Brushes.White:Brushes.Black;surface.ThemeBrush=brush;surface.Opacity=.22;
+            surface.Render(clock,canvas.RenderSize,new Point(),Rect.Empty,0,false,WelcomeIndexBlend.For(WelcomeIndexPhase.Indexing),1);
+            core.PostWebMessageAsJson(JsonSerializer.Serialize(new{version=1,type="appearance",theme,reducedMotion=false,palette=new{}}));
+            await Task.Delay(650);
+            string result=await core.ExecuteScriptAsync("""
+                (()=>{
+                  const cards=[...document.querySelectorAll('.story-card')], root=document.querySelector('.flowchart').getBoundingClientRect();
+                  const rects=cards.map(n=>n.getBoundingClientRect()),visible=rects.filter(r=>r.left>=root.left&&r.right<=root.right&&r.top>=root.top&&r.bottom<=root.bottom);
+                  let overlaps=0;
+                  for(let i=0;i<rects.length;i++)for(let j=i+1;j<rects.length;j++){
+                    const a=rects[i],b=rects[j];if(a.left<b.right-.2&&b.left<a.right-.2&&a.top<b.bottom-.2&&b.top<a.bottom-.2)overlaps++;
+                  }
+                  const rgb = c=>c.match(/[\d.]+/g).slice(0,3).map(Number);
+                  const lum = c=>rgb(c).map(v=>v/255).map(v=>v<=.04045?v/12.92:Math.pow((v+.055)/1.055,2.4)).reduce((sum,v,i)=>sum+v*[.2126,.7152,.0722][i],0);
+                  const contrast=(a,b)=>(Math.max(lum(a),lum(b))+.05)/(Math.min(lum(a),lum(b))+.05);
+                  const card=cards[0], title=card.querySelector('.node-title'), path=document.querySelector('.react-flow__edge-path');
+                  const cardContrast=contrast(getComputedStyle(title).color,getComputedStyle(card).backgroundColor);
+                  const edgeContrast=contrast(getComputedStyle(path).stroke,document.querySelector('.flowchart').classList.contains('dark')?'rgb(42,42,42)':'rgb(246,246,246)');
+                  return {cards:cards.length,groups:document.querySelectorAll('.sandbox-zone').length,visible:visible.length,overlaps,
+                    minVisibleHeight:Math.min(...visible.map(r=>r.height)),minVisibleWidth:Math.min(...visible.map(r=>r.width)),
+                    cardContrast,edgeContrast,edges:document.querySelectorAll('.react-flow__edge-path').length,
+                    pathQualified:[...document.querySelectorAll('.react-flow__edge-path')].every(p=>p.getAttribute('d')?.length>10),
+                    noFallback:cards.every(n=>!n.textContent.includes('Unresolved title')),
+                    minimap:!!document.querySelector('.react-flow__minimap')};
+                })()
+                """);
+            using var json=JsonDocument.Parse(result);var j=json.RootElement;
+            Console.WriteLine(theme+" ACTUAL VISUAL "+result);
+            Check(j.GetProperty("cards").GetInt32()==82&&j.GetProperty("groups").GetInt32()==1,theme+" actual 82 cards and one background sandbox");
+            Check(j.GetProperty("overlaps").GetInt32()==0,theme+" actual DOM foreground rectangles have zero overlaps");
+            Check(j.GetProperty("visible").GetInt32()>=3&&j.GetProperty("minVisibleHeight").GetDouble()>45&&j.GetProperty("minVisibleWidth").GetDouble()>100,theme+" readable initial viewport (no fit-all shrink)");
+            Check(j.GetProperty("cardContrast").GetDouble()>=4.5&&j.GetProperty("edgeContrast").GetDouble()>=3,theme+" card/edge contrast");
+            Check(j.GetProperty("pathQualified").GetBoolean()&&j.GetProperty("edges").GetInt32()>0&&j.GetProperty("noFallback").GetBoolean()&&j.GetProperty("minimap").GetBoolean(),theme+" edge paths, localized labels and minimap rendered");
+            SaveVisual("actual-07M-wide-"+theme+".png",canvas);
+            await core.ExecuteScriptAsync("(()=>{const b=[...document.querySelectorAll('button')].find(x=>x.textContent==='Fit all');b.click();})()");
+            await Task.Delay(300);
+            string zoomJson=await core.ExecuteScriptAsync("new DOMMatrix(getComputedStyle(document.querySelector('.react-flow__viewport')).transform).a");
+            Check(JsonSerializer.Deserialize<double>(zoomJson)<.2,theme+" Fit all can overview the full authored graph; Find event restores readable zoom");
+            // Jump using the visible production navigation control, not a private camera hook.
+            string groupId=actual.Placements.Values.Single(p=>p.IsGroup).Id;
+            await core.ExecuteScriptAsync("(()=>{const s=document.querySelector('[data-flow-jump]');s.value="+JsonSerializer.Serialize(groupId)+";s.dispatchEvent(new Event('change',{bubbles:true}));})()");
+            await Task.Delay(450);
+            string groupResult=await core.ExecuteScriptAsync("""
+                (()=>{
+                  const root=document.querySelector('.flowchart').getBoundingClientRect(), g=document.querySelector('.sandbox-label').getBoundingClientRect();
+                  const visible=r=>r.right>root.left&&r.left<root.right&&r.bottom>root.top&&r.top<root.bottom;
+                  return {groupHeader:visible(g),cards:[...document.querySelectorAll('.story-card')].filter(n=>visible(n.getBoundingClientRect())).length};
+                })()
+                """);
+            Console.WriteLine(theme+" GROUP VISUAL "+groupResult);
+            using var groupJson=JsonDocument.Parse(groupResult);
+            Check(groupJson.RootElement.GetProperty("groupHeader").GetBoolean(),theme+" sandbox header visible using Find event jump");
+            Check(groupJson.RootElement.GetProperty("cards").GetInt32()>0,theme+" sandbox frame shown with foreground events");
+            Check(selection==groupId&&inspector.Text.Contains("Selected event"),theme+" exact node selection reaches native test inspector");
+            SaveVisual("actual-07M-wide-"+theme+"-sandbox.png",grid);
+            void SaveVisual(string file,FrameworkElement target)
+            {
+                var dpi=VisualTreeHelper.GetDpi(target);int width=(int)Math.Ceiling(target.ActualWidth*dpi.DpiScaleX),height=(int)Math.Ceiling(target.ActualHeight*dpi.DpiScaleY);
+                var composite=new RenderTargetBitmap(width,height,dpi.PixelsPerInchX,dpi.PixelsPerInchY,PixelFormats.Pbgra32);
+                composite.Render(target);var encoder=new PngBitmapEncoder();encoder.Frames.Add(BitmapFrame.Create(composite));
+                using var output=File.Create(Path.Combine(Path.GetDirectoryName(profile)!,file));encoder.Save(output);
+            }
+        }
     }
 }

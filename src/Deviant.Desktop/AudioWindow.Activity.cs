@@ -31,7 +31,7 @@ public partial class AudioWindow
         moviesView.ActivityProgressChanged += (_, _) => { if (currentView == "movies") RefreshActivity(); };flowchartView.ActivityProgressChanged+=(_,_)=>{if(currentView=="flowcharts")RefreshActivity();};
         modelView.ActivityProgressChanged += (_, _) => { if (currentView is "model" or "characters") RefreshActivity(); };
         textureExplorer.NativeImageBrowser.ActivityProgressChanged += (_, _) => { if (currentView == "textures") RefreshActivity(); };
-        stringsView.ActivityProgressChanged += (_, _) => { if (currentView is "strings" or "audio" || (currentView=="flowcharts"&&flowchartView.IsResolvingLabels)) RefreshActivity(); };
+        stringsView.ActivityProgressChanged += (_, _) => { if (currentView is "strings" or "audio") RefreshActivity(); };
         Loaded += (_, _) => { activityTimer.Start(); RefreshHomeState(); };
     }
 
@@ -146,7 +146,7 @@ public partial class AudioWindow
         "characters" => new(charactersView.IsPreviewLoading, charactersView.ActivityStatus),
         "audio" when pendingDialogueRefresh is not null || audioDialogueTasks.Any(task => !task.IsCompleted) => stringsView.ActivityProgress.IsActive
             ? stringsView.ActivityProgress : audioDialogueActivity with { IsActive = true },
-        "movies" => moviesView.ActivityProgress, "flowcharts" when flowchartView.IsResolvingLabels&&stringsView.ActivityProgress.IsActive=>stringsView.ActivityProgress,"flowcharts"=>flowchartView.ActivityProgress, "animation" => animationView.ActivityProgress,
+        "movies" => moviesView.ActivityProgress, "flowcharts"=>flowchartView.ActivityProgress, "animation" => animationView.ActivityProgress,
         "shader" => shaderView.ActivityProgress,
         "references" => referencesView.ActivityProgress,
         "buffer" => bufferView.ActivityProgress,

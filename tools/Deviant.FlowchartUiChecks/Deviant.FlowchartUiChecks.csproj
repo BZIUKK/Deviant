@@ -2,11 +2,13 @@
   <PropertyGroup><OutputType>Exe</OutputType><TargetFramework>net10.0-windows10.0.19041.0</TargetFramework><WindowsSdkPackageVersion>10.0.19041.57</WindowsSdkPackageVersion><UseWPF>true</UseWPF><PlatformTarget>x64</PlatformTarget><RuntimeIdentifier>win-x64</RuntimeIdentifier></PropertyGroup>
   <ItemGroup>
     <PackageReference Include="Microsoft.Web.WebView2" Version="1.0.4314.35" />
+    <ProjectReference Include="../../src/Deviant.Browser/Deviant.Browser.csproj"/>
     <ProjectReference Include="../../src/Deviant.Archives/Deviant.Archives.csproj"/>
     <ProjectReference Include="../../src/Deviant.Assets/Deviant.Assets.csproj"/>
     <ProjectReference Include="../../src/Deviant.Formats.Narrative/Deviant.Formats.Narrative.csproj"/>
     <ProjectReference Include="../../src/Deviant.Formats.Textures/Deviant.Formats.Textures.csproj"/>
     <Compile Include="../../src/Deviant.Desktop/FlowchartView.Projection.cs" Link="FlowchartView.Projection.cs"/>
+    <Compile Include="../../src/Deviant.Desktop/FlowchartView.Layout.cs" Link="FlowchartView.Layout.cs"/>
     <Compile Include="../../src/Deviant.Desktop/WelcomeMotionSurface.cs" Link="WelcomeMotionSurface.cs" />
     <Compile Include="../../src/Deviant.Desktop/WelcomeMotionMath.cs" Link="WelcomeMotionMath.cs" />
     <Compile Include="../../src/Deviant.Desktop/WelcomeIndexTransition.cs" Link="WelcomeIndexTransition.cs" />

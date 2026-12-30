@@ -1,4 +1,5 @@
 import test from 'node:test'; import assert from 'node:assert/strict';
+import {normalizeSide,parseGuide,projectedGuidePath,initialViewport} from '../src/routing.mjs';
 import {parseHostMessage,outbound} from '../src/contract.mjs';
 const graph={version:1,type:'graph',session:'fixture',nodes:[{id:'A',x:2,y:4,label:'Event',localized:true},{id:'B',x:10,y:20,imageExpected:true,image:'https://external.invalid/image'}],edges:[{id:'edge',source:'A',target:'B',sourceSide:'right',targetSide:'left'}]};
 test('accept authored positions and exact anchor, omit untrusted image and unknown fields',()=>{
@@ -20,4 +21,30 @@ test('appearance and outbound bridge are allowlisted and read-only',()=>{
  assert.equal(outbound('write','fixture','A'),null);
  assert.equal(outbound('hover','fixture','A',{x:0,y:0,width:-1,height:0}),null);
  assert.deepEqual(outbound('selection','fixture','A'),{version:1,type:'selection',session:'fixture',id:'A'});
+});
+
+test('native up/down and additive guide segments preserve exact directions',()=>{
+ const guides=parseGuide('50x%|-5yp|7zp');
+ assert.deepEqual(guides,[{amount:50,axis:'x',percent:true},{amount:-5,axis:'y',percent:false},{amount:7,axis:'z',percent:false}]);
+ assert.equal(normalizeSide('up'),'top');assert.equal(normalizeSide('down'),'bottom');
+ const path=projectedGuidePath({sourceX:0,sourceY:0,targetX:100,targetY:100,sourceSide:'right',targetSide:'top',guides,originOffset:0,targetOffset:0,sourceWidth:142,sourceHeight:62,targetWidth:142,targetHeight:62});
+ assert.match(path,/^M0\.00,0\.00 L50\.00,0\.00 L50\.00,-5\.00/);
+ assert.ok(path.endsWith('L100.00,100.00'));
+ assert.equal(parseGuide('unsupported'),null);
+ assert.equal(projectedGuidePath({sourceSide:'right',targetSide:'top',guides:null,originOffset:0,targetOffset:0}),null);
+});
+test('sandbox layer behind cards, stored fallback and native anchors are readable',()=>{
+ const m=parseHostMessage({...graph,nodes:[{...graph.nodes[0],variant:'group',width:1000,height:900,labelOrigin:'stored'},{...graph.nodes[1],variant:'event',label:'Open door',labelOrigin:'stored'}],
+  edges:[{...graph.edges[0],sourceSide:'up',targetSide:'down',anchors:'25x%'}]});
+ assert.equal(m.nodes[0].zIndex,-1);assert.equal(m.nodes[1].zIndex,1);
+ assert.equal(m.nodes[1].data.label,'Open door');assert.equal(m.edges[0].sourceHandle,'out-top');assert.equal(m.edges[0].targetHandle,'in-bottom');
+});
+
+test('initial viewport favors first connected readable cluster, not isolated root or fit-all',()=>{
+ const nodes=[{id:'start',position:{x:0,y:0},width:142,height:62,data:{variant:'event'}},
+  {id:'a',position:{x:1000,y:0},width:142,height:62,data:{variant:'event'}},
+  {id:'b',position:{x:1220,y:0},width:142,height:62,data:{variant:'event'}},
+  {id:'c',position:{x:1220,y:150},width:142,height:62,data:{variant:'event'}}];
+ const viewport=initialViewport(nodes,[{source:'a',target:'b'},{source:'b',target:'c'}],740,600);
+ assert.equal(viewport.zoom,.9);assert.ok(viewport.x< -400);
 });
