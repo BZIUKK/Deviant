@@ -23,14 +23,19 @@ public sealed partial class CinematicSequenceSession
     // pose from duplicate/overlapping declarations for a single actor.
     public static ExperimentalOverlapInterval? ChooseExperimentalOverlap(IReadOnlyList<ExperimentalOverlapInterval> candidates,double time,IReadOnlyList<bool> blankActors,CancellationToken token=default)=>
         ChooseExperimentalOverlaps(candidates,time,blankActors,token).FirstOrDefault();
-    public static IReadOnlyList<ExperimentalOverlapInterval> ChooseExperimentalOverlaps(IReadOnlyList<ExperimentalOverlapInterval> candidates,double time,IReadOnlyList<bool> blankActors,CancellationToken token=default)
+    public static IReadOnlyList<ExperimentalOverlapInterval> ChooseExperimentalOverlaps(IReadOnlyList<ExperimentalOverlapInterval> candidates,double time,IReadOnlyList<bool> blankActors,CancellationToken token=default,
+        IReadOnlyCollection<ExperimentalOverlapInterval>? rememberedContentRefusals=null)=>
+        SelectUnrefused(UniqueActiveExperimentalOverlaps(candidates,time,blankActors,token),rememberedContentRefusals);
+    private static IReadOnlyList<ExperimentalOverlapInterval> SelectUnrefused(IReadOnlyList<ExperimentalOverlapInterval> unique,IReadOnlyCollection<ExperimentalOverlapInterval>? refused)=>
+        unique.Where(c=>refused?.Contains(c)!=true).Take(MaximumExperimentalActors).ToArray();
+    private static IReadOnlyList<ExperimentalOverlapInterval> UniqueActiveExperimentalOverlaps(IReadOnlyList<ExperimentalOverlapInterval> candidates,double time,IReadOnlyList<bool> blankActors,CancellationToken token)
     {
         token.ThrowIfCancellationRequested();
         if(candidates.Count>32||blankActors.Count is <2 or >3||!double.IsFinite(time))return [];
         var active=new List<ExperimentalOverlapInterval>();
         foreach(var candidate in candidates){token.ThrowIfCancellationRequested();if(candidate is null||candidate.ActorIndex<0||candidate.ActorIndex>=blankActors.Count||candidate.FirstAction<0||candidate.SecondAction<=candidate.FirstAction||!double.IsFinite(candidate.Start)||!double.IsFinite(candidate.End)||candidate.Start<0||candidate.End<=candidate.Start)return [];
             if(blankActors[candidate.ActorIndex]&&candidate.Start<=time&&time<candidate.End)active.Add(candidate);}
-        return active.GroupBy(c=>c.ActorIndex).Where(g=>g.Count()==1).Select(g=>g.Single()).OrderBy(c=>c.ActorIndex).ThenBy(c=>c.FirstAction).Take(MaximumExperimentalActors).ToArray();
+        return active.GroupBy(c=>c.ActorIndex).Where(g=>g.Count()==1).Select(g=>g.Single()).OrderBy(c=>c.ActorIndex).ThenBy(c=>c.FirstAction).ToArray();
     }
     public int RetainedExperimentalAlternateCount=>experimentalAdmissions.Count;
     public int ExperimentalAlternateOpenCount {get;private set;}
@@ -88,13 +93,18 @@ public sealed partial class CinematicSequenceSession
         Frame? baseline=null;SlotFrame?[]? ownedSlots=null;
         try{
             baseline=await SampleStoredClockCoreAsync(elapsed,token,true).ConfigureAwait(false);
-            var selected=ChooseExperimentalOverlaps(ExperimentalOverlapCandidates,baseline.TimelineSeconds,baseline.Slots.Select(slot=>slot is null).ToArray(),token);
+            // Ambiguity is resolved before consulting refusals. A remembered refusal does not occupy an admission slot.
+            var unique=UniqueActiveExperimentalOverlaps(ExperimentalOverlapCandidates,baseline.TimelineSeconds,baseline.Slots.Select(slot=>slot is null).ToArray(),token);
+            var selected=SelectUnrefused(unique,experimentalRefusals.Keys);
             // Evict inactive sources before admitting a new actor. One alternate per actor, at most two total.
             foreach(int actor in experimentalAdmissions.Keys.Where(i=>!selected.Any(c=>c.ActorIndex==i)).ToArray())ReleaseExperimentalAdmission(actor);
-            if(selected.Count==0){var unchanged=baseline;baseline=null;return unchanged;}
+            if(unique.Count==0){var unchanged=baseline;baseline=null;return unchanged;}
             var reasons=baseline.UnavailableReasons.ToArray();ownedSlots=baseline.DetachSlots();
-            foreach(var group in experimentalCandidates.Select(p=>p.Interval).Where(c=>c.Start<=baseline.TimelineSeconds&&baseline.TimelineSeconds<c.End&&ownedSlots[c.ActorIndex] is null).GroupBy(c=>c.ActorIndex))
-                if(group.Count()==1&&!selected.Any(c=>c.ActorIndex==group.Key))reasons[group.Key]="Other overlap candidate not evaluated (two experimental actors maximum).";
+            foreach(var candidate in unique)
+            {
+                if(experimentalRefusals.TryGetValue(candidate,out var remembered))reasons[candidate.ActorIndex]=remembered;
+                else if(!selected.Contains(candidate))reasons[candidate.ActorIndex]="Other overlap candidate not evaluated (two experimental actors maximum).";
+            }
             foreach(var chosen in selected)
             {
                 token.ThrowIfCancellationRequested();int actorIndex=chosen.ActorIndex;

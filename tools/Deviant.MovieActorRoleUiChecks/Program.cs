@@ -831,6 +831,12 @@ class Program
        CinematicSequenceSession.ChooseExperimentalOverlaps(choices,9,blank).Count!=0)throw new Exception("Experimental simultaneous independent two-actor cap failed.");
     try{CinematicSequenceSession.ChooseExperimentalOverlaps(three,1,blank,new CancellationToken(true));throw new Exception("Experimental two-role selection cancellation ignored.");}catch(OperationCanceledException){}
     Console.WriteLine("PASS simultaneous experimental selection: two independent roles, stable ordering, cap, ambiguity, strict-slot exclusion and cancellation.");
+    var alternateSameActor=e1 with{FirstAction=14,SecondAction=15};
+    if(!CinematicSequenceSession.ChooseExperimentalOverlaps(three,1.5,blank,rememberedContentRefusals:[e1]).SequenceEqual(new[]{e3,three[2]})||
+       !CinematicSequenceSession.ChooseExperimentalOverlaps([e1,alternateSameActor,e3,three[2]],1.5,blank,rememberedContentRefusals:[e1]).SequenceEqual(new[]{e3,three[2]})||
+       CinematicSequenceSession.ChooseExperimentalOverlaps([e1,e3],1.5,blank,rememberedContentRefusals:[e1,e3]).Count!=0||
+       !CinematicSequenceSession.ChooseExperimentalOverlaps(three,1.5,blank,rememberedContentRefusals:[e1 with{Start=.5}]).SequenceEqual(new[]{e1,e3}))throw new Exception("Exact cached refusal consumed a cap slot, relaxed ambiguity or matched a different occurrence.");
+    Console.WriteLine("PASS remembered exact content refusal does not consume a simultaneous role slot, cannot resolve same-role ambiguity and never matches a different occurrence.");
     var profiled=CinematicIntervalSweep.Plan([new CinematicIntervalSweep.Action(1,1,0,5){Playback=p},new CinematicIntervalSweep.Action(2,1,1,3){Playback=p with{LayerName=new("StoredB",7)}}],0,5);
     if(profiled.Single(i=>i.Start==1&&i.End==3) is not {} profileOverlap||profileOverlap.UniqueActions.ContainsKey(1)||profileOverlap.OverlapReasons[1]!=CinematicIntervalSweep.OverlapKind.DifferentNamedLayers||
        !CinematicIntervalSweep.DescribeOverlap(profileOverlap.OverlapReasons[1]).Contains("unverified"))throw new Exception("Stored overlap must remain unresolved");
@@ -1821,7 +1827,7 @@ class Program
       using(var firstRefused=await sequence.SampleExperimentalStoredClockAsync(together,seqToken,w=>{if(w.RoleKey==0x66C13C05F53E1BD0UL)throw new InvalidDataException("Synthetic first-role content refusal.");}))
           if(firstRefused.Slots[aliceIndex] is not null||!firstRefused.UnavailableReasons[aliceIndex]!.Contains("could not be qualified")||firstRefused.Slots[lutherIndex]?.ExperimentalSources?.Select(r=>r.ActionIndex).SequenceEqual(new[]{67,69})!=true||sequence.RetainedExperimentalAlternateCount!=1)throw new Exception("First-role deterministic refusal starved second role.");
       using(var repeat=await sequence.SampleExperimentalStoredClockAsync(Math.BitIncrement(together),seqToken,w=>{if(w.RoleKey==0x66C13C05F53E1BD0UL)throw new Exception("Cached refusal was not retained.");}))
-          if(repeat.Slots[aliceIndex] is not null||repeat.Slots[lutherIndex]?.ExperimentalSources is not {Count:2}||sequence.RetainedExperimentalAlternateCount!=1)throw new Exception("Cached first-role refusal starved valid peer on subsequent sample.");
+          if(repeat.Slots[aliceIndex] is not null||!repeat.UnavailableReasons[aliceIndex]!.Contains("could not be qualified")||repeat.Slots[lutherIndex]?.ExperimentalSources is not {Count:2}||sequence.RetainedExperimentalAlternateCount!=1)throw new Exception("Cached first-role refusal starved valid peer on subsequent sample.");
       using(var strict=await sequence.SampleStoredClockAsync(together,seqToken))if(strict.Slots[aliceIndex] is not null||strict.Slots[lutherIndex] is not null||sequence.RetainedExperimentalAlternateCount!=0)throw new Exception("Strict sample retained experimental admission after content refusal.");
       Console.WriteLine("PASS synthetic permanent first-role content refusal does not starve second exact actor across samples; strict mode releases remaining lease.");
       Console.WriteLine($"PASS actual simultaneous stored actor overlap {sequence.Name} {sequence.Start:R}..{sequence.End:R}: {string.Join(" + ",sequence.Actors.Select(a=>$"{a.Label} key {a.Request.Action.Keys.Primary:X} clip {a.Request.Clip.Ordinal} rig {a.Request.SourceRig.Ordinal}"))}; forward/backward source vertices independently matched.");
