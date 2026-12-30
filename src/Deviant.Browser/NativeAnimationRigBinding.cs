@@ -175,6 +175,100 @@ public sealed class NativeAnimationRigBinding
             return true;
         }
     }
+    // NODEAR v14 native loader 3BD430 partitions exact stored compact rows.
+    // The ordinary nonmirrored v14 wide sampler 3F2330 merge-compares source primary
+    // keys against the normal prefix of rig+118. A match selects Index16A (0=owner,
+    // i+1=rig ordinal); absent/special keys are not upgraded into bindings.
+    public sealed record CompactSelectorRow(uint Key,ushort Selector,ushort RawMirrorSelector);
+    public sealed record CompactSelectorAudit(int RigJointCount,IReadOnlyList<CompactSelectorRow> Normal,
+        IReadOnlyList<CompactSelectorRow> Special);
+    public sealed record BoundCompactSelectorAudit(ResourceIdentity SkeletonIdentity,ResourceIdentity NodeArrayIdentity,
+        SourceRevision Revision,CompactSelectorAudit Table);
+    public enum CompactPrimaryKeyStatus { NormalTableCandidate,SpecialTableOnly,Absent }
+    public sealed record CompactPrimaryKeyDiagnostic(uint Key,CompactPrimaryKeyStatus Status,ushort? NonmirroredSelector);
+    /// <summary>Exact current rig/body provenance, without rendering or changing clip bind rules.</summary>
+    public static BoundCompactSelectorAudit? AuditBoundCompactSelectors(NativeSkeletonNodeArrayBindingDocument rig,
+        NativeNodeArrayBodyDocument body,SourceRevision current,CancellationToken token=default)
+    {
+        token.ThrowIfCancellationRequested();
+        if(rig is null||body is null||current is null||rig.Revision!=current||body.Revision!=current||
+            rig.NodeArrayIdentity!=body.Identity||rig.NodeArrayExtent!=body.Extent||body.BodyVersion!=14||
+            rig.Entries.Count!=body.Descriptors.Count||rig.Entries.Count!=body.Nodes.Count||rig.Entries.Count is <1 or >8192||
+            body.CompactRecords.Count is <1 or >8193||body.CompactRecords.Count>rig.Entries.Count+1)return null;
+        var flags=new ushort[rig.Entries.Count];var rows=new CompactSelectorRow[body.CompactRecords.Count];
+        for(int i=0;i<flags.Length;i++)
+        {
+            token.ThrowIfCancellationRequested();var e=rig.Entries[i];
+            if(e is null||e.Ordinal!=i||e.Descriptor!=body.Descriptors[i]||e.Node!=body.Nodes[i])return null;
+            flags[i]=e.Descriptor.Word16A;
+        }
+        long previousEnd=-1;
+        for(int i=0;i<rows.Length;i++)
+        {
+            token.ThrowIfCancellationRequested();var r=body.CompactRecords[i];if(r is null)return null;var e=r.Extent;
+            if(e is null||body.Extent.Offset<0||body.Extent.Length<8||body.Extent.Offset>long.MaxValue-body.Extent.Length||e.Container!=body.Extent.Container||e.Length!=8||e.Offset<body.Extent.Offset||
+                e.Offset>body.Extent.Offset+body.Extent.Length-8||i!=0&&e.Offset!=previousEnd)return null;
+            previousEnd=e.Offset+8;rows[i]=new(r.Key,r.Index16A,r.Index16B);
+        }
+        var table=AuditCompactSelectors(flags,rows,token);
+        return table is null?null:new(rig.SkeletonIdentity,rig.NodeArrayIdentity,current,table);
+    }
+    /// <summary>Pure bounded native normal/special partition. The stored nonmirror selector
+    /// is checked exactly; mirror selector is retained raw and not independently qualified.
+    /// Reject duplicate keys/selectors and noncanonical/unsorted ordinary prefixes.</summary>
+    public static CompactSelectorAudit? AuditCompactSelectors(IReadOnlyList<ushort> descriptorFlags,
+        IReadOnlyList<CompactSelectorRow> rows,CancellationToken token=default)
+    {
+        token.ThrowIfCancellationRequested();
+        if(descriptorFlags is null||rows is null||descriptorFlags.Count is <1 or >8192||rows.Count is <1 or >8193||rows.Count>descriptorFlags.Count+1)return null;
+        var normal=new List<CompactSelectorRow>(rows.Count);var special=new List<CompactSelectorRow>();
+        var keys=new HashSet<uint>();var selectors=new HashSet<ushort>();
+        foreach(var row in rows)
+        {
+            token.ThrowIfCancellationRequested();
+            if(row is null||row.Selector>descriptorFlags.Count||!keys.Add(row.Key)||!selectors.Add(row.Selector)||
+                (row.Key==0)!=(row.Selector==0))return null;
+            // Native reader stores flags !=0 with high bits into the separate tail, from end to start.
+            // Only the normal prefix's count is used by the primary merge; tail order is not asserted.
+            if(row.Selector!=0&&(descriptorFlags[row.Selector-1]&0xfff0)!=0)special.Add(row);
+            else normal.Add(row);
+        }
+        // Native forces first normal key to zero. Qualify only the canonical exact owner row
+        // rather than synthesizing/replacing a malformed stored first key.
+        if(normal.Count==0||normal[0].Key!=0||normal[0].Selector!=0)return null;
+        for(int i=1;i<normal.Count;i++)if(normal[i-1].Key>=normal[i].Key)return null;
+        return new(descriptorFlags.Count,normal.AsReadOnly(),special.AsReadOnly());
+    }
+    /// <summary>Pure exact ordinary source-key merge candidates; a missing target is a
+    /// diagnostic, never permission to omit a track in Deviant's existing strict binder.</summary>
+    public static IReadOnlyList<CompactPrimaryKeyDiagnostic>? DiagnoseCompactPrimaryKeys(CompactSelectorAudit table,
+        IReadOnlyList<uint> sourceKeys,CancellationToken token=default)
+    {
+        token.ThrowIfCancellationRequested();
+        if(table is null||table.Normal is null||table.Special is null||sourceKeys is null||table.RigJointCount is <1 or >8192||table.Normal.Count<1||
+            table.Normal.Count+table.Special.Count>table.RigJointCount+1||
+            sourceKeys.Count is <1 or >8193||table.Normal[0] is null||table.Normal[0].Key!=0||table.Normal[0].Selector!=0)return null;
+        var known=new HashSet<uint>();var selectors=new HashSet<ushort>();var specials=new HashSet<uint>();
+        foreach(var row in table.Normal.Concat(table.Special))
+        {
+            token.ThrowIfCancellationRequested();
+            if(row is null||row.Selector>table.RigJointCount||(row.Key==0)!=(row.Selector==0)||
+                !known.Add(row.Key)||!selectors.Add(row.Selector))return null;
+        }
+        for(int i=1;i<table.Normal.Count;i++)if(table.Normal[i-1].Key>=table.Normal[i].Key)return null;
+        foreach(var row in table.Special)specials.Add(row.Key);
+        var result=new CompactPrimaryKeyDiagnostic[sourceKeys.Count];int target=0;
+        for(int i=0;i<sourceKeys.Count;i++)
+        {
+            token.ThrowIfCancellationRequested();uint source=sourceKeys[i];
+            if(i!=0&&sourceKeys[i-1]>=source)return null;
+            while(target<table.Normal.Count&&table.Normal[target].Key<source){token.ThrowIfCancellationRequested();target++;}
+            if(target<table.Normal.Count&&table.Normal[target].Key==source)
+                result[i]=new(source,CompactPrimaryKeyStatus.NormalTableCandidate,table.Normal[target].Selector);
+            else result[i]=new(source,specials.Contains(source)?CompactPrimaryKeyStatus.SpecialTableOnly:CompactPrimaryKeyStatus.Absent,null);
+        }
+        return Array.AsReadOnly(result);
+    }
     public AnimationVersion14Timing Timing => clip.Timing;
     public float TranslationScale => translationScale;
 

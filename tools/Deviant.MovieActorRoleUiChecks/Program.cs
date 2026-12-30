@@ -19,6 +19,45 @@ class Program
   var app=new Application();int exit=1;var dispatcher=Dispatcher.CurrentDispatcher;
   app.Resources.MergedDictionaries.Add(new ResourceDictionary{Source=new Uri("pack://application:,,,/Deviant;component/ControlStyles.xaml",UriKind.Absolute)});
   dispatcher.BeginInvoke(async()=>{try{
+   if(args.Length==2&&args[1]=="--compact-key-proof")
+   {
+    using var cancel=new CancellationTokenSource(TimeSpan.FromSeconds(60));var token=cancel.Token;
+    long read=0;void Admit(string stage,long n){token.ThrowIfCancellationRequested();if(n<0||n>96L*1024*1024-read)throw new InvalidDataException("Exact compact rig read cap.");read+=n;}
+    using var admission=AssetLoadDiagnostics.UseArchiveReadAdmission(Admit);
+    var path=ArchiveReader.ResolveIndex(args[0]);Admit("IndexOpen",checked(2*new FileInfo(path).Length));
+    var source=await new ArchiveReader().OpenAsync(path,cancellationToken:token);
+    if(source.IndexContentId!="e1a97a33ae8c9e651266dc2370aa5e18b64db697bc83b77f16c84031b62c36a4"||source.Records[177508] is not {Type:29,Id:2724})throw new Exception("Unexpected exact rig source.");
+    var rev=new SourceRevision(source.IndexContentId,source.PhysicalSourceStamp);var compactBudget=new AssetMemoryBudget(512L*1024*1024);
+    using(var lease=await NativeContainerLease.OpenMetadataAsync(source,new(source.IndexContentId,177508),compactBudget,token))
+    using(var rigScratch=compactBudget.Reserve(64L*1024*1024,"directed skeleton compact-key coverage"))
+    {
+        if(!lease.IsMetadataOnly)throw new Exception("Metadata-only rig required.");
+        var skeleton=lease.Directory.FindNative(2013,356).Single();
+        if(!new SceneEntityReader().TryRead(skeleton,out var entity,out var error,token)||entity is null)throw new InvalidDataException(error);
+        if(!new NativeSkeletonReader().TryRead(skeleton,entity,out var sk,out error,token)||sk is null)throw new InvalidDataException(error);
+        if(sk.EntityNode is not {} nodeRef||!uint.TryParse(nodeRef.Id,out var nodeId))throw new Exception("Exact typed NODEAR reference unavailable.");
+        var prefix=new NativeNodeArrayReader().Read(lease.Directory.FindNative(2138,nodeId).Single(),rev,lease.SourceExtents,token:token);
+        var body=new NativeNodeArrayBodyReader().Read(prefix,token:token).Value??throw new InvalidDataException("Native node-array body unavailable.");
+        if(!new NativeSkeletonNodeArrayBindingReader().TryRead(sk,rev,body,out var rig,out error,token)||rig is null||rig.Entries.Count!=492)throw new InvalidDataException(error??"Exact Alice rig key count differs.");
+        var audit=NativeAnimationRigBinding.AuditBoundCompactSelectors(rig,body,rev,token)??throw new Exception("Exact current compact selector audit unavailable.");
+        var table=audit.Table;
+        var expected=body.CompactRecords.Where(c=>c.Index16A==0||(rig.Entries[c.Index16A-1].Descriptor.Word16A&0xfff0)==0).ToArray();
+        if(table.Normal.Count!=296||table.Special.Count!=197||body.CompactRecords.Count!=493||
+           !table.Normal.Select(x=>(x.Key,x.Selector,x.RawMirrorSelector)).SequenceEqual(expected.Select(x=>(x.Key,x.Index16A,x.Index16B))))throw new Exception("Exact compact partition changed.");
+        uint[] missingKeys=[0x122DA7F2,0x335FF68F,0x4458C619,0x652A9764,0xAA56A735,0xFC23C6DE];
+        var diagnoses=NativeAnimationRigBinding.DiagnoseCompactPrimaryKeys(table,missingKeys,token)??throw new Exception("Exact compact key comparison unavailable.");
+        if(diagnoses.Any(d=>d.Status!=NativeAnimationRigBinding.CompactPrimaryKeyStatus.Absent||d.NonmirroredSelector is not null)||
+           missingKeys.Any(key=>body.CompactRecords.Any(c=>c.Key==key)))throw new Exception("Previously unresolved exact key set changed.");
+        if(NativeAnimationRigBinding.AuditBoundCompactSelectors(rig,body,rev with{PhysicalSourceStamp="stale"},token) is not null||
+           NativeAnimationRigBinding.AuditBoundCompactSelectors(rig with{NodeArrayIdentity=new(source.IndexContentId,1)},body,rev,token) is not null||
+           NativeAnimationRigBinding.AuditBoundCompactSelectors(rig,body with{CompactRecords=[body.CompactRecords[0] with{Extent=body.CompactRecords[0].Extent with{Length=7}}]},rev,token) is not null)
+           throw new Exception("Foreign/stale/malformed compact table must stay unknown.");
+        Console.WriteLine($"ACTUAL compact rig={audit.NodeArrayIdentity.Key}, rows={body.CompactRecords.Count}, normal={table.Normal.Count}, special={table.Special.Count}, storedFirstKey={table.Normal[0].Key:X8}, unique normal selectors={table.Normal.Select(c=>c.Selector).Distinct().Count()}, raw mirror values outside rig bound={table.Normal.Count(r=>r.RawMirrorSelector>table.RigJointCount)}");
+        foreach(var d in diagnoses)Console.WriteLine($"KEY {d.Key:X8} {d.Status}");
+        lease.EnsureUnchanged();
+    }
+    if(compactBudget.UsedBytes!=0)throw new Exception("Exact compact rig ledger leak.");Console.WriteLine($"PASS same exact NODEAR compact key metadata, bounded reads={read:N0}, ledger=0; no clip read or binding promotion.");exit=0;return;
+   }
    if(args.Length==2&&args[1]=="--mask-channel-coverage")
    {
     using var cancel=new CancellationTokenSource(TimeSpan.FromSeconds(90));var token=cancel.Token;
@@ -185,6 +224,33 @@ class Program
        throw new Exception("Exact stored channel coverage comparison failed.");
     using(var coverCancel=new CancellationTokenSource()){coverCancel.Cancel();try{NativeAnimationRigBinding.CompareStoredChannelCoverage(aCoverage,bCoverage,testRev,coverCancel.Token);throw new Exception("Channel comparison cancellation ignored");}catch(OperationCanceledException){}}
     Console.WriteLine("PASS exact pointer-free channel coverage comparison retains authored constant TRS, separate varying bits, rejects stale/mismatched/ambiguous/malformed/capped data.");
+    ushort[] compactFlags=[0,0x000F,0x0010,0x0101,0];
+    NativeAnimationRigBinding.CompactSelectorRow[] compactRows=[new(0,0,0),new(10,1,2),new(15,3,65535),new(20,2,1),new(35,4,4),new(40,5,5)];
+    var compactAudit=NativeAnimationRigBinding.AuditCompactSelectors(compactFlags,compactRows);
+    if(compactAudit is null||!compactAudit.Normal.Select(r=>r.Key).SequenceEqual([0u,10u,20u,40u])||
+       !compactAudit.Special.Select(r=>r.Key).SequenceEqual([15u,35u])||
+       compactAudit.Special[0].RawMirrorSelector!=65535)throw new Exception("Native compact exact normal/special filter mismatch.");
+    var compactCoverage=NativeAnimationRigBinding.DiagnoseCompactPrimaryKeys(compactAudit,[0,5,10,15,20,35,40,99]);
+    if(compactCoverage is null||compactCoverage.Count!=8||compactCoverage[0] is not {Status:NativeAnimationRigBinding.CompactPrimaryKeyStatus.NormalTableCandidate,NonmirroredSelector:0}||
+       compactCoverage[1] is not {Status:NativeAnimationRigBinding.CompactPrimaryKeyStatus.Absent,NonmirroredSelector:null}||
+       compactCoverage[2] is not {Status:NativeAnimationRigBinding.CompactPrimaryKeyStatus.NormalTableCandidate,NonmirroredSelector:1}||
+       compactCoverage[3] is not {Status:NativeAnimationRigBinding.CompactPrimaryKeyStatus.SpecialTableOnly,NonmirroredSelector:null}||
+       compactCoverage[4] is not {Status:NativeAnimationRigBinding.CompactPrimaryKeyStatus.NormalTableCandidate,NonmirroredSelector:2}||
+       compactCoverage[6] is not {Status:NativeAnimationRigBinding.CompactPrimaryKeyStatus.NormalTableCandidate,NonmirroredSelector:5}||
+       compactCoverage[^1].Status!=NativeAnimationRigBinding.CompactPrimaryKeyStatus.Absent)
+        throw new Exception("Exact sorted native compact merge classification mismatch.");
+    if(NativeAnimationRigBinding.AuditCompactSelectors(compactFlags,compactRows.Select((r,i)=>i==1?r with{Selector=6}:r).ToArray()) is not null||
+       NativeAnimationRigBinding.AuditCompactSelectors(compactFlags,compactRows.Select((r,i)=>i==3?r with{Key=10}:r).ToArray()) is not null||
+       NativeAnimationRigBinding.AuditCompactSelectors(compactFlags,compactRows.Select((r,i)=>i==3?r with{Selector=1}:r).ToArray()) is not null||
+       NativeAnimationRigBinding.AuditCompactSelectors(compactFlags,compactRows.Select((r,i)=>i==3?r with{Key=5}:r).ToArray()) is not null||
+       NativeAnimationRigBinding.AuditCompactSelectors(compactFlags,compactRows[1..]) is not null||
+       NativeAnimationRigBinding.AuditCompactSelectors(new ushort[8193],compactRows) is not null||
+       NativeAnimationRigBinding.DiagnoseCompactPrimaryKeys(compactAudit,[10,10]) is not null||
+       NativeAnimationRigBinding.DiagnoseCompactPrimaryKeys(compactAudit,[20,10]) is not null||
+       NativeAnimationRigBinding.DiagnoseCompactPrimaryKeys(compactAudit,Enumerable.Range(0,8194).Select(x=>(uint)x).ToArray()) is not null)
+        throw new Exception("Malformed or capped compact diagnostics must stay unknown.");
+    using(var compactCancel=new CancellationTokenSource()){compactCancel.Cancel();try{NativeAnimationRigBinding.AuditCompactSelectors(compactFlags,compactRows,compactCancel.Token);throw new Exception("Compact audit cancellation ignored");}catch(OperationCanceledException){}}
+    Console.WriteLine("PASS bounded native compact key metadata: canonical owner, selectors, low-nibble filter, normal sorted candidates, special/absent, malformed/duplicate/capped/cancel; strict clip binding unchanged.");
     var profiled=CinematicIntervalSweep.Plan([new CinematicIntervalSweep.Action(1,1,0,5){Playback=p},new CinematicIntervalSweep.Action(2,1,1,3){Playback=p with{LayerName=new("StoredB",7)}}],0,5);
     if(profiled.Single(i=>i.Start==1&&i.End==3) is not {} profileOverlap||profileOverlap.UniqueActions.ContainsKey(1)||profileOverlap.OverlapReasons[1]!=CinematicIntervalSweep.OverlapKind.DifferentNamedLayers||
        !CinematicIntervalSweep.DescribeOverlap(profileOverlap.OverlapReasons[1]).Contains("unverified"))throw new Exception("Stored overlap must remain unresolved");
