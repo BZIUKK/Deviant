@@ -33,6 +33,39 @@ test('native up/down and additive guide segments preserve exact directions',()=>
  assert.equal(parseGuide('unsupported'),null);
  assert.equal(projectedGuidePath({sourceSide:'right',targetSide:'top',guides:null,originOffset:0,targetOffset:0}),null);
 });
+test('01C balcony link retains both guides and enters the choice from below',()=>{
+ // Positions relative to the top left of section 15, including the native -10 origin offset.
+ const m=parseHostMessage({...graph,selectedId:'15',nodes:[
+   {id:'15',variant:'group',x:0,y:0,width:1000,height:900,anchorWidth:1000,anchorHeight:900},
+   {id:'16',parentId:'15',kind:'Choice',x:60,y:75,width:340,height:50,anchorWidth:340,anchorHeight:50}],
+   edges:[{id:'link-12',source:'15',target:'16',sourceSide:'up',targetSide:'down',
+     offsetOrigin:'-10',offsetTarget:'0',anchors:'-60yp|100x%'}]});
+ const [edge]=m.edges;
+ assert.deepEqual(m.edges.map(e=>[e.id,e.source,e.target,e.sourceHandle,e.targetHandle]),
+   [['link-12','15','16','out-top','in-bottom']]);
+ const path=projectedGuidePath({...edge.data,sourceX:500,sourceY:0,targetX:230,targetY:125});
+ const points=path.split(' ').map(p=>p.slice(1).split(',').map(Number));
+ assert.deepEqual(points.slice(0,3),[[490,0],[490,-60],[230,-60]]);
+ assert.deepEqual(points.at(-1),[230,125]);
+ assert.equal(points.at(-2)[0],230);
+ assert.ok(points.at(-2)[1]>125,'arrow points up to the bottom port');
+ for(let i=1;i<points.length;i++){
+   const [x,y]=points[i-1],[u,v]=points[i];
+   assert.ok(x===u||y===v);
+   assert.ok(Math.max(x,u)<=60||Math.min(x,u)>=400||Math.max(y,v)<=75||Math.min(y,v)>=125,
+     'segment outside the choice label: '+path);
+ }
+});
+test('vertical tail respects a top offset and leaves a correctly facing approach alone',()=>{
+ const input={sourceX:0,sourceY:200,targetX:250,targetY:50,sourceSide:'bottom',targetSide:'top',
+   guides:[],originOffset:0,targetOffset:-5,sourceWidth:1000,sourceHeight:900,targetWidth:340,targetHeight:50};
+ const path=projectedGuidePath(input);
+ const points=path.split(' ').map(p=>p.slice(1).split(',').map(Number));
+ assert.deepEqual(points.at(-1),[245,50]);
+ assert.equal(points.at(-2)[0],245);
+ assert.ok(points.at(-2)[1]<50,'arrow points down to the top port');
+ assert.equal(projectedGuidePath({...input,sourceY:0}),'M0.00,0.00 L0.00,20.00 L245.00,20.00 L245.00,50.00');
+});
 test('sandbox layer behind cards, stored fallback and native anchors are readable',()=>{
  const m=parseHostMessage({...graph,nodes:[{...graph.nodes[0],variant:'group',width:1000,height:900,labelOrigin:'stored'},{...graph.nodes[1],variant:'event',label:'Open door',labelOrigin:'stored'}],
   edges:[{...graph.edges[0],sourceSide:'up',targetSide:'down',anchors:'25x%'}]});

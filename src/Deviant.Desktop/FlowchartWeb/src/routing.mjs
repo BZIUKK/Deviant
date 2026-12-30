@@ -41,7 +41,22 @@ export function projectedGuidePath(input) {
    add(cursor.x+(g.axis==='x'?d:0),cursor.y+(g.axis==='y'?d:0));
   }
   if(Math.abs(cursor.x-end.x)>.01||Math.abs(cursor.y-end.y)>.01){
-   if(guides.length||vertical(sourceSide)){
+   // Only the tail after the last native guide is derived. A vertical port
+   // facing away from that guide needs an approach from outside the card.
+   const outward=targetSide==='bottom'?1:-1;
+   if(vertical(targetSide)&&(cursor.y-end.y)*outward<0){
+    const clearance=40,half=input.targetWidth/2;
+    if(Math.abs(cursor.x-targetX)<half+clearance){
+     // Step off the last horizontal guide before turning, so we don't
+     // retrace it. Prefer the source side when aligned with the target.
+     const side=Math.sign(cursor.x-targetX)||Math.sign(start.x-targetX)||1;
+     const gap=(end.y-cursor.y)*outward-input.targetHeight;
+     if(gap>0)add(cursor.x,cursor.y+outward*Math.min(clearance,gap/2));
+     add(targetX+side*(half+clearance),cursor.y);
+    }
+    add(cursor.x,end.y+outward*clearance);
+    add(end.x,cursor.y);
+   }else if(guides.length||vertical(sourceSide)){
     if(!vertical(targetSide)) add(cursor.x,end.y);
     else {const y=cursor.y+(end.y-cursor.y)*.4;add(cursor.x,y);add(end.x,y);}
    }else{

@@ -24,6 +24,13 @@ html,body,#root{width:100%;height:100%;margin:0;overflow:hidden;background:trans
 .sandbox-label .node-kind{display:block}
 .sandbox-label .node-title{font-size:11px;font-weight:500}
 .react-flow__handle{opacity:0!important;pointer-events:none!important}
+/* React Flow measures the outer tip of each handle. Keep it flush with
+   the one-unit card border, or the borderless checkpoint title bounds. */
+.flowchart.authored :is(.native-glyph,.sandbox-zone) .react-flow__handle{width:2px;height:2px;min-width:0;min-height:0;border:0}
+.flowchart.authored .native-glyph.checkpoint .react-flow__handle{width:0;height:0}
+/* Keep even selected SVGs below the section labels (-1) and cards (1). */
+.flowchart .react-flow__edges{z-index:-2}
+.flowchart.contrast .sandbox-zone{background:transparent}
 .flowchart .react-flow__edge-path{stroke-width:1.5;stroke:var(--edge);stroke-linecap:round;stroke-linejoin:round}
 .flowchart .unresolved-edge .react-flow__edge-path{stroke-dasharray:5 4}
 .flowchart .related-edge .react-flow__edge-path{stroke-width:3;stroke:var(--accent)}

@@ -65,7 +65,7 @@ function GraphNavigator({nodes,selection,choose,reduced,mode,setMode}) {
       n.position.y+(group?Math.min(n.height/2,240):n.height/2),{zoom:mode==="authored"?nativeZoom(document.querySelector(".flowchart")?.clientWidth,document.querySelector(".flowchart")?.clientHeight):.85,duration:reduced?0:150});
     choose(id);
   };
-  return <Panel position="top-center" className="graph-nav"><div className="view-toggle" role="group" aria-label="Layout mode"><button type="button" aria-pressed={mode==="authored"} title="Original game positions and native link guides" onClick={()=>setMode("authored")}>Authored</button><button type="button" aria-pressed={mode==="compact"} title="Derived arrangement for browsing only; original positions remain unchanged" onClick={()=>setMode("compact")}>Compact</button></div>
+  return <Panel position="top-center" className="graph-nav"><div className="view-toggle" role="group" aria-label="Layout mode"><button type="button" aria-pressed={mode==="authored"} title="Original game positions and link guides, with derived turns to reach card ports" onClick={()=>setMode("authored")}>Authored</button><button type="button" aria-pressed={mode==="compact"} title="Derived arrangement for browsing only; original positions remain unchanged" onClick={()=>setMode("compact")}>Compact</button></div>
     <input aria-label="Find event" type="search" placeholder="Find event…" value={search} onChange={e=>setSearch(e.target.value)}/>
     <select aria-label="Jump to event" data-flow-jump value="" onChange={e=>jump(e.target.value)}>
       <option value="">Jump to event ({matches.length})</option>
@@ -135,7 +135,7 @@ function App() {
       nodes={display.nodes.map(n=>({...n,style:n.data.variant==='group'&&!n.data.compactGroup?{pointerEvents:'none'}:undefined,data:{...n.data,select:choose,hover},selected:n.id===selection}))}
       edges={display.edges.map(e=>({...e,markerEnd:{type:MarkerType.ArrowClosed,color:edgeColor},className:(e.data.compact?'compact-edge':e.data.anchorResolved?'authored-edge':'unresolved-edge')+(selection?(e.source===selection||e.target===selection)?' related-edge':' dim-edge':'')}))}
       nodeTypes={nodeTypes} edgeTypes={edgeTypes} nodesDraggable={false} nodesConnectable={false} nodesFocusable={false}
-      edgesFocusable={false} edgesReconnectable={false} elevateNodesOnSelect={false} elementsSelectable selectionOnDrag={false}
+      edgesFocusable={false} edgesReconnectable={false} zIndexMode="manual" elevateNodesOnSelect={false} elementsSelectable selectionOnDrag={false}
       deleteKeyCode={null} multiSelectionKeyCode={null} defaultViewport={defaultViewport} fitViewOptions={{padding:0.14,maxZoom:1}}
       minZoom={0.025} maxZoom={2} onMove={scheduleBounds} onMoveEnd={scheduleBounds}
       onNodeClick={(_,n)=>choose(n.id)} onNodeMouseEnter={(_,n)=>{hovered.current=n.id;scheduleBounds();}}
