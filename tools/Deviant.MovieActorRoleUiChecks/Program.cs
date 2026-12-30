@@ -141,6 +141,139 @@ class Program
     }
     if(compactBudget.UsedBytes!=0)throw new Exception("Exact compact rig ledger leak.");Console.WriteLine($"PASS same exact NODEAR compact key metadata, bounded reads={read:N0}, ledger=0; no clip read or binding promotion.");exit=0;return;
    }
+   if(args.Length==2&&args[1]=="--luther-overlap-proof")
+   {
+    using var cancel=new CancellationTokenSource(TimeSpan.FromSeconds(90));var token=cancel.Token;
+    long read=0;void Admit(string stage,long n){token.ThrowIfCancellationRequested();if(n<0||n>96L*1024*1024-read)throw new InvalidDataException("Exact Luther source read cap.");read+=n;}
+    using var admission=AssetLoadDiagnostics.UseArchiveReadAdmission(Admit);
+    var path=ArchiveReader.ResolveIndex(args[0]);Admit("IndexOpen",checked(2*new FileInfo(path).Length));
+    var source=await new ArchiveReader().OpenAsync(path,cancellationToken:token);
+    if(source.IndexContentId!="e1a97a33ae8c9e651266dc2370aa5e18b64db697bc83b77f16c84031b62c36a4"||source.Records[229454].Type!=29||source.Records[229453].Type!=3)throw new Exception("Exact indexed Luther model context changed.");
+    var rev=new SourceRevision(source.IndexContentId,source.PhysicalSourceStamp);ResourceIdentity Id(long n)=>new(source.IndexContentId,n);
+    var lutherBudget=new AssetMemoryBudget(512L*1024*1024);var script=source.Records[232613];
+    if(script.Type!=4288||script.StoredSize>MovieTimelineReader.MaximumBulkInputBytes)throw new Exception("Exact existing script changed.");
+    (MovieTimelineAction First,MovieTimelineAction Second)[] pairs;
+    using(var scratch=lutherBudget.Reserve(checked(script.StoredSize*4+16L*1024*1024),"exact Luther action proof"))
+    {
+        var bytes=await new ArchiveResourceResolver(source).ReadAsync(Id(232613),0,checked((int)script.StoredSize),token);
+        var doc=new MovieTimelineReader().DecodePrefix(script.Type,bytes,16919,60241,token);
+        if(!doc.Complete||doc.Actions.Count!=86||doc.ListSha256!="4983157d7a07eec34cedf84a10d2a209addd108df5a80c47503527d3d1a69dd6")throw new Exception("Existing exact FunFair list changed.");
+        pairs=new[]{(34,36),(54,56),(67,69)}.Select(pair=>(doc.Actions.Single(x=>x.Index==pair.Item1),doc.Actions.Single(x=>x.Index==pair.Item2))).ToArray();
+        var overlap=CinematicIntervalSweep.Plan(doc.Actions.Where(x=>x.AnimationReference is not null).Select(x=>new CinematicIntervalSweep.Action(x.Index,x.StoredAliasKeys?.Primary??0,x.PhysicalTiming.StartSeconds,x.PhysicalTiming.EndSeconds){Playback=x.AnimationPlaybackProfile}).ToArray(),0,27.866666015625,token);
+        foreach(var (first,second) in pairs)
+        {
+            if(first.StoredAliasKeys?.Primary!=0x8005BFC839F67632UL||second.StoredAliasKeys?.Primary!=first.StoredAliasKeys?.Primary||first.PhysicalTiming.StartSeconds is not double start||first.PhysicalTiming.EndSeconds is not double end||start!=second.PhysicalTiming.StartSeconds||end!=second.PhysicalTiming.EndSeconds||
+                !overlap.Where(interval=>interval.Start<end&&interval.End>start).All(interval=>!interval.UnknownRoleActive&&interval.AmbiguousRoles.Contains(0x8005BFC839F67632UL)&&interval.OverlapReasons[0x8005BFC839F67632UL]!=CinematicIntervalSweep.OverlapKind.UncertainInterval))throw new Exception("Exact Luther pair context changed.");
+            var exact=doc.Actions.Where(x=>x.AnimationReference is not null&&x.StoredAliasKeys?.Primary==0x8005BFC839F67632UL&&x.PhysicalTiming.StartSeconds<end&&x.PhysicalTiming.EndSeconds>start).Select(x=>x.Index).ToArray();
+            if(!exact.SequenceEqual(new[]{first.Index,second.Index}))throw new Exception("Exact Luther active pair changed.");
+        }
+    }
+    uint CheckClip(MovieTimelineAction action,long ordinal)
+    {
+        var row=source.Records[(int)ordinal];if(action.AnimationReference is not {Type:2033} typed||row.Type!=2033||row.Id!=typed.Id||row.Validity!=Deviant.Core.ResourceValidity.Valid||source.Records.Count(r=>r.Type==2033&&r.Id==typed.Id)!=1)throw new Exception("Exact indexed clip join changed.");
+        Console.WriteLine($"EXACT action{action.Index} -> ordinal{ordinal}, native2033:{typed.Id}, size={row.StoredSize}, volume={row.VolumeName}");return typed.Id;
+    }
+    uint id0=28532,id2=37156;
+    foreach(var (first,second) in pairs)if(CheckClip(first,232621)!=id0||CheckClip(second,205303)!=id2)throw new Exception("Exact native clip identity changed.");
+    Console.WriteLine($"EXACT role=8005BFC839F67632, script232613 16919..60241, rig container229454 native29:{source.Records[229454].Id}/skeleton502, catalog229453 native3:{source.Records[229453].Id}");
+    int compatible=0,refused=0;
+    using(var lease=await NativeContainerLease.OpenMetadataAsync(source,Id(229454),lutherBudget,token))
+    using(var scratch=lutherBudget.Reserve(64L*1024*1024,"exact Luther rig projection"))
+    using(var a=await NativeInlineAnimationClipSession.OpenAsync(source,Id(232621),id0,lutherBudget,"be8fc8c84aea5566a9403385f1b83edc7734d5fc0ebe307eb55f6676cc767134",token))
+    using(var b=await NativeInlineAnimationClipSession.OpenAsync(source,Id(205303),id2,lutherBudget,"974fd118abe8983e8f329fd464e299c0ba57beb014530d45f864b13f7079fcfc",token))
+    {
+        if(!lease.IsMetadataOnly)throw new Exception("Exact metadata-only Luther rig required.");
+        var skeleton=lease.Directory.FindNative(2013,502).Single();
+        if(!new SceneEntityReader().TryRead(skeleton,out var entity,out var error,token)||entity is null)throw new InvalidDataException(error);
+        if(!new NativeSkeletonReader().TryRead(skeleton,entity,out var sk,out error,token)||sk is null)throw new InvalidDataException(error);
+        if(sk.EntityNode is not {} nodeRef||!uint.TryParse(nodeRef.Id,out var nodeId))throw new Exception("Exact typed Luther NODEAR reference unavailable.");
+        var nodeArray=lease.Directory.FindNative(2138,nodeId).Single();
+        var body=new NativeNodeArrayBodyReader().Read(new NativeNodeArrayReader().Read(nodeArray,rev,lease.SourceExtents,token:token),token:token).Value??throw new Exception("Exact NODEAR body unavailable.");
+        if(!new NativeSkeletonNodeArrayBindingReader().TryRead(sk,rev,body,out var rig,out error,token)||rig is null)throw new InvalidDataException(error);
+        Console.WriteLine($"EXACT rig={rig.SkeletonIdentity.Key} NODEAR={rig.NodeArrayIdentity.Key} joints={rig.Entries.Count} clipSHA={a.Extent.PayloadSha256}/{b.Extent.PayloadSha256} primaryTracks={a.Samples.Tracks.Count}/{b.Samples.Tracks.Count} secondary={a.SecondaryTrackCount}/{b.SecondaryTrackCount}");
+        var audit=NativeAnimationRigBinding.AuditBoundCompactSelectors(rig,body,rev,token)??throw new Exception("Native compact rig table unsupported.");
+        var target=NativeSecondaryAnimationProjection.AuditBoundTarget(rig,body,rev,token)??throw new Exception("Native independent scalar target unavailable.");
+        foreach(var (first,second) in pairs)
+        {
+        var p0=first.AnimationPlaybackProfile??throw new Exception("First profile unavailable.");var p2=second.AnimationPlaybackProfile??throw new Exception("Second profile unavailable.");
+        Console.WriteLine($"EXACT pair{first.Index}/{second.Index}, {first.PhysicalTiming.StartSeconds:R}..{first.PhysicalTiming.EndSeconds:R}, masks={p0.AnimMask}/{p2.AnimMask}, BodyRetarget={p0.BodyRetarget}/{p2.BodyRetarget}; startBlend={p0.StartBlendEnabled}:{p0.StartBlendFrames:R}/{p2.StartBlendEnabled}:{p2.StartBlendFrames:R}, endBlend={p0.EndBlendEnabled}:{p0.EndBlendFrames:R}/{p2.EndBlendEnabled}:{p2.EndBlendFrames:R}");
+        if(p0.HasStoredTransition||p2.EndBlendEnabled!=0||p2.StartBlendEnabled!=(first.Index==67?0:1)||first.Index!=67&&p2.StartBlendFrames!=5)throw new Exception("Exact authored Luther transition flags changed.");
+        var sa=NativeAnimationRigBinding.ProjectSparseCompactSource(audit,rig,a,p0,rev,token);var sb=NativeAnimationRigBinding.ProjectSparseCompactSource(audit,rig,b,p2,rev,token);
+        if(sa is null||sb is null)throw new Exception($"Exact sparse compact profile unsupported: first={sa is not null}, second={sb is not null}; profiles={p0}/{p2}");
+        var s0=AuthoredCinematicSegmentSpec.FromAction(first)?.Bind(a.Samples.Timing);var s2=AuthoredCinematicSegmentSpec.FromAction(second)?.Bind(b.Samples.Timing);
+        if(s0 is null||s2 is null||s0.TimelineStart!=s2.TimelineStart||s0.TimelineEnd!=s2.TimelineEnd)throw new Exception("Exact pair timing unavailable.");
+        NativeSecondaryAnimationProjection.Projection? Scalars(NativeInlineAnimationClipSession clip,MovieAnimationPlaybackProfile profile)
+        {
+            if(clip.SecondaryTrackCount==0)return null;
+            // Native BodyRetarget controls translation ratio only; it does not alter generated mask eligibility.
+            var mask=CinematicIntervalSweep.ProjectStoredMask(profile with{BodyRetarget=0},rig.Entries.Select(e=>new CinematicIntervalSweep.MaskRigJoint(e.Descriptor.Key,e.Node.StoredParent)).ToArray(),token)??throw new Exception("Exact mask unavailable.");
+            return NativeSecondaryAnimationProjection.Project(target,rig,clip,mask,rev,token)??throw new Exception("Exact independent scalar source projection unavailable.");
+        }
+        var scalarA=Scalars(a,p0);var scalarB=Scalars(b,p2);
+        var primaryA=sa.Tracks.Where(r=>r.Status==NativeAnimationRigBinding.SparseCompactTrackStatus.Eligible).ToArray();var primaryB=sb.Tracks.Where(r=>r.Status==NativeAnimationRigBinding.SparseCompactTrackStatus.Eligible).ToArray();
+        var secondaryA=scalarA?.Tracks.Where(r=>r.Status==NativeSecondaryAnimationProjection.TrackStatus.Eligible).ToArray()??[];var secondaryB=scalarB?.Tracks.Where(r=>r.Status==NativeSecondaryAnimationProjection.TrackStatus.Eligible).ToArray()??[];
+        foreach(var pair in new[]{(Projection:sa,Scalar:scalarA),(Projection:sb,Scalar:scalarB)})
+            Console.WriteLine($"SPARSE clip={pair.Projection.ClipIdentity.Ordinal}, stored limit={pair.Projection.StoredSelectorLimit}, minimum runtime count={pair.Projection.MinimumRuntimeSelectorCountForAllEligible}: "+string.Join(", ",pair.Projection.Tracks.GroupBy(r=>r.Status).Select(g=>$"{g.Key}={g.Count()}"))+"; scalar "+string.Join(", ",pair.Scalar?.Tracks.GroupBy(r=>r.Status).Select(g=>$"{g.Key}={g.Count()}")??[]));
+        bool disjoint=NativeAnimationRigBinding.AreExperimentalSelectorsDisjoint([primaryA.Select(r=>r.TargetSelector!.Value).ToArray(),primaryB.Select(r=>r.TargetSelector!.Value).ToArray()],[secondaryA.Select(r=>r.ScalarOrdinal!.Value).ToArray(),secondaryB.Select(r=>r.ScalarOrdinal!.Value).ToArray()],rig.Entries.Count,target.StoredScalarCount,token);
+        Console.WriteLine($"DISJOINT={disjoint}; primary intersection={string.Join(",",primaryA.Select(r=>r.TargetSelector).Intersect(primaryB.Select(r=>r.TargetSelector)))}, scalar intersection={string.Join(",",secondaryA.Select(r=>r.ScalarOrdinal).Intersect(secondaryB.Select(r=>r.ScalarOrdinal)))}; scalar target count={target.StoredScalarCount}");
+        if(!disjoint||primaryA.Length!=79||primaryB.Length!=192||secondaryA.Length!=0||secondaryB.Length!=14||target.StoredScalarCount!=14||rig.MatrixCount!=400)throw new Exception("Exact Luther independent selector qualification changed.");
+        var raw=body.Nodes.Select(n=>System.Numerics.Matrix4x4.CreateScale(n.Components.BasisScale())*System.Numerics.Matrix4x4.CreateFromQuaternion(n.Components.QuaternionXyzw())*System.Numerics.Matrix4x4.CreateTranslation(n.Components.Translation())).ToArray();
+        var globals=new System.Numerics.Matrix4x4[raw.Length];var state=new byte[raw.Length];
+        System.Numerics.Matrix4x4 Global(int i){token.ThrowIfCancellationRequested();if(state[i]==2)return globals[i];if(state[i]==1)throw new InvalidDataException("Reference cycle.");state[i]=1;uint parent=body.Nodes[i].StoredParent;globals[i]=raw[i]*(parent==uint.MaxValue?System.Numerics.Matrix4x4.Identity:Global((int)parent));state[i]=2;return globals[i];}
+        for(int i=0;i<raw.Length;i++)Global(i);
+        var reference=NativeAnimationReferencePose.Create(body,globals,token:token);var strict=new NativeAnimationRigBinding(rig,a.Samples,a.Identity,a.Revision,reference);
+        var inputs=new[]{new NativeAnimationRigBinding.ExperimentalTimedSource(sa,a,first),new NativeAnimationRigBinding.ExperimentalTimedSource(sb,b,second)};
+        var initial=NativeAnimationRigBinding.ReconstructExperimentalReferenceOverlay(rig,body,reference,inputs,s0.TimelineStart,rev,token);
+        if(initial is not null&&(p0.HasStoredTransition||p2.HasStoredTransition))throw new Exception("Unsupported authored transition received pose.");
+        if(initial is null){
+            if(!p0.HasStoredTransition&&!p2.HasStoredTransition)throw new Exception("Transition-free exact pair refused; record blocker before further promotion.");
+            if(!disjoint||sa.Tracks.Concat(sb.Tracks).Any(r=>r.Status!=NativeAnimationRigBinding.SparseCompactTrackStatus.Eligible)||
+                scalarA?.Tracks.Any(r=>r.Status!=NativeSecondaryAnimationProjection.TrackStatus.Eligible)==true||scalarB?.Tracks.Any(r=>r.Status!=NativeSecondaryAnimationProjection.TrackStatus.Eligible)==true)throw new Exception("Luther selector qualification changed.");
+            foreach(double t in new[]{s0.TimelineStart,(s0.TimelineStart+s0.TimelineEnd)*.5,s0.TimelineEnd})if(NativeAnimationRigBinding.ReconstructExperimentalReferenceOverlay(rig,body,reference,inputs,t,rev,token) is not null)throw new Exception("Unsupported authored blend was accepted.");
+            refused++;Console.WriteLine($"BLOCKED exact experimental Luther pair{first.Index}/{second.Index}: disjoint={disjoint}; primary special/oob={sa.Tracks.Concat(sb.Tracks).Count(r=>r.Status is NativeAnimationRigBinding.SparseCompactTrackStatus.SpecialTableOnly or NativeAnimationRigBinding.SparseCompactTrackStatus.OutsideStoredSelectorBound)}, scalar absent={(scalarA?.Tracks.Count(r=>r.Status==NativeSecondaryAnimationProjection.TrackStatus.Absent)??0)+(scalarB?.Tracks.Count(r=>r.Status==NativeSecondaryAnimationProjection.TrackStatus.Absent)??0)}; exact timing accepted; flags reset={p0.ResetToStartAtEnd}/{p2.ResetToStartAtEnd}, startBlend={p0.StartBlendEnabled}/{p2.StartBlendEnabled}, endBlend={p0.EndBlendEnabled}/{p2.EndBlendEnabled}, attachments={p0.AttachAtStart},{p0.DetachAtStart},{p0.AttachAtEnd},{p0.DetachAtEnd}/{p2.AttachAtStart},{p2.DetachAtStart},{p2.AttachAtEnd},{p2.DetachAtEnd}; no forced pose.");}
+        else
+        {
+            if(!disjoint)throw new Exception("Collision accepted by experimental reconstruction.");
+            var primaryRows=primaryA.Select(r=>(Source:a,Profile:p0,Segment:s0,Row:r)).Concat(primaryB.Select(r=>(Source:b,Profile:p2,Segment:s2,Row:r))).ToDictionary(r=>r.Row.TargetSelector!.Value);
+            var scalarRows=secondaryA.Select(r=>(Source:a,Segment:s0,Row:r)).Concat(secondaryB.Select(r=>(Source:b,Segment:s2,Row:r))).ToDictionary(r=>r.Row.ScalarOrdinal!.Value);
+            var defaultScalars=target.Rows.ToDictionary(r=>r.ScalarOrdinal,r=>r.StoredDefault);
+            System.Numerics.Matrix4x4 Matrix(AnimationTransformSample v)=>System.Numerics.Matrix4x4.CreateScale(v.Scale.X,v.Scale.Y,v.Scale.Z)*System.Numerics.Matrix4x4.CreateFromQuaternion(new(v.Rotation.X,v.Rotation.Y,v.Rotation.Z,v.Rotation.W))*System.Numerics.Matrix4x4.CreateTranslation(v.Translation.X,v.Translation.Y,v.Translation.Z);
+            int compared=0,unchanged=0,scalarCompared=0,owners=0,reverse=0,controls=0,frames=checked((int)Math.Round(s0.Duration*30));
+            for(int frame=0;frame<=frames;frame++)
+            {
+                token.ThrowIfCancellationRequested();double t=frame==frames?s0.TimelineEnd:s0.TimelineStart+s0.Duration*frame/frames;
+                var got=NativeAnimationRigBinding.ReconstructExperimentalReferenceOverlay(rig,body,reference,inputs,t,rev,token)??throw new Exception("Exact compatible-pair frame refused.");
+                var ta=s0.SourceSeconds(t-s0.TimelineStart);var strictA=strict.LocalPose(ta);
+                if(got.Sources.Count!=2||got.Sources[0].ActionIndex!=first.Index||got.Sources[1].ActionIndex!=second.Index||got.Sources[0].SourceSeconds!=ta||got.Sources[1].SourceSeconds!=s2.SourceSeconds(t-s2.TimelineStart))throw new Exception("Exact source timing receipt differs.");
+                for(int j=0;j<rig.MatrixCount;j++)
+                {
+                    var expected=Matrix(reference.References[j]);
+                    if(primaryRows.TryGetValue(checked((ushort)(j+1)),out var row))
+                    {
+                        var value=row.Source.Samples.Sample(row.Segment.SourceSeconds(t-row.Segment.TimelineStart),row.Row.SourceTrack);var basis=reference.References[j];
+                        if((row.Source.Samples.Tracks[row.Row.SourceTrack].Flags&0x40)!=0){float ratio=row.Profile.BodyRetarget==1?AnimationRetargeting.TranslationRatio(row.Source.Samples.SourceHeight,reference.Height):1;
+                            var q=System.Numerics.Quaternion.Multiply(new System.Numerics.Quaternion(basis.Rotation.X,basis.Rotation.Y,basis.Rotation.Z,basis.Rotation.W),new System.Numerics.Quaternion(value.Rotation.X,value.Rotation.Y,value.Rotation.Z,value.Rotation.W));
+                            var tr=System.Numerics.Vector3.Transform(new System.Numerics.Vector3(value.Translation.X,value.Translation.Y,value.Translation.Z)*ratio,new System.Numerics.Quaternion(basis.Rotation.X,basis.Rotation.Y,basis.Rotation.Z,basis.Rotation.W))+new System.Numerics.Vector3(basis.Translation.X,basis.Translation.Y,basis.Translation.Z);
+                            expected=System.Numerics.Matrix4x4.CreateScale(new System.Numerics.Vector3(value.Scale.X,value.Scale.Y,value.Scale.Z)*new System.Numerics.Vector3(basis.Scale.X,basis.Scale.Y,basis.Scale.Z))*System.Numerics.Matrix4x4.CreateFromQuaternion(q)*System.Numerics.Matrix4x4.CreateTranslation(tr);}
+                        else expected=Matrix(value);
+                        if(row.Source==a&&strictA[j]!=expected)throw new Exception("Strict positive source local control differs.");
+                    }else unchanged++;
+                    if(got.LocalMatrices[j]!=expected)throw new Exception("Independent reference-local joint mismatch.");compared++;
+                }
+                for(ushort j=0;j<target.StoredScalarCount;j++){float expected=scalarRows.TryGetValue(j,out var row)?row.Source.Samples.Secondary!.Sample(row.Segment.SourceSeconds(t-row.Segment.TimelineStart),row.Row.SourceTrack):defaultScalars[j];if(got.IndependentSecondaryValues[j]!=expected)throw new Exception("Independent scalar state differs.");scalarCompared++;}
+                if(primaryRows.TryGetValue(0,out var own)){var expected=Matrix(own.Source.Samples.Sample(own.Segment.SourceSeconds(t-own.Segment.TimelineStart),own.Row.SourceTrack));if(got.OwnerLocal!=expected||got.OwnerSource!=own.Source.Identity)throw new Exception("Separate owner receipt differs.");}else if(got.OwnerLocal!=System.Numerics.Matrix4x4.Identity||got.OwnerSource is not null)throw new Exception("Unowned overlay differs.");owners++;
+                var reordered=NativeAnimationRigBinding.ReconstructExperimentalReferenceOverlay(rig,body,reference,inputs.Reverse().ToArray(),t,rev,token);if(reordered is null||!got.LocalMatrices.SequenceEqual(reordered.LocalMatrices)||!got.IndependentSecondaryValues.SequenceEqual(reordered.IndependentSecondaryValues)||got.OwnerLocal!=reordered.OwnerLocal)throw new Exception("Disjoint source order changed overlay.");reverse++;
+                if(frame is 0||frame==frames/2||frame==frames){var alone=NativeAnimationRigBinding.ReconstructExperimentalReferenceOverlay(rig,body,reference,[inputs[0]],t,rev,token);if(alone is null||!alone.LocalMatrices.SequenceEqual(strictA)||alone.OwnerLocal!=strict.RootLocalAt(ta))throw new Exception("Strict positive single-source control differs.");controls+=strictA.Length;}
+            }
+            if(NativeAnimationRigBinding.ReconstructExperimentalReferenceOverlay(rig,body,reference,inputs,Math.BitIncrement(s0.TimelineEnd),rev,token) is not null||NativeAnimationRigBinding.ReconstructExperimentalReferenceOverlay(rig,body,reference,[inputs[0],inputs[0]],s0.TimelineStart,rev,token) is not null)throw new Exception("Exact boundary/duplicate refusal changed.");
+            try{NativeAnimationRigBinding.ReconstructExperimentalReferenceOverlay(rig,body,reference,inputs,s0.TimelineStart,rev,new CancellationToken(true));throw new Exception("Cancellation ignored.");}catch(OperationCanceledException){}
+            compatible++;Console.WriteLine($"PASS SECOND exact experimental reference overlay Luther pair{first.Index}/{second.Index}: {frames+1} instants, {compared} independent local matrices ({unchanged} untouched), {scalarCompared} independent scalar values, {owners} separate owner, {reverse} reversed-order, {controls} strict control matrices; {primaryRows.Count} primary selectors and {scalarRows.Count} secondary; offline only, no renderer/world/layers.");
+        }
+        }
+        a.EnsureUnchanged();b.EnsureUnchanged();lease.EnsureUnchanged();
+    }
+    if(lutherBudget.UsedBytes!=0||compatible!=1||refused!=2)throw new Exception("Exact Luther ledger or occurrence count changed.");Console.WriteLine($"Exact Luther bounded read={read:N0}, final ledger=0, compatible={compatible}, refused={refused}.");exit=0;return;
+   }
    if(args.Length==2&&args[1]=="--mask-channel-coverage")
    {
     using var cancel=new CancellationTokenSource(TimeSpan.FromSeconds(90));var token=cancel.Token;
@@ -1740,7 +1873,7 @@ class Program
     if(actual.Length!=9||actual[0].ActionClass!="TIME_CONTROL_ACTION"||!actual[0].Parameters.Contains("RatioTarget 0.200000003")||actual[0].SourceExtent!="[614, 823)"||actual[1].SourceExtent!="[823, 1195)"||!actual[1].Reference.StartsWith("2033:38257")||actual[5].ActionClass!="MOVIE_PLAY_SOUND_ACTION"||!actual[5].Reference.Contains("1023:15137")||!actual[5].Parameters.Contains("BRICK_VOLUME")||actual[5].SourceExtent!="[2307, 2621)"||!status.Text.Contains("9/22")||!status.Text.Contains("3563")||!status.Text.Contains("Remaining declared actions are unknown"))throw new Exception("Actual bounded chase timeline row/status mismatch: "+status.Text+" first "+actual.FirstOrDefault());
     end.Text="7725";partial.IsChecked=false;await Inspect();
     var full=(rows.ItemsSource??throw new Exception("Full chase rows unavailable")).Cast<MovieTimelineInspectionView.ActionRow>().ToArray();
-    if(full.Length!=22||!status.Text.Contains("22/22")||status.Text.Contains("Stopped before")||full[9].ActionClass!="PLAY_PARAMETER_CONTROL_ACTION"||full[9].Reference!="1025:170 → archive ordinal 238105"||full[9].SourceExtent!="[3563, 3864)"||full[10].SourceExtent!="[3864, 4165)"||!full[9].Parameters.Contains("CURVE_RTPC Value, 3 keys")||!full[9].Parameters.Contains("Pos(0, 60)")||!full[9].Parameters.Contains("Entity 0x52A71CF706209D89")||!full[9].Parameters.Contains("EntityAsSoundComponent absent (0:0)"))throw new Exception("Actual full chase parameter curve UI mismatch: "+status.Text+" row "+full.ElementAtOrDefault(9));
+    if(full.Length!=22||!status.Text.Contains("22/22")||status.Text.Contains("Stopped before")||full[9].ActionClass!="PLAY_PARAMETER_CONTROL_ACTION"||full[9].Reference!="1025:170 â†’ archive ordinal 238105"||full[9].SourceExtent!="[3563, 3864)"||full[10].SourceExtent!="[3864, 4165)"||!full[9].Parameters.Contains("CURVE_RTPC Value, 3 keys")||!full[9].Parameters.Contains("Pos(0, 60)")||!full[9].Parameters.Contains("Entity 0x52A71CF706209D89")||!full[9].Parameters.Contains("EntityAsSoundComponent absent (0:0)"))throw new Exception("Actual full chase parameter curve UI mismatch: "+status.Text+" row "+full.ElementAtOrDefault(9));
     ordinal.Text="9187";start.Text="282";end.Text="1268";partial.IsChecked=false;await Inspect();
     if((rows.ItemsSource??throw new Exception("Timeline rows unavailable")).Cast<MovieTimelineInspectionView.ActionRow>().Count()!=3||!status.Text.Contains("3/3"))throw new Exception("Existing exact SWAT list regressed");
     ordinal.Text="232613";start.Text="513";end.Text="849";partial.IsChecked=false;await Inspect();
