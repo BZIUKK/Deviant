@@ -7,6 +7,7 @@ using System.Windows;
 using System.Windows.Controls;
 using Deviant.Assets;
 using Deviant.Browser;
+using Deviant.Catalog;
 using Deviant.Core;
 using Deviant.Formats.Localization.Model;
 using Deviant.Formats.Narrative;
@@ -38,7 +39,89 @@ public partial class FlowchartView : UserControl, IDisposable
     internal Rect GlowBounds=>web?.GlowBounds??Rect.Empty;
     internal void ApplyAppearance(bool reduced){reducedAppearance=reduced;web?.SetAppearance(reduced);}
 
-    public FlowchartView(){InitializeComponent();IsVisibleChanged+=PreviewVisibilityChanged;}
+    private CacheManager? soundSettings;
+    private Func<ArchiveSnapshot,string,bool,Action<Exception>,FlowchartAudio>? createAudio;
+    private FlowchartAudio? audio;
+    private string? renderedSession;
+    private bool soundActive;
+    private float volume;
+
+    public FlowchartView()
+    {
+        InitializeComponent();
+        IsVisibleChanged+=PreviewVisibilityChanged;
+        IsVisibleChanged+=SoundVisibilityChanged;
+    }
+
+    internal void ConfigureSounds(CacheManager settings,float level,
+        Func<ArchiveSnapshot,string,bool,Action<Exception>,FlowchartAudio> create)
+    {
+        soundSettings=settings;
+        Sounds.IsChecked=settings.FlowchartSounds;
+        volume=level;
+        createAudio=create;
+    }
+
+    private void SoundVisibilityChanged(object sender,DependencyPropertyChangedEventArgs args)
+    {
+        if(!IsVisible)RetireAudio();
+        else EnsureAudio();
+    }
+
+    private void RetireAudio()
+    {
+        audio?.Dispose();
+        audio=null;
+    }
+
+    private void EnsureAudio(bool opening=false)
+    {
+        if(disposed || !soundActive || !IsVisible || volume<=0 || Sounds.IsChecked!=true || audio is not null ||
+            web is null || createAudio is null || snapshot is null || graphSession is null || renderedSession!=graphSession)return;
+        SoundNotice.Visibility=Visibility.Collapsed;
+        audio=createAudio(snapshot,graphSession,opening,error=>
+        {
+            System.Diagnostics.Trace.TraceWarning("Flowchart sounds: "+error.Message);
+            SoundNotice.Text="Flowchart sounds unavailable for this archive or output device.";
+            SoundNotice.Visibility=Visibility.Visible;
+        });
+    }
+
+    private void ReceiveChartSignal(string session,string type)
+    {
+        if(disposed || chart is null || graphSession!=session)return;
+        if(type=="chartReady")
+        {
+            if(renderedSession==session)return;
+            renderedSession=session;
+            EnsureAudio(opening:true);
+        }
+        else audio?.Signal(session,type);
+    }
+
+    internal void ChangeVolume(float value)
+    {
+        volume=value;
+        if(value<=0)RetireAudio();
+        else { audio?.SetVolume(value);EnsureAudio(); }
+    }
+
+    internal void ChangeOutput() { RetireAudio();EnsureAudio(); }
+
+    private async void SoundsChanged(object sender,RoutedEventArgs e)
+    {
+        bool enabled=Sounds.IsChecked==true;
+        if(enabled)EnsureAudio();
+        else { RetireAudio();SoundNotice.Visibility=Visibility.Collapsed; }
+        if(soundSettings is null)return;
+        try { await soundSettings.SetFlowchartSoundsAsync(enabled); }
+        catch(Exception error)
+        {
+            System.Diagnostics.Trace.TraceWarning(error.Message);
+            SoundNotice.Text="This sound preference could not be saved.";
+            SoundNotice.Visibility=Visibility.Visible;
+        }
+    }
 
     internal void PrepareSource(ArchiveSnapshot source)
     {
@@ -50,7 +133,7 @@ public partial class FlowchartView : UserControl, IDisposable
     internal async Task LoadAsync(ArchiveSnapshot source,AssetMemoryBudget? budget,CancellationToken token)
     {
         if(disposed)return;localizationBudget=budget;PrepareSource(source);UpdateLanguages();
-        if(ReferenceEquals(snapshot,source)&&initialized){if(IsVisible&&web is null&&chart is not null)await InitializeWebAsync(token);if(chart is not null)await ResolveExistingLabelsAsync(false,token);return;}
+        if(ReferenceEquals(snapshot,source)&&initialized){soundActive=true;EnsureAudio();if(IsVisible&&web is null&&chart is not null)await InitializeWebAsync(token);if(chart is not null)await ResolveExistingLabelsAsync(false,token);return;}
         CancelActivity();RetireDirectLocalization();snapshot=source;UpdateLanguages();initialized=false;chapters=[];chart=null;graphSession=null;selectedMenuBytes=null;imageHashes.Clear();imageBytes.Clear();imageFailures.Clear();labels.Clear();selectedNode=null;resolvedLanguage=resolvedMetadataId=null;
         syncing=true;try{ChapterPicker.ItemsSource=null;ChartPicker.ItemsSource=null;FallbackList.ItemsSource=null;}finally{syncing=false;}
         web?.ClearGraph(); ShowInspector(null);
@@ -86,6 +169,7 @@ public partial class FlowchartView : UserControl, IDisposable
                 throw new InvalidOperationException("WebView2 Runtime is unavailable.");
             var host=new FlowchartWebHost();web=host;
             host.SelectionChanged+=id=>ShowInspector(id);
+            host.ChartSignal+=ReceiveChartSignal;
             host.Failed+=Fallback;
             GraphCanvas.Children.Add(host.Element);
             host.SetAppearance(reducedAppearance||!SystemParameters.ClientAreaAnimation||SystemParameters.HighContrast);
@@ -99,6 +183,7 @@ public partial class FlowchartView : UserControl, IDisposable
 
     private void Fallback(string message)
     {
+        RetireAudio();
         if(web is { } host){web=null;GraphCanvas.Children.Remove(host.Element);try{host.Dispose();}catch(Exception ex){System.Diagnostics.Trace.TraceWarning(ex.Message);}}
         FallbackList.Visibility=Visibility.Visible;Status.Text=message;
     }
@@ -132,6 +217,7 @@ public partial class FlowchartView : UserControl, IDisposable
     private void PublishChart()
     {
         if(chart is not { } current)return;
+        if(graphSession is null)soundActive=true;
         var positioned=current.Nodes.Where(n=>n.HasAuthoredPosition).ToArray();
         var projection=FlowchartProjection.Build(current,labels,imageHashes,selectedNode,graphSession,imageFailures);graphSession=projection.Session;nativePlacements=projection.Placements;
         web?.SetGraph(projection.Session,projection.NodeIds,projection.Json,imageBytes);
@@ -331,6 +417,6 @@ public partial class FlowchartView : UserControl, IDisposable
         finally{if(current==generation){operation=null;ActivityProgress=new(false,"");ActivityProgressChanged?.Invoke(this,EventArgs.Empty);}cts.Dispose();}
     }
     private void CancelMainActivity(){operation?.Cancel();operation=null;}
-    public void CancelActivity(){CancelMainActivity();chapterPreviewEpoch++;chapterPreviewLoading=false;RetireSelectedPreview();}
-    public void Dispose(){if(disposed)return;disposed=true;IsVisibleChanged-=PreviewVisibilityChanged;CancelActivity();selectedPreview.Dispose();RetireDirectLocalization();selectedMenuBytes=null;imageBytes.Clear();imageHashes.Clear();if(web is { } host){web=null;GraphCanvas.Children.Remove(host.Element);host.Dispose();}}
+    public void CancelActivity(){soundActive=false;RetireAudio();CancelMainActivity();chapterPreviewEpoch++;chapterPreviewLoading=false;RetireSelectedPreview();}
+    public void Dispose(){if(disposed)return;disposed=true;IsVisibleChanged-=PreviewVisibilityChanged;IsVisibleChanged-=SoundVisibilityChanged;CancelActivity();selectedPreview.Dispose();RetireDirectLocalization();selectedMenuBytes=null;imageBytes.Clear();imageHashes.Clear();if(web is { } host){web=null;GraphCanvas.Children.Remove(host.Element);host.Dispose();}}
 }

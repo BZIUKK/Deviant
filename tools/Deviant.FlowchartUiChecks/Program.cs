@@ -6,6 +6,9 @@ using System.Windows.Controls;
 using System.Windows.Media;
 using System.Windows.Media.Imaging;
 using Deviant.Desktop;
+using Deviant.Catalog;
+using Deviant.Formats.Audio;
+using Deviant.Formats.Audio.Model;
 using Microsoft.Web.WebView2.Core;
 using Microsoft.Web.WebView2.Wpf;
 
@@ -25,6 +28,12 @@ internal static class Program
     [STAThread]
     private static int Main(string[] args)
     {
+        if(args is ["--actual-sound",var index,var tools])
+        {
+            CheckActualSoundAsync(index,tools).GetAwaiter().GetResult();
+            return 0;
+        }
+        if(args is ["--sound"]) { CheckSoundAsync().GetAwaiter().GetResult();return 0; }
         if(args.Length==2&&args[0]=="--actual-layout")return ProductionProjectionChecks.RunActualLayoutChecksAsync(args[1]).GetAwaiter().GetResult();
         if(args.Length==1&&args[0]=="--layout")return ProductionProjectionChecks.RunNativeLayoutChecks();
         if(args.Length==1&&args[0]=="--labels")return ProductionProjectionChecks.RunLabelPolicyChecks();
@@ -51,6 +60,189 @@ internal static class Program
         Console.WriteLine("PASS " + label);
     }
 
+    private sealed class SilentOutput : FlowchartAudio.IOutput
+    {
+        public int Starts, Disposals;
+        public void Start()=>Starts++;
+        public void Dispose()=>Disposals++;
+    }
+
+    // Explicit opt-in only. One pinned index pass, one package, five selected
+    // embedded occurrences. No application, audio endpoint, or export path.
+    private static async Task CheckActualSoundAsync(string index,string tools)
+    {
+        const string expected="e1a97a33ae8c9e651266dc2370aa5e18b64db697bc83b77f16c84031b62c36a4";
+        if(!Path.IsPathFullyQualified(index)||!Path.IsPathFullyQualified(tools)||
+           !Path.GetFileName(index).Equals("BigFile_PC.idx",StringComparison.OrdinalIgnoreCase))
+            throw new ArgumentException("Supply the absolute retail index and local tools directory.");
+        using var limit=new CancellationTokenSource(TimeSpan.FromSeconds(80));
+        var token=limit.Token;
+        var paths=Deviant.Audio.AudioToolPaths.Discover(configuredDirectory:tools);
+        Check(paths.VgmstreamCli!=null && Path.GetFullPath(paths.VgmstreamCli).StartsWith(
+            Path.TrimEndingDirectorySeparator(tools)+Path.DirectorySeparatorChar,StringComparison.OrdinalIgnoreCase),
+            "local decoder available");
+        var revisions=new Deviant.Core.FileRevisionProvider();
+        using var pinned=Deviant.Core.SourceIdentity.OpenPinned(index);
+        var stamp=revisions.Capture(pinned,index);
+        Check(stamp is {Reliable:true,Length:10465049},"reliable index stamp and expected extent");
+        var bytes=new byte[stamp.Length];
+        await Deviant.Archives.ArchiveReader.ReadExactlyAsync(pinned,bytes,0,token);
+        Check(Convert.ToHexString(System.Security.Cryptography.SHA256.HashData(bytes)).Equals(expected,StringComparison.OrdinalIgnoreCase),
+            "single-pass pinned retail index");
+        var records=new Deviant.Core.ResourceRecord[373748];
+        for(int i=0;i<records.Length;i++)
+            records[i]=Deviant.Core.IndexLayout.ReadRecord(bytes.AsSpan(105+28*i,28),i,"BigFile_PC");
+        string path=Path.ChangeExtension(index,".dat");
+        using var held=Deviant.Core.SourceIdentity.OpenPinned(path);
+        var dat=revisions.Capture(held,path);
+        Check(dat.Reliable && records[1321].Offset+records[1321].StoredSize<=dat.Length,"reliable pinned menu volume");
+        Deviant.Core.VolumeSource[] volumes=[new(0,"BigFile_PC.dat",path,dat)];
+        var source=new Deviant.Core.ArchiveSnapshot(index,expected,18,
+            System.Buffers.Binary.BinaryPrimitives.ReadUInt32BigEndian(bytes.AsSpan(24)),bytes[28..101],
+            (uint)records.Length,records,volumes,stamp,Deviant.Core.SourceIdentity.PhysicalStamp(volumes),[]);
+        var budget=new Deviant.Browser.AssetMemoryBudget(64L*1024*1024);
+        using(var mix=await FlowchartAudioSource.PrepareAsync(source,budget,paths,true,token))
+        {
+            Check(mix.Clips.Count==5 && mix.Clips.Select(x=>x.Cue).Distinct().Count()==5,
+                "prepared five verified cues: "+string.Join(", ",mix.Clips.Select(x=>$"{x.Cue}={x.Media}")));
+            Check(budget.UsedBytes is >0 and <=5171200,$"retained PCM {budget.UsedBytes} B, peak reservations {budget.PeakBytes} B");
+            mix.SetVolume(1);
+            var buffer=new float[6400];
+            void Inspect(string cue)
+            {
+                bool signal=false;
+                for(int i=0;i<20;i++)
+                {
+                    mix.Read(buffer,0,buffer.Length);
+                    if(buffer.Any(x=>!float.IsFinite(x)))throw new InvalidDataException("Invalid PCM sample");
+                    signal|=buffer.Any(x=>x!=0);
+                }
+                Check(signal,cue+" has finite nonzero samples in memory");
+            }
+            mix.Open();Inspect("opening");mix.Silence();
+            mix.Pan(FlowchartAudio.Cue.Scroll);Inspect("scroll");
+            mix.Pan(FlowchartAudio.Cue.Release);Inspect("release");
+            mix.Silence();mix.Read(buffer,0,buffer.Length);
+            Check(buffer.All(x=>x==0),"silence clears all voices");
+        }
+        Check(budget.UsedBytes==0,"retirement returned all reserved bytes");
+        Deviant.Core.SourceIdentity.EnsureUnchanged(revisions,pinned,index,stamp);
+        Deviant.Core.SourceIdentity.EnsureUnchanged(revisions,held,path,dat);
+    }
+
+    private static async Task CheckSoundAsync()
+    {
+        var dir=Directory.CreateTempSubdirectory("Deviant-SoundFixture-");
+        var cachePath=Path.Combine(dir.FullName,"cache");
+        try
+        {
+            using(var settings=new CacheManager(dir.FullName,new CacheSettings(cachePath){AssetMemoryMiB=512}))
+            {
+                Check(settings.FlowchartSounds,"chart sounds default to enabled");
+                await settings.SetFlowchartSoundsAsync(false);
+            }
+            using var reopened=new CacheManager(dir.FullName);
+            Check(!reopened.FlowchartSounds,"mute survives a settings reload");
+        }
+        finally
+        {
+            File.Delete(Path.Combine(dir.FullName,"cache.json"));
+            if(Directory.Exists(cachePath))Directory.Delete(cachePath);
+            dir.Delete();
+        }
+        var scroll=FlowchartAudioSource.Select(false,0).First();
+        var bank=new BankInfo{Id=1071384758,Name="BNK_MENU",Version=120,MetadataReadCoverageComplete=true,
+            Slice=new("fixture",91365490,3179983),
+            MetadataReadDigests=[
+                new(new("fixture",94539716,5757),"be22e47dfe0916753941b777235992755d5f69566642dd567dcbc96b7a40bcf8","HIRC"),
+                new(new("fixture",91365538,504),"8df5b79e1ab7e1038972862ba38a087ebefd40bfed56105e8817c99a2f0375a6","DIDX")]};
+        bank.Objects.Add(scroll.Sound,new BankObject{Type=2,Id=scroll.Sound,Sources=[new(scroll.Media,0,214548,0,0x40001)]});
+        var media=new MediaEntry{Id=scroll.Media,Slice=new("fixture",92975586,214548),Channels=2,SampleRate=32000,
+            State=Deviant.Formats.Audio.Model.MediaState.CompleteEmbedded,Completeness=MediaCompleteness.Complete,ContainerValidity=ContainerValidity.Valid,
+            Availability=SourceAvailability.Available};
+        var selected=new SelectedAudioMediaResult(media,bank,SelectedAudioClassificationScope.EmbeddedBank);
+        FlowchartAudioSource.Validate(selected,scroll);
+        bool Rejected()
+        {
+            try { FlowchartAudioSource.Validate(selected,scroll);return false; }
+            catch(InvalidDataException){return true;}
+        }
+        media.Category="Music";
+        Check(Rejected(),"reject music");
+        media.Category="Sound";
+        bank.MetadataReadDigests[1]=bank.MetadataReadDigests[1] with {Sha256="stale"};
+        Check(Rejected(),"reject mismatched bank metadata before decoding");
+        static float Sample(FlowchartAudio.Mix mix)
+        {
+            float[] samples=new float[2];
+            mix.Read(samples,0,2);
+            return samples[0];
+        }
+        static FlowchartAudio.Mix MakeMix()
+        {
+            var mix=new FlowchartAudio.Mix();
+            foreach(var cue in Enum.GetValues<FlowchartAudio.Cue>())
+                mix.Add(cue,Enumerable.Repeat((float)(1<<(int)cue),FlowchartAudio.Mix.LoadingSamples+8).ToArray());
+            return mix;
+        }
+        var variants=Enumerable.Range(0,3).Select(i=>FlowchartAudioSource.Select(true,i).ToArray()).ToArray();
+        Check(variants.All(v=>v.Length==5 && v[0].Media==770749751 && v[1].Media==79636203 &&
+            v[3].Media==560968513 && v[4].Media==909416868) &&
+            variants.Select(v=>v[2].Media).SequenceEqual(new uint[]{531882782,283176780,672452171}),
+            "opening direct + load + exactly one playlist child, separate drag and release");
+        Check(FlowchartAudioSource.Select(false,0).Count()==2,"unmute omits the opening");
+        var output=new SilentOutput();
+        var mix=MakeMix();
+        using var audio=new FlowchartAudio("A",.5f,true,(_,_)=>Task.FromResult(mix),_=>output,e=>throw e);
+        await audio.Preparation;
+        Check(output.Starts==1 && Sample(mix)==3.5f,"opening voices share a start and respect volume");
+        int tail=FlowchartAudio.Mix.LoadingSamples-2;
+        mix.Read(new float[tail],0,tail);
+        Check(Sample(mix)==.5f,"loading stop preserves the direct voice");
+        mix.Read(new float[8],0,8);
+        audio.Signal("old","panStart");audio.Signal("A","panEnd");
+        Check(Sample(mix)==0,"stale start and unmatched release stay silent");
+        audio.Signal("A","panStart");audio.Signal("A","panStart");
+        Check(Sample(mix)==4,"scroll starts without release");
+        audio.Signal("A","panEnd");
+        Check(Sample(mix)==8,"release replaces scroll");
+        audio.Signal("A","panStart");audio.Signal("A","panCancel");audio.Signal("A","panEnd");
+        Check(Sample(mix)==0,"canceled drag has no tail");
+        audio.Signal("A","panStart");audio.SetVolume(0);
+        Check(Sample(mix)==0,"zero volume silences the active voice");
+        audio.SetVolume(1);audio.Dispose();audio.Signal("A","panStart");
+        Check(Sample(mix)==0 && output.Disposals==1,"retirement silences and releases the output once");
+        var pending=new TaskCompletionSource<FlowchartAudio.Mix>(TaskCreationOptions.RunContinuationsAsynchronously);
+        var stale=new SilentOutput();
+        var late=new FlowchartAudio("B",1,true,(_,_)=>pending.Task,_=>stale,e=>throw e);
+        var budget=new Deviant.Browser.AssetMemoryBudget();
+        var lateMix=new FlowchartAudio.Mix();
+        lateMix.Allocate(FlowchartAudio.Cue.Scroll,2048,budget);
+        Check(budget.UsedBytes==8192,"retained PCM is charged before allocation");
+        late.Dispose();pending.SetResult(lateMix);await late.Preparation;
+        Check(stale.Starts==0 && budget.UsedBytes==0,"late preparation cannot resurrect a retired or muted chart or retain PCM");
+        var creating=new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        using var resume=new ManualResetEventSlim();
+        var swapping=new FlowchartAudio.Mix();
+        swapping.Allocate(FlowchartAudio.Cue.Open,500,budget);
+        var replaced=new FlowchartAudio("replaced",1,true,(_,_)=>Task.FromResult(swapping),
+            _=>{creating.SetResult();if(!resume.Wait(5000))throw new TimeoutException();return stale;},e=>throw e);
+        await creating.Task.WaitAsync(TimeSpan.FromSeconds(5));
+        replaced.Dispose();resume.Set();await replaced.Preparation;
+        Check(stale.Starts==0 && stale.Disposals==1 && budget.UsedBytes==0,
+            "replacement during output initialization disposes the stale device and PCM before playback");
+        var loading=new TaskCompletionSource<FlowchartAudio.Mix>(TaskCreationOptions.RunContinuationsAsynchronously);
+        var quick=MakeMix();
+        using var rapid=new FlowchartAudio("C",1,true,(_,_)=>loading.Task,_=>new SilentOutput(),e=>throw e);
+        rapid.Signal("C","panStart");rapid.Signal("C","panEnd");loading.SetResult(quick);await rapid.Preparation;
+        Check(Sample(quick)==0,"release before preparation drops all stale cues");
+        bool failed=false;
+        using var missing=new FlowchartAudio("D",1,true,(_,_)=>Task.FromException<FlowchartAudio.Mix>(new InvalidDataException()),
+            _=>stale,_=>failed=true);
+        await missing.Preparation;
+        Check(failed && stale.Starts==0,"missing media has no substitute");
+    }
+
     private static async Task RunAsync(string profile,ActualVisualFixture? actual=null)
     {
         var window = new Window { ShowActivated = false, ShowInTaskbar = false, Left = -16000, Top = -16000,
@@ -69,6 +261,7 @@ internal static class Program
         var selected = new TaskCompletionSource<string>(TaskCreationOptions.RunContinuationsAsynchronously);
         var hover = new TaskCompletionSource<Rect>(TaskCreationOptions.RunContinuationsAsynchronously);
         int localRequests = 0, deniedRequests = 0, rejectedMessages = 0;
+        var chartSignals=new List<string>();
         string? selectedId = null;
         string? hoveredId = null;
         Rect hoverRect = Rect.Empty;
@@ -133,7 +326,11 @@ internal static class Program
                     if (j.GetProperty("session").GetString() != Session) { rejectedMessages++; return; }
                     string? id = j.GetProperty("id").GetString();
                     if (id is not null && !Ids.Contains(id)) { rejectedMessages++; return; }
-                    if (type == "selection")
+                    if (type is "chartReady" or "panStart" or "panEnd" or "panCancel")
+                    {
+                        if(id is null)chartSignals.Add(type);else rejectedMessages++;
+                    }
+                    else if (type == "selection")
                     {
                         selectedId = id;
                         inspector.Text = id switch { First => "Opening event\n\nCondition: Has arrived\nVariable: Arrived = true\nLink: Next event",
@@ -175,6 +372,7 @@ internal static class Program
             var count = await core.ExecuteScriptAsync("document.querySelectorAll('.story-card').length");
             Check(count == "2", "React Flow rendered two synthetic nodes");
             Check(await core.ExecuteScriptAsync("document.querySelectorAll('.react-flow__edge').length") == "1", "authored link rendered");
+            Check(chartSignals.SequenceEqual(["chartReady"]),"one chart-ready signal for rendered graph");
             Check(await core.ExecuteScriptAsync("document.querySelector('.unresolved')?.getAttribute('aria-label')") == "\"Event identifier; translation not loaded\"", "unresolved localization is explicit");
             Check(await core.ExecuteScriptAsync("document.querySelector('.missing')?.getAttribute('aria-label')") == "\"Image unavailable\"", "unresolved image is explicit");
             Check(await core.ExecuteScriptAsync("getComputedStyle(document.body).backgroundColor") == "\"rgba(0, 0, 0, 0)\"", "transparent browser CSS");
@@ -249,6 +447,45 @@ internal static class Program
             await Task.Delay(250);
             var blocked=await core.ExecuteScriptAsync("window.__networkBlocked");
             Check(blocked == "true", "external fetch blocked by policy");
+            // This synthetic WebView has no native audio subscriber. Exercise actual
+            // Chromium pointer events here without moving the system mouse.
+            await core.ExecuteScriptAsync("document.querySelector('.graph-nav-buttons button:nth-child(2)').click()");
+            await Task.Delay(300);
+            await core.ExecuteScriptAsync("document.querySelector('.react-flow__controls-zoomin').click()");
+            await Task.Delay(300);
+            await core.ExecuteScriptAsync("document.querySelector('.view-toggle button:last-child').click()");
+            await Task.Delay(500);
+            Check(chartSignals.SequenceEqual(["chartReady"]),"Fit, zoom and Compact do not signal a drag or reopen");
+            async Task Mouse(string type,int x,int y,bool held)
+            {
+                await core.CallDevToolsProtocolMethodAsync("Input.dispatchMouseEvent",JsonSerializer.Serialize(new{
+                    type,x,y,button="left",buttons=held?1:0,clickCount=type=="mouseMoved"?0:1
+                }));
+                await Task.Delay(70);
+            }
+            Check(await core.ExecuteScriptAsync("document.elementFromPoint(55,170)?.classList.contains('react-flow__pane')")=="true",
+                "drag fixture starts on empty pane");
+            await Mouse("mousePressed",55,170,true);
+            await Mouse("mouseReleased",55,170,false);
+            Check(chartSignals.Count==1,"ordinary click stays silent");
+            var minimap=await core.ExecuteScriptAsync("""
+                (()=>{const r=document.querySelector('.react-flow__minimap svg').getBoundingClientRect();
+                      return [Math.round(r.left+r.width/2),Math.round(r.top+r.height/2)];})()
+                """);
+            var point=JsonSerializer.Deserialize<int[]>(minimap)!;
+            await Mouse("mousePressed",point[0],point[1],true);
+            await Mouse("mouseMoved",point[0]+20,point[1]+10,true);
+            await Mouse("mouseReleased",point[0]+20,point[1]+10,false);
+            Check(chartSignals.Count==1,"minimap drag stays silent");
+            await core.ExecuteScriptAsync("document.querySelector('.graph-nav-buttons button:nth-child(2)').click()");
+            await Task.Delay(300);
+            await Mouse("mousePressed",55,170,true);
+            await Mouse("mouseMoved",95,190,true);
+            await Mouse("mouseMoved",160,220,true);
+            await Mouse("mouseReleased",160,220,false);
+            await Task.Delay(200);
+            Check(chartSignals.SequenceEqual(["chartReady","panStart","panEnd"]),
+                "one translated pane drag emits one start and release ("+string.Join(",",chartSignals)+")");
             // Transparent CSS is not enough: require actual WPF composite to reveal the unchanged
             // background in a sufficiently large empty area. Offscreen capture can be unsupported.
             await Task.Delay(200);

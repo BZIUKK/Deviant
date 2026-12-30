@@ -56,6 +56,7 @@ export const emptyGraph = {session:null,nodes:[],edges:[]};
 export function outbound(type, session, id, rect) {
   if (type === 'ready') return {version:VERSION,type};
   if (!token(session) || (id !== null && !token(id))) return null;
+  if (id===null && ['chartReady','panStart','panEnd','panCancel'].includes(type)) return {version:VERSION,type,session,id};
   if (type === 'selection') return {version:VERSION,type,session,id};
   if (type === 'hover' || type === 'selectedBounds') {
     if (id === null) return {version:VERSION,type,session,id,rect:null};
@@ -63,4 +64,36 @@ export function outbound(type, session, id, rect) {
     return {version:VERSION,type,session,id,rect:{x:rect.x,y:rect.y,width:rect.width,height:rect.height}};
   }
   return null;
+}
+
+// React Flow also reports Fit, wheel zoom, minimap and programmatic moves.
+// Arm only on the empty pane, then require an actual translated viewport.
+export function paneGesture(send) {
+  let press=null;
+  function finish(cancel,id=press?.id) {
+    if(!press || press.id!==id)return;
+    const active=press.active;
+    press=null;
+    if(active)send(cancel?'panCancel':'panEnd');
+  }
+  return {
+    down(e,pane,viewport) {
+      finish(true);
+      if(pane && viewport && e.isTrusted && e.isPrimary && e.button===0)
+        press={id:e.pointerId,viewport,active:false};
+    },
+    move(e,v) {
+      if(!press)return;
+      const start=press.viewport;
+      const drag=e?.isTrusted && ((e.type==='mousemove' && (e.buttons&1)) ||
+        (e.type==='touchmove' && e.touches.length===1));
+      if(!drag || v.zoom!==start.zoom){finish(true);return;}
+      if(!press.active && (v.x!==start.x || v.y!==start.y)){
+        press.active=true;
+        send('panStart');
+      }
+    },
+    up:id=>finish(false,id),
+    cancel:()=>finish(true)
+  };
 }

@@ -26,6 +26,7 @@ internal sealed class FlowchartWebHost : IDisposable
     public FrameworkElement Element => view;
     public Rect GlowBounds => hover.IsEmpty ? selected : hover;
     public event Action<string?>? SelectionChanged;
+    public event Action<string,string>? ChartSignal;
     public event Action<string>? Failed;
     public event Action? BoundsChanged;
     public async Task InitializeAsync(CancellationToken token)
@@ -86,8 +87,14 @@ internal sealed class FlowchartWebHost : IDisposable
             {
                 if(ready)return;ready=true;Send(graphJson);Send(appearanceJson);readySignal.TrySetResult();return;
             }
-            if(!ready||j.GetProperty("session").GetString()!=session)return;
+            if(!ready||session is null||j.GetProperty("session").GetString()!=session)return;
             var id=j.GetProperty("id").GetString();
+            if(type is "chartReady" or "panStart" or "panEnd" or "panCancel")
+            {
+                if(id is null && nodeIds.Count>0 && j.EnumerateObject().Count()==4)
+                    ChartSignal?.Invoke(session,type);
+                return;
+            }
             if(id is not null&&!nodeIds.Contains(id))return;
             if(type=="selection"){SelectionChanged?.Invoke(id);return;}
             if(type is not ("hover" or "selectedBounds"))return;

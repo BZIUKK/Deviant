@@ -5,7 +5,13 @@
  <Grid Margin="12">
   <Grid.RowDefinitions><RowDefinition Height="Auto"/><RowDefinition Height="*"/><RowDefinition Height="Auto"/></Grid.RowDefinitions>
   <StackPanel Margin="0,0,0,8">
-   <TextBlock Text="Flowcharts" FontSize="23" FontWeight="Light"/>
+   <DockPanel>
+    <CheckBox x:Name="Sounds" DockPanel.Dock="Right" Content="Flowchart sounds" VerticalAlignment="Center"
+              IsChecked="True" Click="SoundsChanged" AutomationProperties.Name="Flowchart sounds"
+              ToolTip="Play local game sounds when opening a chart or dragging the canvas. The opening mix and loading cutoff are approximate. Native sound controls and random weights are not simulated."/>
+    <TextBlock Text="Flowcharts" FontSize="23" FontWeight="Light"/>
+   </DockPanel>
+   <TextBlock x:Name="SoundNotice" Visibility="Collapsed" TextWrapping="Wrap" AutomationProperties.LiveSetting="Polite"/>
    <WrapPanel Margin="0,8,0,0" VerticalAlignment="Center">
     <TextBlock Text="Chapter" VerticalAlignment="Center" Margin="0,0,6,0"/>
     <ComboBox x:Name="ChapterPicker" MinWidth="160" DisplayMemberPath="Label" SelectionChanged="ChapterChanged"/>

@@ -3,7 +3,7 @@ import { createRoot } from 'react-dom/client';
 import { ReactFlow, Controls, MiniMap, Panel, useReactFlow, Handle, Position, MarkerType, BaseEdge, getSmoothStepPath } from '@xyflow/react';
 import '@xyflow/react/dist/style.css';
 import './flowchart.css';
-import { emptyGraph, outbound, parseHostMessage, sides } from './contract.mjs';
+import { emptyGraph, outbound, paneGesture, parseHostMessage, sides } from './contract.mjs';
 import {projectedGuidePath,initialViewport} from './routing.mjs';
 import {compactGraph} from './compact.mjs';
 
@@ -83,6 +83,23 @@ function App() {
   const [graph,setGraph] = useState(emptyGraph), [selection,select] = useState(null), [mode,setMode] = useState("authored");
   const [appearance,setAppearance] = useState({theme:'dark',reducedMotion:false,palette:{}});
   const hovered = useRef(null), selected = useRef(null), frame = useRef(0), root = useRef(null), current = useRef(graph);
+  const flow=useRef(null), announced=useRef(null);
+  const gesture=useMemo(()=>paneGesture(type=>post(outbound(type,graph.session,null))),[graph.session,mode]);
+  useEffect(()=>{
+    const release=e=>gesture.up(e.pointerId);
+    const cancel=gesture.cancel;
+    window.addEventListener('pointerup',release,true);
+    window.addEventListener('pointercancel',cancel,true);
+    window.addEventListener('blur',cancel);
+    document.addEventListener('visibilitychange',cancel);
+    return ()=>{
+      window.removeEventListener('pointerup',release,true);
+      window.removeEventListener('pointercancel',cancel,true);
+      window.removeEventListener('blur',cancel);
+      document.removeEventListener('visibilitychange',cancel);
+      cancel();
+    };
+  },[gesture]);
   useEffect(()=>{current.current=graph;},[graph]);
   const bounds = useCallback(id=>{
     if (!id || !root.current) return null;
@@ -129,7 +146,8 @@ function App() {
   const edgeColor=appearance.theme==='light'?'#376b98':'#8dbbdf';
   const style={};
   for(const [key,value] of Object.entries(appearance.palette))style['--host-'+key]=value;
-  return <section ref={root} className={'flowchart '+appearance.theme+' '+mode} data-reduced={appearance.reducedMotion} style={style}>
+  return <section ref={root} className={'flowchart '+appearance.theme+' '+mode} data-reduced={appearance.reducedMotion} style={style}
+    onPointerDownCapture={e=>gesture.down(e,e.target.classList.contains('react-flow__pane'),flow.current?.getViewport())}>
     {graph.session===null ? <div className="empty">Select a chapter to browse its flowchart.</div> : <ReactFlow
       key={graph.session+"-"+mode} colorMode={appearance.theme==='light'?'light':'dark'}
       nodes={display.nodes.map(n=>({...n,style:n.data.variant==='group'&&!n.data.compactGroup?{pointerEvents:'none'}:undefined,data:{...n.data,select:choose,hover},selected:n.id===selection}))}
@@ -137,11 +155,20 @@ function App() {
       nodeTypes={nodeTypes} edgeTypes={edgeTypes} nodesDraggable={false} nodesConnectable={false} nodesFocusable={false}
       edgesFocusable={false} edgesReconnectable={false} zIndexMode="manual" elevateNodesOnSelect={false} elementsSelectable selectionOnDrag={false}
       deleteKeyCode={null} multiSelectionKeyCode={null} defaultViewport={defaultViewport} fitViewOptions={{padding:0.14,maxZoom:1}}
-      minZoom={0.025} maxZoom={2} onMove={scheduleBounds} onMoveEnd={scheduleBounds}
+      minZoom={0.025} maxZoom={2} onMove={(e,v)=>{gesture.move(e,v);scheduleBounds();}} onMoveEnd={scheduleBounds}
       onNodeClick={(_,n)=>choose(n.id)} onNodeMouseEnter={(_,n)=>{hovered.current=n.id;scheduleBounds();}}
       onNodeMouseLeave={()=>{hovered.current=null;scheduleBounds();}} onPaneClick={()=>choose(null)}
       onNodesChange={changes=>{const next=changes.find(c=>c.type==='select'&&c.selected);if(next)choose(next.id);}}
-      onInit={scheduleBounds} proOptions={{hideAttribution:false}}>
+      onInit={instance=>{
+        flow.current=instance;
+        scheduleBounds();
+        requestAnimationFrame(()=>{
+          if(current.current.session===graph.session && graph.nodes.length && announced.current!==graph.session){
+            announced.current=graph.session;
+            post(outbound('chartReady',graph.session,null));
+          }
+        });
+      }} proOptions={{hideAttribution:false}}>
       <GraphNavigator nodes={display.nodes} selection={selection} choose={choose} reduced={appearance.reducedMotion} mode={mode} setMode={setMode}/><Controls showInteractive={false} position="bottom-left"/>
       <MiniMap pannable zoomable position="bottom-right" nodeColor={n=>n.data.variant==='group'?'#63758a':edgeColor} nodeStrokeWidth={1}/>
     </ReactFlow>}

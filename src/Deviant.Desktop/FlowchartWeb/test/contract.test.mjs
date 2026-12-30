@@ -1,6 +1,37 @@
 import test from 'node:test'; import assert from 'node:assert/strict';
 import {normalizeSide,parseGuide,projectedGuidePath,initialViewport} from '../src/routing.mjs';
-import {parseHostMessage,outbound} from '../src/contract.mjs';
+import {parseHostMessage,outbound,paneGesture} from '../src/contract.mjs';
+test('flowchart signals are session scoped and carry no media or node commands',()=>{
+ for(const type of ['chartReady','panStart','panEnd','panCancel']){
+   assert.deepEqual(outbound(type,'graph',null),{version:1,type,session:'graph',id:null});
+   assert.equal(outbound(type,'',null),null);
+   assert.equal(outbound(type,'graph','node'),null);
+ }
+ assert.equal(outbound('play','graph',null),null);
+});
+const down={pointerId:3,button:0,isPrimary:true,isTrusted:true},move={type:'mousemove',buttons:1,isTrusted:true};
+const view={x:10,y:22,zoom:.5}, translated={...view,x:14};
+test('a real translated drag starts once and ends only on the matching release',()=>{
+ const signals=[],g=paneGesture(type=>signals.push(type));
+ g.down(down,true,view);g.move(move,view);g.up(3);
+ assert.deepEqual(signals,[]);
+ g.down(down,true,view);g.move(move,translated);g.move(move,view);g.up(4);
+ assert.deepEqual(signals,['panStart']);
+ g.up(3);g.up(3);g.cancel();
+ assert.deepEqual(signals,['panStart','panEnd']);
+ g.down(down,true,view);g.move(move,translated);g.cancel();g.up(3);
+ assert.deepEqual(signals.slice(2),['panStart','panCancel']);
+});
+test('Fit, minimap, wheel, pinch and programmatic movement never start pan playback',()=>{
+ const signals=[],g=paneGesture(type=>signals.push(type));
+ g.move(null,translated);g.down(down,false,view);g.move(move,translated);g.up(3);
+ for(const e of [null,{...move,type:'wheel'},{...move,isTrusted:false},{...move,buttons:0},
+    {isTrusted:true,type:'touchmove',touches:[{},{}]}]){
+   g.down(down,true,view);g.move(e,translated);g.up(3);
+ }
+ g.down(down,true,view);g.move(move,{...translated,zoom:.6});g.up(3);
+ assert.deepEqual(signals,[]);
+});
 const graph={version:1,type:'graph',session:'fixture',nodes:[{id:'A',x:2,y:4,label:'Event',localized:true},{id:'B',x:10,y:20,imageExpected:true,image:'https://external.invalid/image'}],edges:[{id:'edge',source:'A',target:'B',sourceSide:'right',targetSide:'left'}]};
 test('accept authored positions and exact anchor, omit untrusted image and unknown fields',()=>{
  const parsed=parseHostMessage({...graph,sourceXml:'MUST NOT PASS'});
