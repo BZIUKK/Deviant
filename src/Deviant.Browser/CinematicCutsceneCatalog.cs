@@ -16,6 +16,8 @@ public sealed record CinematicCutsceneEntry(SourceRevision Revision,ResourceIden
     public string DisplayName=>string.IsNullOrWhiteSpace(StoredName)||StoredName.Any(char.IsControl)?"Unnamed cutscene":StoredName.Length<=512?StoredName:StoredName[..512]+"…";
     public int UnmatchedAnimationActions=>QualifiedAnimationActions-ExactIndexedAnimations.Count;
     public CinematicCutsceneActivity? Activity {get;init;}
+    // Separate optional single-role census; does not displace the existing multi-role ranking.
+    public CinematicCutsceneActivity? SingleRoleOverlapActivity {get;init;}
 }
 
 /// <summary>Exact immutable bridge from a selected scene-linked list to the already-retained
@@ -46,7 +48,7 @@ public sealed class CinematicCutsceneCatalog:IDisposable
 {
     public const long MaximumRetainedBytes=16L*1024*1024;
     public const int MaximumLists=32768;
-    public const long MaximumActivityBytes=4L*1024*1024,MaximumTotalRetainedBytes=MaximumRetainedBytes+MaximumActivityBytes;
+    public const long MaximumActivityBytes=4L*1024*1024,MaximumSingleRoleActivityBytes=4L*1024*1024,MaximumTotalRetainedBytes=MaximumRetainedBytes+MaximumActivityBytes+MaximumSingleRoleActivityBytes;
     private static readonly TimeSpan MaximumWork=TimeSpan.FromSeconds(20),MaximumScriptWork=TimeSpan.FromMilliseconds(250);
     private readonly List<CinematicCutsceneEntry> rows=[];
     private readonly List<IDisposable> reservations=[];
@@ -61,6 +63,7 @@ public sealed class CinematicCutsceneCatalog:IDisposable
     public int RejectedHeaders{get;private set;}
     public long RetainedBytes{get;private set;}
     public long ActivityBytes{get;private set;}
+    public long SingleRoleActivityBytes{get;private set;}
     public TimeSpan Elapsed{get;private set;}
     public string? CoverageDiagnostic{get;private set;}
     private void Omit(string reason,bool stop=false){OmittedScripts++;CoverageDiagnostic??=reason;stopped|=stop;}
@@ -87,7 +90,7 @@ public sealed class CinematicCutsceneCatalog:IDisposable
             if(left<=TimeSpan.Zero){Omit("Optional cutscene time bound reached.",true);return;}
             own.CancelAfter(left<MaximumScriptWork?left:MaximumScriptWork);
             var byOffset=exactAnimationRows.ToLookup(r=>r.ActionStart);
-            var pending=new List<CinematicCutsceneEntry>();long retained=0,activityRetained=0;
+            var pending=new List<CinematicCutsceneEntry>();long retained=0,activityRetained=0,singleRetained=0;
             int rejected=SceneLinkedTimelineReader.VisitFramedLists(bytes,body,trailer,document=>{
                 own.Token.ThrowIfCancellationRequested();int count=0;var matched=new List<CinematicActionReference>();
                 var clocks=document.Complete&&document.Actions.Count<=CinematicIntervalSweep.MaximumActions?new List<CinematicCutsceneActionClock>():null;
@@ -96,32 +99,35 @@ public sealed class CinematicCutsceneCatalog:IDisposable
                     own.Token.ThrowIfCancellationRequested();if(action.AnimationReference is null)continue;count++;
                     var row=MatchExact(script,scriptHash,trailer,trailerHash,action,byOffset[action.StartOffset]);
                     if(row is not null)matched.Add(row);
-                    if(clocks is not null)clocks.Add(new(action.Index,action.StoredAliasKeys?.Primary??0,action.PhysicalTiming.StartSeconds,action.PhysicalTiming.EndSeconds,AuthoredCinematicSegmentSpec.FromAction(action) is not null,row));
+                    if(clocks is not null)clocks.Add(new(action.Index,action.StoredAliasKeys?.Primary??0,action.PhysicalTiming.StartSeconds,action.PhysicalTiming.EndSeconds,AuthoredCinematicSegmentSpec.FromAction(action) is not null,row){OverlapProfile=CinematicOverlapCensus.ClassifyProfile(action.AnimationPlaybackProfile)});
                 }
                 // Charge conservative record/string/reference/list overhead; the action rows themselves are shared.
                 long charge=checked(512L+2L*(document.StoredMovieName?.Length??0)+16L*matched.Count);
                 retained=checked(retained+charge);
-                if(rows.Count+pending.Count>=MaximumLists||retained>retainedLimit-(RetainedBytes-ActivityBytes))throw new CutsceneLimitException();
-                CinematicCutsceneActivity? activity=null;
-                if(clocks is not null&&clocks.Select(a=>a.RoleKey).Where(k=>k!=0).Distinct().Take(2).Count()==2)
+                if(rows.Count+pending.Count>=MaximumLists||retained>retainedLimit-(RetainedBytes-ActivityBytes-SingleRoleActivityBytes))throw new CutsceneLimitException();
+                CinematicCutsceneActivity? activity=null,singleActivity=null;
+                if(clocks is not null&&clocks.Count>=2)
                 {
                     var finite=document.Actions.Select(a=>a.PhysicalTiming).Where(t=>t.StartSeconds is not null&&t.EndSeconds is not null&&t.EndSeconds>=t.StartSeconds).ToArray();
                     long cost=checked(128L+64L*clocks.Count);
-                    if(finite.Length>0&&cost<=MaximumActivityBytes-ActivityBytes-activityRetained&&cost<=budget.MaximumBytes-budget.UsedBytes-essentialHeadroom-retained-activityRetained)
+                    bool multi=clocks.Select(a=>a.RoleKey).Where(k=>k!=0).Distinct().Take(2).Count()==2;
+                    long remaining=multi?MaximumActivityBytes-ActivityBytes-activityRetained:MaximumSingleRoleActivityBytes-SingleRoleActivityBytes-singleRetained;
+                    if(finite.Length>0&&cost<=remaining&&cost<=budget.MaximumBytes-budget.UsedBytes-essentialHeadroom-retained-activityRetained-singleRetained)
                     {
                         double start=finite.Min(t=>t.StartSeconds!.Value),end=finite.Max(t=>t.EndSeconds!.Value);
                         if(double.IsFinite(start)&&double.IsFinite(end)&&start>=0&&end>start)
-                        {activity=new(start,end,Array.AsReadOnly(clocks.ToArray()));activityRetained+=cost;}
+                        {var value=new CinematicCutsceneActivity(start,end,Array.AsReadOnly(clocks.ToArray()));if(multi){activity=value;activityRetained+=cost;}else{singleActivity=value;singleRetained+=cost;}}
                     }
                 }
                 pending.Add(new CinematicCutsceneEntry(revision,script,scriptHash,trailer,trailerHash,document.MovieOffset,document.ListEnd,document.ListSha256,
-                    document.StoredMovieName,document.DeclaredActionCount,document.Actions.Count,document.Complete,count,matched.AsReadOnly()){Activity=activity});
+                    document.StoredMovieName,document.DeclaredActionCount,document.Actions.Count,document.Complete,count,matched.AsReadOnly()){Activity=activity,SingleRoleOverlapActivity=singleActivity});
             },own.Token);
             own.Token.ThrowIfCancellationRequested();
             if(retained>budget.MaximumBytes-budget.UsedBytes-essentialHeadroom){Omit("Insufficient spare memory to retain optional cutscenes.");return;}
             if(activityRetained>budget.MaximumBytes-budget.UsedBytes-essentialHeadroom-retained){pending=pending.Select(e=>e with{Activity=null}).ToList();activityRetained=0;}
-            var keep=budget.Reserve(retained+activityRetained,"optional compact cinematic cutscene metadata");
-            try{own.Token.ThrowIfCancellationRequested();rows.AddRange(pending);reservations.Add(keep);RetainedBytes+=retained+activityRetained;ActivityBytes+=activityRetained;IndexedScripts++;RejectedHeaders+=rejected;}
+            if(singleRetained>budget.MaximumBytes-budget.UsedBytes-essentialHeadroom-retained-activityRetained){pending=pending.Select(e=>e with{SingleRoleOverlapActivity=null}).ToList();singleRetained=0;}
+            var keep=budget.Reserve(retained+activityRetained+singleRetained,"optional compact cinematic cutscene metadata");
+            try{own.Token.ThrowIfCancellationRequested();rows.AddRange(pending);reservations.Add(keep);RetainedBytes+=retained+activityRetained+singleRetained;ActivityBytes+=activityRetained;SingleRoleActivityBytes+=singleRetained;IndexedScripts++;RejectedHeaders+=rejected;}
             catch{keep.Dispose();throw;}
         }
         catch(OperationCanceledException){token.ThrowIfCancellationRequested();Omit("Optional cutscene script time bound reached.");}
@@ -140,6 +146,6 @@ public sealed class CinematicCutsceneCatalog:IDisposable
             r.ActionStart==action.StartOffset&&r.ActionEnd==action.EndOffset&&r.ActionSha256==Hash(action.EncodedAction.Span)&&
             r.RawClip==action.AnimationReference&&r.Keys==action.StoredAliasKeys?r:null;
     }
-    public void Dispose(){if(disposed)return;disposed=true;foreach(var reservation in reservations)reservation.Dispose();reservations.Clear();rows.Clear();RetainedBytes=0;ActivityBytes=0;}
+    public void Dispose(){if(disposed)return;disposed=true;foreach(var reservation in reservations)reservation.Dispose();reservations.Clear();rows.Clear();RetainedBytes=0;ActivityBytes=0;SingleRoleActivityBytes=0;}
     private sealed class CutsceneLimitException:Exception {}
 }
