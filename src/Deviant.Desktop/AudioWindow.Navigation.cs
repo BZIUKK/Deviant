@@ -46,7 +46,7 @@ public partial class AudioWindow
     private async Task DrainLibraryTasksAsync(){while(libraryTasks.Count>0){var batch=libraryTasks.ToArray();try{await Task.WhenAll(batch);}catch{}foreach(var task in batch)libraryTasks.Remove(task);}}
     private CancellationTokenSource navigationCancellation=new();
     private (long Generation,CancellationToken Token) BeginNavigation()
-    {moviesView.Suspend();CancelAudioQueries();pendingDialogueRefresh=null;workspacePreparation?.NotifyActivity();navigationCancellation.Cancel();navigationCancellation.Dispose();navigationCancellation=new();PauseCommonGroupsForNavigation();return(++navigationGeneration,navigationCancellation.Token);}
+    {moviesView.Suspend();flowchartView.CancelActivity();CancelAudioQueries();pendingDialogueRefresh=null;workspacePreparation?.NotifyActivity();navigationCancellation.Cancel();navigationCancellation.Dispose();navigationCancellation=new();PauseCommonGroupsForNavigation();return(++navigationGeneration,navigationCancellation.Token);}
     private void NavigationError(Exception error){Deviant.Assets.WorkflowDiagnostics.Failure("Workspace.Navigation",error);HomeStatus.Text=StatusText.Text=LibraryEmpty.Text=error.Message;OfferAssetBudgetChange(error);}
 
     private void InitializeNavigation()
@@ -57,7 +57,7 @@ public partial class AudioWindow
         stringsNavigation.Children.Add(stringLanguageNavigation);
         textureNavigation.Children.Add(ddsNavigation);
         textureExplorer.OpenDdsRequested += OpenDds_Click;
-        foreach(var node in new[]{new NavigationItem("Home","home"),audioNavigation,stringsNavigation,textureNavigation,charactersNavigation,scenesNavigation,new NavigationItem("Movies","movies"),new NavigationItem("Animations","animation"),new NavigationItem("Bookmarks","bookmarks"),collectionsNavigation,new NavigationItem("Recent items","recent"),new NavigationItem("Saved filters","filters"),inspectionNavigation})explorerRoots.Add(node);
+        foreach(var node in new[]{new NavigationItem("Home","home"),audioNavigation,stringsNavigation,textureNavigation,charactersNavigation,scenesNavigation,new NavigationItem("Movies","movies"),new NavigationItem("Animations","animation"),new NavigationItem("Flowcharts","flowcharts"),new NavigationItem("Bookmarks","bookmarks"),collectionsNavigation,new NavigationItem("Recent items","recent"),new NavigationItem("Saved filters","filters"),inspectionNavigation})explorerRoots.Add(node);
         ExplorerTree.ItemsSource=explorerRoots;
         recordsView.OpenCategoryRequested += OpenRecordCategory;
         recordsView.OpenContainerRequested += OpenResearchContainer;
@@ -99,7 +99,7 @@ public partial class AudioWindow
         }
         catch (Exception error) { HomeStatus.Text = error.Message; }
         if(!ReferenceEquals(session,owner)||closingInProgress)return;
-        lastVisitedIdentity = null;
+        flowchartView.PrepareSource(snapshot);lastVisitedIdentity = null;
         audioResultStatus = "Ready";
         relatedCancellation?.Cancel();relatedIdentity=null;
         audioRelationships?.ClearBankGraphCache();audioRelationships=null;relationshipSession=null;
@@ -155,7 +155,7 @@ public partial class AudioWindow
         RecordsHost.Visibility = view == "records" ? Visibility.Visible : Visibility.Collapsed;
         StringsHost.Visibility = view == "strings" ? Visibility.Visible : Visibility.Collapsed;
         DdsHost.Visibility = view == "dds" ? Visibility.Visible : Visibility.Collapsed;
-        MoviesHost.Visibility=view=="movies"?Visibility.Visible:Visibility.Collapsed;AnimationHost.Visibility=view=="animation"?Visibility.Visible:Visibility.Collapsed;ShaderHost.Visibility=view=="shader"?Visibility.Visible:Visibility.Collapsed;
+        MoviesHost.Visibility=view=="movies"?Visibility.Visible:Visibility.Collapsed;FlowchartsHost.Visibility=view=="flowcharts"?Visibility.Visible:Visibility.Collapsed;AnimationHost.Visibility=view=="animation"?Visibility.Visible:Visibility.Collapsed;ShaderHost.Visibility=view=="shader"?Visibility.Visible:Visibility.Collapsed;
         ReferencesHost.Visibility=view=="references"?Visibility.Visible:Visibility.Collapsed;
         AssetsHost.Visibility=view=="textures"?Visibility.Visible:Visibility.Collapsed;
         BufferHost.Visibility=view=="buffer"?Visibility.Visible:Visibility.Collapsed;
@@ -301,7 +301,7 @@ public partial class AudioWindow
             if(node.View=="characters") { await ShowCharactersCoreAsync(navigation.Token, navigation); return; }
             if(node.View=="dds") {ShowBrowse("dds");return;}
             if(node.View=="textures"){await ShowTexturesAsync(navigation.Token);if(node.Group is not null)await SelectTextureContextAsync(node.Group,navigation.Generation,navigation.Token);return;}
-            if(node.View=="movies"){await ShowMoviesAsync(navigation.Token);return;}if(node.View=="scenes"){await ShowScenesAsync(navigation.Token);return;}
+            if(node.View=="movies"){await ShowMoviesAsync(navigation.Token);return;}if(node.View=="flowcharts"){await ShowFlowchartsAsync(navigation.Token);return;}if(node.View=="scenes"){await ShowScenesAsync(navigation.Token);return;}
             if(node.View=="records"){ShowRecords();return;}
             if(node.View is "animation" or "shader-picker" or "physics-picker" or "raw-archive")
             {await OpenRecordCategoryAsync(node.View,navigation.Token);return;}

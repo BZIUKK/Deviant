@@ -151,12 +151,25 @@ try {
     Get-ChildItem -LiteralPath (Join-Path $repositoryRoot 'notices') -File | ForEach-Object {
         Copy-Item -LiteralPath $_.FullName -Destination $noticeRoot
     }
+    $webNotices = Join-Path $repositoryRoot 'src/Deviant.Desktop/FlowchartWeb/obj/web'
+    foreach ($file in @('THIRD-PARTY-NOTICES.txt','flowchart.js.LEGAL.txt')) {
+        $path = Join-Path $webNotices $file
+        if (!(Test-Path -LiteralPath $path -PathType Leaf)) { throw "Required flowchart notice missing: $file" }
+        Copy-Item -LiteralPath $path -Destination (Join-Path $noticeRoot ('FlowchartWeb-' + $file))
+    }
     $runtimeConfigs = @(Get-ChildItem -LiteralPath (Join-Path $buildRoot 'bin/Deviant.Desktop') -Filter 'Deviant.runtimeconfig.json' -File -Recurse)
     if ($runtimeConfigs.Count -ne 1) { throw 'Could not locate the desktop runtime configuration.' }
     $runtimeConfig = Get-Content -LiteralPath $runtimeConfigs[0].FullName -Raw | ConvertFrom-Json
     Add-Type -AssemblyName System.IO.Compression.FileSystem
 
     foreach ($folder in $assets.packageFolders.PSObject.Properties.Name) {
+        $windowsSdk = Join-Path $folder 'microsoft.windows.sdk.net.ref/10.0.19041.57'
+        if (Test-Path -LiteralPath $windowsSdk -PathType Container) {
+            $sdkNoticeRoot = Join-Path $noticeRoot 'microsoft.windows.sdk.net.ref-10.0.19041.57'
+            New-Item -ItemType Directory -Path $sdkNoticeRoot -Force | Out-Null
+            Get-ChildItem -LiteralPath $windowsSdk -File | Where-Object { $_.Name -match '(?i)license|notice|\.nuspec$' } |
+                ForEach-Object { Copy-Item -LiteralPath $_.FullName -Destination $sdkNoticeRoot -Force }
+        }
         foreach ($framework in $runtimeConfig.runtimeOptions.includedFrameworks) {
             $runtimePackage = switch ($framework.name) {
                 'Microsoft.NETCore.App' { 'microsoft.netcore.app.runtime.win-x64' }
@@ -187,7 +200,7 @@ try {
         [ordered]@{ file = (Get-RelativePath $publishRoot $_.FullName); length = $_.Length; sha256 = (Get-FileHash -LiteralPath $_.FullName -Algorithm SHA256).Hash.ToLowerInvariant() }
     })
     $applicationMetadata = (Get-Item -LiteralPath (Join-Path $publishRoot 'Deviant.exe')).VersionInfo
-    [ordered]@{ product = 'Deviant'; version = $applicationMetadata.ProductVersion; publisher = $applicationMetadata.CompanyName; formatVersion = 1; targetFramework = 'net10.0-windows'; rid = 'win-x64'; configuration = $Configuration; selfContained = $true; files = $packageFiles } |
+    [ordered]@{ product = 'Deviant'; version = $applicationMetadata.ProductVersion; publisher = $applicationMetadata.CompanyName; formatVersion = 1; targetFramework = 'net10.0-windows10.0.19041.0'; rid = 'win-x64'; configuration = $Configuration; selfContained = $true; files = $packageFiles } |
         ConvertTo-Json -Depth 6 | Set-Content -LiteralPath (Join-Path $publishRoot 'package-manifest.json') -Encoding utf8
 
     New-Item -ItemType Directory -Path $sourceRoot -Force | Out-Null

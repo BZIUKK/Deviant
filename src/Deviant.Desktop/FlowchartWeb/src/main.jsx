@@ -63,7 +63,7 @@ function App() {
       if(!m)return;
       if(m.type==='graph'){
         // Retire old selection independently of any asynchronous browser event.
-        current.current=m; hovered.current=null; selected.current=null; select(null); setGraph(m);
+        current.current=m; hovered.current=null; selected.current=m.selectedId; select(m.selectedId); setGraph(m);
       }else if(m.type==='appearance')setAppearance(m);
     };
     window.chrome?.webview?.addEventListener('message',receive);

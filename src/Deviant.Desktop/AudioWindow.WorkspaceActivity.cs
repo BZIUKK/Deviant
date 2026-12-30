@@ -29,7 +29,7 @@ public partial class AudioWindow
                 case "scenes": sceneView.CancelActivity(); break;
                 case "model": modelView.CancelActivity(); break;
                 case "textures": CancelTextureCatalogWork(); textureExplorer.CancelActivity(); break;
-                case "movies": moviesView.CancelActivity(); break; case "animation": animationView.CancelActivity(); break;
+                case "movies": moviesView.CancelActivity(); break;case "flowcharts":flowchartView.CancelActivity();break; case "animation": animationView.CancelActivity(); break;
                 case "shader": shaderView.CancelActivity(); break;
                 case "references": referencesView.CancelActivity(); break;
                 case "buffer": bufferView.CancelActivity(); break;

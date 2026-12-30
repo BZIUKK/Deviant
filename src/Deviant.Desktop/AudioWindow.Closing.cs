@@ -17,7 +17,7 @@ public partial class AudioWindow
     private async Task CloseOwnedResourcesAsync()
     {
         Run("Activity", DisposeActivity);
-        Run("Navigation", navigationCancellation.Cancel);
+        Run("Navigation", navigationCancellation.Cancel);Run("Flowcharts",flowchartView.Dispose);
         IDisposable? foreground = null;
         Run("Preparation", () => foreground = workspacePreparation?.EnterForeground());
         try

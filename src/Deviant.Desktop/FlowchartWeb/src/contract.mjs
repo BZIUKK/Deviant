@@ -34,7 +34,7 @@ function graph(message) {
     edges.push({id:e.id, source:e.source, target:e.target, sourceHandle,targetHandle,
       type:'smoothstep', data:{anchorResolved:sourceHandle !== undefined && targetHandle !== undefined}});
   }
-  return {session:message.session,nodes,edges};
+  return {session:message.session,nodes,edges,selectedId:ids.has(message.selectedId)?message.selectedId:null};
 }
 export function parseHostMessage(m) {
   if (!m || m.version !== VERSION) return null;

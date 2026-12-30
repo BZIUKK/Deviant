@@ -1,10 +1,10 @@
 <Project Sdk="Microsoft.NET.Sdk">
   <PropertyGroup>
-    <TargetFramework>net10.0-windows</TargetFramework>
+    <TargetFramework>net10.0-windows10.0.19041.0</TargetFramework><WindowsSdkPackageVersion>10.0.19041.57</WindowsSdkPackageVersion><SupportedOSPlatformVersion>10.0.14393.0</SupportedOSPlatformVersion>
     <OutputType>WinExe</OutputType>
     <AssemblyName>Deviant</AssemblyName>
     <RootNamespace>Deviant.Desktop</RootNamespace>
-    <UseWPF>true</UseWPF>
+    <UseWPF>true</UseWPF><DefaultItemExcludes>$(DefaultItemExcludes);FlowchartWeb/node_modules/**;FlowchartWeb/obj/**</DefaultItemExcludes>
     <ApplicationIcon>Assets/app-icon.ico</ApplicationIcon>
     <PublishSingleFile>true</PublishSingleFile>
     <IncludeNativeLibrariesForSelfExtract>true</IncludeNativeLibrariesForSelfExtract>
@@ -31,6 +31,21 @@
     <ProjectReference Include="../Deviant.Formats.Containers/Deviant.Formats.Containers.csproj" />
     <ProjectReference Include="../Deviant.Formats.Shaders/Deviant.Formats.Shaders.csproj" />
   </ItemGroup>
+  <ItemGroup><ProjectReference Include="../Deviant.Formats.Narrative/Deviant.Formats.Narrative.csproj" /></ItemGroup>
+  <ItemGroup><PackageReference Include="Microsoft.Web.WebView2" Version="1.0.4314.35" /></ItemGroup>
+  <ItemGroup>
+    <FlowchartWebSource Include="FlowchartWeb/package.json;FlowchartWeb/pnpm-lock.yaml;FlowchartWeb/.npmrc;FlowchartWeb/build.mjs;FlowchartWeb/src/*;FlowchartWeb/test/*" />
+    <EmbeddedResource Include="FlowchartWeb/obj/web/index.html" LogicalName="Flowchart.index.html" />
+    <EmbeddedResource Include="FlowchartWeb/obj/web/flowchart.js" LogicalName="Flowchart.flowchart.js" />
+    <EmbeddedResource Include="FlowchartWeb/obj/web/flowchart.css" LogicalName="Flowchart.flowchart.css" />
+    <EmbeddedResource Include="FlowchartWeb/obj/web/THIRD-PARTY-NOTICES.txt" LogicalName="Flowchart.THIRD-PARTY-NOTICES.txt" />
+    <EmbeddedResource Include="FlowchartWeb/obj/web/flowchart.js.LEGAL.txt" LogicalName="Flowchart.flowchart.js.LEGAL.txt" />
+  </ItemGroup>
+  <Target Name="BuildFlowchartWeb" BeforeTargets="PrepareForBuild"
+          Condition="'$(DesignTimeBuild)' != 'true'"
+          Inputs="@(FlowchartWebSource);$(MSBuildProjectDirectory)/../../scripts/Build-FlowchartWeb.ps1" Outputs="FlowchartWeb/obj/web/index.html;FlowchartWeb/obj/web/flowchart.js;FlowchartWeb/obj/web/flowchart.css;FlowchartWeb/obj/web/THIRD-PARTY-NOTICES.txt;FlowchartWeb/obj/web/flowchart.js.LEGAL.txt">
+    <Exec Command="powershell.exe -NoLogo -NoProfile -NonInteractive -ExecutionPolicy Bypass -File &quot;$(MSBuildProjectDirectory)/../../scripts/Build-FlowchartWeb.ps1&quot;" />
+  </Target>
   <ItemGroup><PackageReference Include="NAudio" Version="2.2.1" /></ItemGroup>
   <ItemGroup><PackageReference Include="HelixToolkit.Wpf.SharpDX" Version="3.1.2" /></ItemGroup>
   <ItemGroup><Resource Include="Assets/app-icon.png" /></ItemGroup>

@@ -111,7 +111,7 @@ Exit codes are `0` for success, `1` for usage or source errors, `2` for partial 
 
 ## Building from source
 
-Requires the .NET 10 SDK and Windows.
+Requires the .NET 10 SDK and Windows. The flowchart renderer also requires Node 24.24.0 and pnpm 11.25.0 to build from source; the shipped app uses the installed WebView2 Runtime (the native event list remains available without it).
 
 ```powershell
 dotnet build Deviant.slnx -c Release

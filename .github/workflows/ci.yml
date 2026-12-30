@@ -22,6 +22,19 @@ jobs:
         with:
           dotnet-version: 10.0.x
 
+      - name: Set up pinned Node
+        uses: actions/setup-node@v4
+        with:
+          node-version: 24.24.0
+      - name: Set up pinned pnpm
+        uses: pnpm/action-setup@v4
+        with:
+          version: 11.25.0
+          package_json_file: src/Deviant.Desktop/FlowchartWeb/package.json
+      - name: Build offline flowchart web payload
+        shell: pwsh
+        run: ./scripts/Build-FlowchartWeb.ps1
+
       - name: Restore
         run: dotnet restore Deviant.slnx
 
@@ -55,6 +68,10 @@ jobs:
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
           dotnet run --project tools/Deviant.GameplayAnimationGraphProbe -c Release
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          dotnet run --project tools/Deviant.FlowchartChecks -c Release
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          dotnet build tools/Deviant.FlowchartUiChecks/Deviant.FlowchartUiChecks.csproj -c Release -p:GenerateDesktopArtifacts=false
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
           dotnet run --project tools/Deviant.WelcomeMotionChecks -c Release -p:GenerateDesktopArtifacts=false
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
 
@@ -82,6 +99,19 @@ jobs:
         uses: actions/setup-dotnet@v4
         with:
           dotnet-version: 10.0.x
+
+      - name: Set up pinned Node
+        uses: actions/setup-node@v4
+        with:
+          node-version: 24.24.0
+      - name: Set up pinned pnpm
+        uses: pnpm/action-setup@v4
+        with:
+          version: 11.25.0
+          package_json_file: src/Deviant.Desktop/FlowchartWeb/package.json
+      - name: Build offline flowchart web payload
+        shell: pwsh
+        run: ./scripts/Build-FlowchartWeb.ps1
 
       - name: Download verified codec tools
         uses: actions/download-artifact@v4

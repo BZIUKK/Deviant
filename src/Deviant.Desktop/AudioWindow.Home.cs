@@ -58,7 +58,7 @@ public partial class AudioWindow
         HomeTexturesButton.Visibility = types.Contains(2229) || types.Contains(2230) ? Visibility.Visible : Visibility.Collapsed;
         HomeScenesButton.Visibility = types.Contains(29) ? Visibility.Visible : Visibility.Collapsed;
         HomeMoviesButton.Visibility = types.Contains(29) ? Visibility.Visible : Visibility.Collapsed; HomeAnimationButton.Visibility = types.Contains(Deviant.Formats.Animation.AnimationDataReader.ResourceType) ? Visibility.Visible : Visibility.Collapsed;
-        HomeResearchButton.Visibility = Visibility.Visible;
+        HomeFlowchartsButton.Visibility=types.Contains(18002)?Visibility.Visible:Visibility.Collapsed;HomeResearchButton.Visibility = Visibility.Visible;
     }
 
     private async void HomeView_Click(object sender, RoutedEventArgs e)
@@ -88,7 +88,7 @@ public partial class AudioWindow
                 case "textures": await ShowTexturesAsync(linked.Token); break;
                 case "scenes": await ShowScenesAsync(linked.Token); break;
                 case "records": ShowRecords(); break;
-                case "movies": await ShowMoviesAsync(linked.Token); break; case "animation": await ShowAnimationAsync(linked.Token); break;
+                case "movies": await ShowMoviesAsync(linked.Token); break;case "flowcharts":await ShowFlowchartsAsync(linked.Token);break; case "animation": await ShowAnimationAsync(linked.Token); break;
                 case "shader-picker": case "physics-picker": case "raw-archive":
                     await OpenRecordCategoryAsync(view,linked.Token);
                     break;

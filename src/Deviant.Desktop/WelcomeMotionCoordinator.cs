@@ -13,7 +13,7 @@ internal sealed class WelcomeMotionCoordinator : IDisposable
 {
     private readonly Window owner;
     private readonly FrameworkElement workspace, rail;
-    private readonly WelcomeMotionSurface home, sidebar;
+    private readonly WelcomeMotionSurface home, sidebar;private WelcomeMotionSurface? graph;private Func<Rect>? graphGlow;private Action<bool>? graphAppearance;
     private readonly TreeView tree;
     private readonly Panel launchers, setup;
     private readonly WelcomeMotionClock clock = new();
@@ -41,13 +41,20 @@ internal sealed class WelcomeMotionCoordinator : IDisposable
         home.StaticInvalidated=sidebar.StaticInvalidated=StaticInvalidate;
         if(owner.IsLoaded)Refresh();
     }
+    internal void RegisterGraphSurface(WelcomeMotionSurface surface,Func<Rect> glow,Action<bool> appearance)
+    {
+        if(graph is not null)throw new InvalidOperationException("Graph motion already registered.");
+        graph=surface;graphGlow=glow;graphAppearance=appearance;
+        graph.IsVisibleChanged+=VisibilityChanged;graph.SizeChanged+=LayoutSizeChanged;graph.StaticInvalidated=StaticInvalidate;
+        Refresh();
+    }
     internal void SetIndexPhase(WelcomeIndexPhase phase)
     {
         colors.Request(phase);
         if(!timer.IsEnabled)colors.Snap();
     }
     internal void SetEnabled(bool value)
-    { if(disposed||enabled==value)return;enabled=value;home.ClearHeat();sidebar.ClearHeat();Refresh(); }
+    { if(disposed||enabled==value)return;enabled=value;home.ClearHeat();sidebar.ClearHeat();graph?.ClearHeat();Refresh(); }
     private void Loaded(object sender,RoutedEventArgs e)=>Refresh();
     private void ContentRendered(object? sender,EventArgs e){Refresh();if(!disposed)Render(0,!timer.IsEnabled);}
     private void Unloaded(object sender,RoutedEventArgs e){Stop();Unwatch();}
@@ -59,19 +66,19 @@ internal sealed class WelcomeMotionCoordinator : IDisposable
     private void Refresh()
     {
         if(disposed)return;
-        bool visible=owner.IsVisible&&(home.IsVisible||sidebar.IsVisible);
+        bool visible=owner.IsVisible&&(home.IsVisible||sidebar.IsVisible||graph?.IsVisible==true);
         bool watch=enabled&&owner.IsLoaded&&visible;
         if(watch&&!watching)Watch(); else if(!watch&&watching)Unwatch();
         bool reduced=SystemParameters.HighContrast||!SystemParameters.ClientAreaAnimation;
         bool animate=WelcomeMotionMath.ShouldAnimate(enabled,owner.IsLoaded,visible,owner.WindowState==WindowState.Minimized,reduced,saver);
         if(animate)
         {
-            timer.Interval=WelcomeMotionMath.FrameInterval(home.IsVisible);
+            timer.Interval=WelcomeMotionMath.FrameInterval(home.IsVisible||graph?.IsVisible==true);
             if(!timer.IsEnabled){Render(0,false);stopwatch.Restart();timer.Start();}
         }
         else
         {
-            Stop();colors.Snap();home.ClearHeat();sidebar.ClearHeat();
+            Stop();colors.Snap();home.ClearHeat();sidebar.ClearHeat();graph?.ClearHeat();
             if(owner.IsLoaded&&visible&&owner.WindowState!=WindowState.Minimized)Render(0,true);
         }
     }
@@ -95,6 +102,13 @@ internal sealed class WelcomeMotionCoordinator : IDisposable
             if(candidate is not null)hover=Bounds(candidate,workspace);
         }
         if(home.IsVisible) home.Render(clock,viewport,Origin(home,workspace),hover,dt,staticFrame,colors.Blend.Quantized(),colors.Pulse,railWidth:railWidth);
+        if(graph?.IsVisible==true)
+        {
+            var origin=Origin(graph,workspace);Rect bounds=staticFrame?Rect.Empty:graphGlow?.Invoke()??Rect.Empty;
+            if(!bounds.IsEmpty)bounds.Offset(origin.X,origin.Y);
+            graph.Render(clock,viewport,origin,bounds,dt,staticFrame,colors.Blend.Quantized(),colors.Pulse,railWidth:railWidth);
+            graphAppearance?.Invoke(staticFrame);
+        }
         if(sidebar.IsVisible)
         {
             double occupied=staticFrame?sidebar.ActualHeight:Occupied();
@@ -160,6 +174,6 @@ internal sealed class WelcomeMotionCoordinator : IDisposable
         owner.Loaded-=Loaded;owner.ContentRendered-=ContentRendered;owner.Unloaded-=Unloaded;owner.Closed-=Closed;owner.IsVisibleChanged-=VisibilityChanged;owner.StateChanged-=StateChanged;
         home.IsVisibleChanged-=VisibilityChanged;sidebar.IsVisibleChanged-=VisibilityChanged;
         workspace.SizeChanged-=LayoutSizeChanged;home.SizeChanged-=LayoutSizeChanged;sidebar.SizeChanged-=LayoutSizeChanged;
-        home.StaticInvalidated=sidebar.StaticInvalidated=null;
+        home.StaticInvalidated=sidebar.StaticInvalidated=null;if(graph is not null){graph.IsVisibleChanged-=VisibilityChanged;graph.SizeChanged-=LayoutSizeChanged;graph.StaticInvalidated=null;}graph=null;graphGlow=null;graphAppearance=null;
     }
 }
