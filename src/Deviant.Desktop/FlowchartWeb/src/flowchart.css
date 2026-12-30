@@ -1,0 +1,41 @@
+html,body,#root{width:100%;height:100%;margin:0;overflow:hidden;background:transparent!important}
+*{box-sizing:border-box}
+.flowchart{height:100%;width:100%;background:transparent;color:var(--host-foreground,var(--fg));font:14px "Segoe UI",Arial,sans-serif}
+.flowchart.dark{--fg:#f5f8fc;--surface:#192333;--border:#586a80;--accent:#83c6ff;--muted:#a7bed3;--focus:#b6e0ff;--selection:#2d4d70;}
+.flowchart.light{--fg:#172637;--surface:#f4f8fc;--border:#7592ad;--accent:#245b88;--muted:#50647a;--focus:#1264ae;--selection:#d7eaff;}
+.flowchart.contrast{--fg:CanvasText;--surface:Canvas;--border:CanvasText;--accent:LinkText;--muted:CanvasText;--focus:Highlight;--selection:Canvas;}
+.flowchart .react-flow{background:transparent!important;--xy-background-color:transparent;--xy-background-color-default:transparent;--xy-edge-stroke:var(--host-border,var(--border));--xy-edge-stroke-default:var(--host-border,var(--border))}
+.flowchart .react-flow__node{border:0;background:transparent}
+.story-card{width:100%;min-width:112px;border:1px solid var(--host-border,var(--border));border-radius:3px;background:var(--host-surface,var(--surface));overflow:hidden;color:var(--host-foreground,var(--fg));box-shadow:0 2px 8px #0002;transition:border-color 120ms ease,box-shadow 120ms ease;position:relative}
+.story-card:hover,.story-card.selected,.story-card:focus-visible{border-color:var(--host-focus,var(--focus));outline:2px solid var(--host-focus,var(--focus));outline-offset:2px;box-shadow:0 0 16px color-mix(in srgb,var(--host-accent,var(--accent)),transparent 40%)}
+.story-card.selected{background:var(--host-selection,var(--selection));color:var(--host-selectionForeground,var(--host-foreground,var(--fg)))}
+.node-image{display:block;width:100%;height:75px;object-fit:cover;user-select:none}
+.node-image.missing{display:flex;align-items:center;justify-content:center;gap:5px;font-size:11px;color:var(--host-muted,var(--muted));background:color-mix(in srgb,var(--host-border,var(--border)),transparent 83%)}
+.card-label{padding:6px 8px;display:flex;flex-direction:column;gap:3px}
+.node-kind{text-transform:uppercase;font-size:10px;letter-spacing:1px;font-weight:600;color:var(--host-accent,var(--accent))}
+.card-label strong{font-weight:600;font-size:12px;line-height:1.25;overflow-wrap:anywhere}
+.unresolved{font-size:10px;color:var(--host-muted,var(--muted))}
+.react-flow__handle{opacity:0!important;pointer-events:none!important}
+.flowchart .react-flow__edge-path{stroke-width:1.6;stroke:var(--host-border,var(--border))}
+.flowchart .unresolved-edge .react-flow__edge-path{stroke-dasharray:4 4}
+.flowchart .react-flow__controls{border:1px solid var(--host-border,var(--border));border-radius:5px;overflow:hidden;box-shadow:none}
+.flowchart .react-flow__controls-button{background:var(--host-surface,var(--surface));color:var(--host-foreground,var(--fg));fill:currentColor;border-color:var(--host-border,var(--border))}
+.flowchart .react-flow__attribution{background:var(--host-surface,var(--surface));color:var(--host-muted,var(--muted))}
+.flowchart .react-flow__attribution a{color:inherit}
+.empty{position:absolute;inset:0;display:grid;place-items:center;padding:24px;color:var(--host-muted,var(--muted))}
+.flowchart[data-reduced=true] *{transition:none!important;animation:none!important}
+@media (prefers-reduced-motion:reduce){.flowchart *{transition:none!important;animation:none!important}}
+
+
+.story-card.event{max-width:142px}
+.story-card.checkpoint{min-width:180px}
+.story-card.checkpoint .node-image{height:88px;clip-path:polygon(7% 0,100% 0,94% 100%,0 100%)}
+.story-card.checkpoint .card-label{padding:10px}
+.story-card.checkpoint .card-label strong{font-size:14px}
+.story-card.group{height:100%;min-height:96px;min-width:220px;border:1px solid var(--host-accent,var(--accent));background:color-mix(in srgb,var(--host-accent,var(--accent)),transparent 94%);box-shadow:none}
+.story-card.group .card-label{align-items:flex-start;padding:14px;opacity:.9}
+.story-card.group .card-label strong{font-size:22px;font-weight:300;color:var(--host-accent,var(--accent))}
+.node-kind i{font-style:normal;font-size:10px;margin-right:5px}
+
+.story-card.authored-width{min-width:0;max-width:none;width:100%}
+.story-card.authored-height{height:100%;min-height:0}

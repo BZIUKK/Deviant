@@ -1,0 +1,12 @@
+<Project Sdk="Microsoft.NET.Sdk">
+  <PropertyGroup><OutputType>Exe</OutputType><TargetFramework>net10.0-windows10.0.19041.0</TargetFramework><WindowsSdkPackageVersion>10.0.19041.57</WindowsSdkPackageVersion><UseWPF>true</UseWPF><PlatformTarget>x64</PlatformTarget><RuntimeIdentifier>win-x64</RuntimeIdentifier></PropertyGroup>
+  <ItemGroup>
+    <PackageReference Include="Microsoft.Web.WebView2" Version="1.0.4314.35" />
+    <Compile Include="../../src/Deviant.Desktop/WelcomeMotionSurface.cs" Link="WelcomeMotionSurface.cs" />
+    <Compile Include="../../src/Deviant.Desktop/WelcomeMotionMath.cs" Link="WelcomeMotionMath.cs" />
+    <Compile Include="../../src/Deviant.Desktop/WelcomeIndexTransition.cs" Link="WelcomeIndexTransition.cs" />
+    <EmbeddedResource Include="../../src/Deviant.Desktop/FlowchartWeb/obj/web/index.html" LogicalName="Flowchart.index.html" />
+    <EmbeddedResource Include="../../src/Deviant.Desktop/FlowchartWeb/obj/web/flowchart.js" LogicalName="Flowchart.flowchart.js" />
+    <EmbeddedResource Include="../../src/Deviant.Desktop/FlowchartWeb/obj/web/flowchart.css" LogicalName="Flowchart.flowchart.css" />
+  </ItemGroup>
+</Project>

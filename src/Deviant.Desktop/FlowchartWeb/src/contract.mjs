@@ -1,0 +1,63 @@
+// A bounded projection for display only. The archive document remains in the native host.
+export const ORIGIN = 'https://deviant-flowchart.invalid';
+export const VERSION = 1;
+export const sides = ['top', 'right', 'bottom', 'left'];
+const token = x => typeof x === 'string' && x.length > 0 && x.length <= 160;
+const text = x => typeof x === 'string' && x.length <= 2048 ? x : null;
+const coord = x => typeof x === 'number' && Number.isFinite(x) && Math.abs(x) <= 1e7;
+const extent = x => typeof x === 'number' && Number.isFinite(x) && x > 0 && x <= 20000;
+const thumb = x => typeof x === 'string' && /^https:\/\/deviant-flowchart\.invalid\/thumb\/[a-f0-9]{64}$/.test(x) ? x : null;
+const color = x => typeof x === 'string' && /^#[0-9a-f]{6}([0-9a-f]{2})?$/i.test(x);
+function graph(message) {
+  if (!token(message.session) || !Array.isArray(message.nodes) || message.nodes.length > 20000 ||
+      !Array.isArray(message.edges) || message.edges.length > 50000) return null;
+  const ids = new Set(), edgeIds = new Set(), nodes = [], edges = [];
+  for (const n of message.nodes) {
+    if (!n || !token(n.id) || ids.has(n.id) || !coord(n.x) || !coord(n.y)) return null;
+    ids.add(n.id);
+    const variant = ['checkpoint','group','event'].includes(n.variant) ? n.variant : 'event';
+    const dimensions = {};
+    if (extent(n.width)) dimensions.width=n.width;
+    if (extent(n.height)) dimensions.height=n.height;
+    if (coord(n.z)) dimensions.zIndex=n.z;
+    nodes.push({ id:n.id, position:{x:n.x,y:n.y}, ...dimensions, type:'story', data:{
+      variant, authoredWidth:extent(n.width), authoredHeight:extent(n.height),
+      label:text(n.label) ?? 'Unresolved title', localized:n.localized === true,
+      kind:text(n.kind) ?? 'Event', image:thumb(n.image), imageExpected:n.imageExpected === true
+    }});
+  }
+  for (const e of message.edges) {
+    if (!e || !token(e.id) || edgeIds.has(e.id) || !ids.has(e.source) || !ids.has(e.target)) return null;
+    edgeIds.add(e.id);
+    const sourceHandle=sides.includes(e.sourceSide) ? 'out-'+e.sourceSide : undefined;
+    const targetHandle=sides.includes(e.targetSide) ? 'in-'+e.targetSide : undefined;
+    edges.push({id:e.id, source:e.source, target:e.target, sourceHandle,targetHandle,
+      type:'smoothstep', data:{anchorResolved:sourceHandle !== undefined && targetHandle !== undefined}});
+  }
+  return {session:message.session,nodes,edges};
+}
+export function parseHostMessage(m) {
+  if (!m || m.version !== VERSION) return null;
+  if (m.type === 'graph') { const g=graph(m); return g ? {type:'graph',...g} : null; }
+  if (m.type === 'appearance') {
+    if (m.theme !== 'light' && m.theme !== 'dark' && m.theme !== 'contrast') return null;
+    // Only named palette values, never arbitrary CSS.
+    const palette = {};
+    for (const key of ['foreground','surface','border','accent','muted','focus','selection','selectionForeground'])
+      if (color(m.palette?.[key])) palette[key] = m.palette[key];
+    return {type:'appearance',theme:m.theme,reducedMotion:m.reducedMotion===true,palette};
+  }
+  return null;
+}
+export const emptyGraph = {session:null,nodes:[],edges:[]};
+export function outbound(type, session, id, rect) {
+  if (type === 'ready') return {version:VERSION,type};
+  if (!token(session) || (id !== null && !token(id))) return null;
+  if (type === 'selection') return {version:VERSION,type,session,id};
+  if (type === 'hover' || type === 'selectedBounds') {
+    if (id === null) return {version:VERSION,type,session,id,rect:null};
+    if (!rect || ![rect.x,rect.y,rect.width,rect.height].every(coord) || rect.width<0 || rect.height<0) return null;
+    return {version:VERSION,type,session,id,rect:{x:rect.x,y:rect.y,width:rect.width,height:rect.height}};
+  }
+  return null;
+}
