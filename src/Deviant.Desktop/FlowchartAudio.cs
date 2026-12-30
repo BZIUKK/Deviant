@@ -64,7 +64,11 @@ internal sealed class FlowchartAudio : IDisposable
         internal void Silence() { lock(gate) Array.Fill(positions,-1); }
         internal int Read(float[] buffer,int offset,int count)
         {
-            Array.Clear(buffer,offset,count);
+            // NAudio's WaveBuffer can expose a byte[] as float[]. Array.Clear
+            // counts runtime array elements (bytes), leaving old samples to
+            // accumulate on every callback. A typed span uses sample units.
+            var output=buffer.AsSpan(offset,count);
+            output.Clear();
             lock(gate)
             {
                 foreach(var (cue,pcm) in samples)
@@ -73,7 +77,17 @@ internal sealed class FlowchartAudio : IDisposable
                     if(cursor<0)continue;
                     int end = cue is Cue.Load or Cue.Variation ? Math.Min(LoadingSamples,pcm.Length) : pcm.Length;
                     int take = Math.Min(count,end-cursor);
-                    for(int i=0;i<take;i++) buffer[offset+i]+=pcm[cursor+i]*volume;
+                    for(int i=0;i<take;i++)
+                    {
+                        float sample=output[i]+pcm[cursor+i]*volume;
+                        if(!float.IsFinite(sample) || MathF.Abs(sample)>1)
+                        {
+                            output.Clear();
+                            Array.Fill(positions,-1);
+                            return count;
+                        }
+                        output[i]=sample;
+                    }
                     cursor = cursor+take>=end ? -1 : cursor+take;
                 }
             }

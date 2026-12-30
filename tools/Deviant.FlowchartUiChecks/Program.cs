@@ -68,6 +68,59 @@ internal static class Program
         public void Dispose()=>Disposals++;
     }
 
+    // Match ChartOutput's actual SampleToWaveProvider boundary, without a device.
+    private sealed class SampleSource(FlowchartAudio.Mix mix) : NAudio.Wave.ISampleProvider
+    {
+        public NAudio.Wave.WaveFormat WaveFormat {get;}=NAudio.Wave.WaveFormat.CreateIeeeFloatWaveFormat(32000,2);
+        public int Read(float[] buffer,int offset,int count)=>mix.Read(buffer,offset,count);
+    }
+
+    private static void CheckOutputBuffers()
+    {
+        const int frames=320, blocks=100, bytes=frames*8;
+        using var mix=new FlowchartAudio.Mix();
+        var provider=new NAudio.Wave.SampleProviders.SampleToWaveProvider(new SampleSource(mix));
+        var tone=new float[frames*2*blocks];
+        for(int i=0;i<tone.Length/2;i++)
+        {
+            tone[2*i]=(float)(.025*Math.Sin(2*Math.PI*500*i/32000));
+            tone[2*i+1]=(float)(.02*Math.Sin(2*Math.PI*800*i/32000));
+        }
+        mix.Add(FlowchartAudio.Cue.Scroll,tone);
+        mix.SetVolume(1);
+        mix.Pan(FlowchartAudio.Cue.Scroll);
+        var reused=new byte[bytes+16];
+        double peak=0,error=0;
+        for(int i=0;i<blocks;i++)
+        {
+            if(provider.Read(reused,0,bytes)!=bytes)throw new InvalidDataException();
+            for(int j=0;j<frames*2;j++)
+            {
+                float v=BitConverter.ToSingle(reused,j*4);
+                peak=Math.Max(peak,Math.Abs(v));
+                error=Math.Max(error,Math.Abs(v-tone[i*frames*2+j]));
+            }
+        }
+        Check(error==0 && peak<.026,$"NAudio reused stereo tone buffer peak={peak:F6}, max sample error={error:F6}");
+        provider.Read(reused,0,bytes);
+        Check(reused.All(x=>x==0),"natural end clears the reused device buffer");
+        Array.Fill(reused,(byte)0x55);
+        mix.Silence();
+        provider.Read(reused,8,bytes);
+        Check(reused.Take(8).Concat(reused.TakeLast(8)).All(x=>x==0x55) &&
+            reused.Skip(8).Take(bytes).All(x=>x==0),"nonzero-offset silence clears exactly the requested bytes");
+        foreach(float invalid in new[]{float.NaN,float.PositiveInfinity,-1.01f})
+        {
+            using var bad=new FlowchartAudio.Mix();
+            bad.Add(FlowchartAudio.Cue.Scroll,[.01f,invalid,.02f,.03f]);
+            bad.SetVolume(1);
+            bad.Pan(FlowchartAudio.Cue.Scroll);
+            var sink=new NAudio.Wave.SampleProviders.SampleToWaveProvider(new SampleSource(bad));
+            sink.Read(reused,0,bytes);
+            Check(reused.Take(bytes).All(x=>x==0),"invalid samples silence the block: "+invalid);
+        }
+    }
+
     // Explicit opt-in only. One pinned index pass, one package, five selected
     // embedded occurrences. No application, audio endpoint, or export path.
     private static async Task CheckActualSoundAsync(string index,string tools)
@@ -107,24 +160,42 @@ internal static class Program
             Check(mix.Clips.Count==5 && mix.Clips.Select(x=>x.Cue).Distinct().Count()==5,
                 "prepared five verified cues: "+string.Join(", ",mix.Clips.Select(x=>$"{x.Cue}={x.Media}")));
             Check(budget.UsedBytes is >0 and <=5171200,$"retained PCM {budget.UsedBytes} B, peak reservations {budget.PeakBytes} B");
-            mix.SetVolume(1);
-            var buffer=new float[6400];
-            void Inspect(string cue)
+            mix.SetVolume(.75f);
+            var provider=new NAudio.Wave.SampleProviders.SampleToWaveProvider(new SampleSource(mix));
+            const int samples=1280*2; // 40 ms stereo, as requested by ChartOutput
+            var reused=new byte[samples*sizeof(float)];
+            void Inspect(string cue,Action begin,int blocks)
             {
-                bool signal=false;
-                for(int i=0;i<20;i++)
+                // Compare a clean float destination against the actual reused
+                // NAudio byte buffer, including the natural tail of each cue.
+                var reference=new float[blocks*samples];
+                mix.Silence();begin();
+                for(int i=0;i<blocks;i++)mix.Read(reference,i*samples,samples);
+                mix.Silence();begin();
+                double peak=0,squares=0,error=0;
+                Array.Fill(reused,(byte)0x55);
+                for(int i=0;i<blocks;i++)
                 {
-                    mix.Read(buffer,0,buffer.Length);
-                    if(buffer.Any(x=>!float.IsFinite(x)))throw new InvalidDataException("Invalid PCM sample");
-                    signal|=buffer.Any(x=>x!=0);
+                    if(provider.Read(reused,0,reused.Length)!=reused.Length)throw new InvalidDataException();
+                    for(int j=0;j<samples;j++)
+                    {
+                        double sample=BitConverter.ToSingle(reused,j*sizeof(float));
+                        if(!double.IsFinite(sample))throw new InvalidDataException("Invalid PCM sample");
+                        peak=Math.Max(peak,Math.Abs(sample));
+                        error=Math.Max(error,Math.Abs(sample-reference[i*samples+j]));
+                        squares+=sample*sample;
+                    }
                 }
-                Check(signal,cue+" has finite nonzero samples in memory");
+                Check(error==0 && peak>0 && peak<1 && reused.All(b=>b==0),
+                    $"{cue} PCM peak={peak:F8} RMS={Math.Sqrt(squares/reference.Length):F8} max error={error:F8}, silent tail");
             }
-            mix.Open();Inspect("opening");mix.Silence();
-            mix.Pan(FlowchartAudio.Cue.Scroll);Inspect("scroll");
-            mix.Pan(FlowchartAudio.Cue.Release);Inspect("release");
-            mix.Silence();mix.Read(buffer,0,buffer.Length);
-            Check(buffer.All(x=>x==0),"silence clears all voices");
+            Inspect("opening",mix.Open,176);
+            Inspect("scroll",()=>mix.Pan(FlowchartAudio.Cue.Scroll),276);
+            Inspect("release",()=>mix.Pan(FlowchartAudio.Cue.Release),51);
+            mix.Open();mix.Pan(FlowchartAudio.Cue.Scroll);
+            provider.Read(reused,0,reused.Length);
+            mix.Silence();provider.Read(reused,0,reused.Length);
+            Check(reused.All(x=>x==0),"silence clears all voices in a previously active NAudio buffer");
         }
         Check(budget.UsedBytes==0,"retirement returned all reserved bytes");
         Deviant.Core.SourceIdentity.EnsureUnchanged(revisions,pinned,index,stamp);
@@ -133,6 +204,7 @@ internal static class Program
 
     private static async Task CheckSoundAsync()
     {
+        CheckOutputBuffers();
         var dir=Directory.CreateTempSubdirectory("Deviant-SoundFixture-");
         var cachePath=Path.Combine(dir.FullName,"cache");
         try
@@ -183,7 +255,7 @@ internal static class Program
         {
             var mix=new FlowchartAudio.Mix();
             foreach(var cue in Enum.GetValues<FlowchartAudio.Cue>())
-                mix.Add(cue,Enumerable.Repeat((float)(1<<(int)cue),FlowchartAudio.Mix.LoadingSamples+8).ToArray());
+                mix.Add(cue,Enumerable.Repeat((1<<(int)cue)/32f,FlowchartAudio.Mix.LoadingSamples+8).ToArray());
             return mix;
         }
         var variants=Enumerable.Range(0,3).Select(i=>FlowchartAudioSource.Select(true,i).ToArray()).ToArray();
@@ -196,17 +268,17 @@ internal static class Program
         var mix=MakeMix();
         using var audio=new FlowchartAudio("A",.5f,true,(_,_)=>Task.FromResult(mix),_=>output,e=>throw e);
         await audio.Preparation;
-        Check(output.Starts==1 && Sample(mix)==3.5f,"opening voices share a start and respect volume");
+        Check(output.Starts==1 && Sample(mix)==3.5f/32,"opening voices share a start and respect volume");
         int tail=FlowchartAudio.Mix.LoadingSamples-2;
         mix.Read(new float[tail],0,tail);
-        Check(Sample(mix)==.5f,"loading stop preserves the direct voice");
+        Check(Sample(mix)==.5f/32,"loading stop preserves the direct voice");
         mix.Read(new float[8],0,8);
         audio.Signal("old","panStart");audio.Signal("A","panEnd");
         Check(Sample(mix)==0,"stale start and unmatched release stay silent");
         audio.Signal("A","panStart");audio.Signal("A","panStart");
-        Check(Sample(mix)==4,"scroll starts without release");
+        Check(Sample(mix)==4f/32,"scroll starts without release");
         audio.Signal("A","panEnd");
-        Check(Sample(mix)==8,"release replaces scroll");
+        Check(Sample(mix)==8f/32,"release replaces scroll");
         audio.Signal("A","panStart");audio.Signal("A","panCancel");audio.Signal("A","panEnd");
         Check(Sample(mix)==0,"canceled drag has no tail");
         audio.Signal("A","panStart");audio.SetVolume(0);
