@@ -13,7 +13,7 @@ internal static class FlowchartProjection
     internal static FlowchartRenderProjection Build(FlowchartMenuDocument current,
         IReadOnlyDictionary<string,string> labels,IReadOnlyDictionary<string,string> imageHashes,string? selectedId=null,string? priorSession=null,IReadOnlySet<string>? imageFailures=null)
     {
-        var placements=FlowchartNativeLayout.Resolve(current);
+        var placements=FlowchartNativeLayout.Resolve(current,labels);
         var positioned=current.Nodes.Where(n=>placements.ContainsKey(n.Id)).ToArray();
         var ids=positioned.Select(n=>n.Id).ToHashSet(StringComparer.Ordinal);
         var nodes=positioned.Select(n=>
@@ -21,10 +21,10 @@ internal static class FlowchartProjection
             var p=placements[n.Id];
             return new
             {
-                id=n.Id,x=p.X,y=p.Y,rawX=p.RawX,rawY=p.RawY,rawZ=p.RawZ,nativeCenterX=p.CenterX,nativeCenterY=p.CenterY,
-                label=Label(n,labels),localized=n.LocalizationKey is null||labels.ContainsKey(n.LocalizationKey),labelOrigin=LabelOrigin(n,labels),
+                id=n.Id,parentId=n.Parent,x=p.X,y=p.Y,rawX=p.RawX,rawY=p.RawY,rawZ=p.RawZ,nativeCenterX=p.CenterX,nativeCenterY=p.CenterY,
+                label=DisplayLabel(current,n,labels),localized=n.LocalizationKey is null||labels.ContainsKey(n.LocalizationKey),labelOrigin=LabelOrigin(n,labels),
                 kind=Friendly(n.Type),variant=n.Type=="checkpoint"?"checkpoint":n.Type=="sandbox"?"group":"event",
-                width=p.Width,height=p.Height,imageExpected=n.ThumbnailStatus!=FlowchartThumbnailStatus.NotApplicable,image=Image(n,imageHashes),imageState=Image(n,imageHashes) is not null?"loaded":n.ThumbnailStatus==FlowchartThumbnailStatus.Exact?(imageFailures?.Contains(n.Id)==true?"failed":"deferred"):"unavailable"
+                width=p.Width,height=p.Height,anchorWidth=p.AnchorWidth,anchorHeight=p.AnchorHeight,imageExpected=n.ThumbnailStatus!=FlowchartThumbnailStatus.NotApplicable,image=Image(n,imageHashes),imageState=Image(n,imageHashes) is not null?"loaded":n.ThumbnailStatus==FlowchartThumbnailStatus.Exact?(imageFailures?.Contains(n.Id)==true?"failed":"deferred"):"unavailable"
             };
         }).ToArray();
         // Unpositioned subchoices have no native canvas coordinate. All exact source links remain
@@ -74,10 +74,20 @@ internal static class FlowchartProjection
     }
     internal static string Label(FlowchartMenuNode node,IReadOnlyDictionary<string,string> labels)
     {
-        if(node.LocalizationKey is { } key&&labels.TryGetValue(key,out string? localized))return localized;
+        if(node.LocalizationKey is { } key&&labels.TryGetValue(key,out string? localized))return FormatDisplayText(localized);
         if(!string.IsNullOrWhiteSpace(node.Label))return Friendly(node.Label);
         if(!string.IsNullOrWhiteSpace(node.Variable))return Friendly(node.Variable);
         return Friendly(node.Type)+" • "+node.Id;
+    }
+    internal static string FormatDisplayText(string value)=>value.Replace("<QD_BR>","\n",StringComparison.Ordinal);
+    internal static string DisplayLabel(FlowchartMenuDocument chart,FlowchartMenuNode node,IReadOnlyDictionary<string,string> labels)
+    {
+        if(node.Type=="choice"&&LabelOrigin(node,labels)=="identifier")
+        {
+            int count=chart.Nodes.Count(n=>n.Parent==node.Id&&n.Type=="subchoice");
+            return count>0?$"Choice ({count} {(count==1?"option":"options")})":"Choice";
+        }
+        return Label(node,labels);
     }
     private static string LabelOrigin(FlowchartMenuNode node,IReadOnlyDictionary<string,string> labels)=>
         node.LocalizationKey is { } key&&labels.ContainsKey(key)?"localized":

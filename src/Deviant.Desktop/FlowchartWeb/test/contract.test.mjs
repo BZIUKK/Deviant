@@ -48,3 +48,23 @@ test('initial viewport favors first connected readable cluster, not isolated roo
  const viewport=initialViewport(nodes,[{source:'a',target:'b'},{source:'b',target:'c'}],740,600);
  assert.equal(viewport.zoom,.9);assert.ok(viewport.x< -400);
 });
+
+import {compactGraph} from '../src/compact.mjs';
+test('compact preserves all IDs and exact story direction, deterministic in cycles and disconnected groups',()=>{
+ const parsed=parseHostMessage({version:1,type:'graph',session:'fixture',nodes:[
+  {id:'a',x:0,y:0},{id:'b',x:100,y:0,parentId:'g'},{id:'c',x:200,y:30,parentId:'g'},
+  {id:'d',x:300,y:20,variant:'checkpoint'},{id:'g',x:110,y:10,variant:'group'},{id:'isolated',x:99,y:99}],
+ edges:[{id:'1',source:'a',target:'b'},{id:'2',source:'b',target:'c'},{id:'3',source:'c',target:'b'},{id:'4',source:'c',target:'d'},{id:'5',source:'d',target:'d'}]});
+ const before=JSON.stringify(parsed), laid=compactGraph(parsed), byId=new Map(laid.nodes.map(n=>[n.id,n]));
+ assert.equal(JSON.stringify(parsed),before);
+ assert.deepEqual(compactGraph(parsed),laid);
+ assert.deepEqual(laid.nodes.map(n=>n.id),parsed.nodes.map(n=>n.id));
+ assert.deepEqual(laid.edges.map(e=>[e.id,e.source,e.target]),parsed.edges.map(e=>[e.id,e.source,e.target]));
+ assert.equal(byId.get('b').position.x,byId.get('c').position.x);
+ assert.ok(byId.get('a').position.x<byId.get('b').position.x&&byId.get('c').position.x<byId.get('d').position.x);
+ assert.equal(byId.get('g').data.memberCount,2);
+ for(let i=0;i<laid.nodes.length;i++)for(let j=i+1;j<laid.nodes.length;j++){
+  const a=laid.nodes[i],b=laid.nodes[j],x=a.position,y=b.position;
+  assert.ok(x.x+a.width<=y.x||y.x+b.width<=x.x||x.y+a.height<=y.y||y.y+b.height<=x.y);
+ }
+});

@@ -20,7 +20,7 @@ function graph(message) {
     const dimensions = {width:extent(n.width)?n.width:variant==='checkpoint'?180:142,height:extent(n.height)?n.height:variant==='checkpoint'?136:62,
       zIndex:variant==='group'?-1:1};
     const node={ id:n.id, position:{x:n.x,y:n.y}, ...dimensions, type:'story', data:{
-      variant,label:text(n.label) ?? n.id, localized:n.localized === true,
+      variant,parentId:token(n.parentId)?n.parentId:null,nativeGeometry:extent(n.anchorWidth)&&extent(n.anchorHeight),anchorWidth:extent(n.anchorWidth)?n.anchorWidth:dimensions.width,anchorHeight:extent(n.anchorHeight)?n.anchorHeight:dimensions.height,label:text(n.label) ?? n.id, localized:n.localized === true,
       labelOrigin:['localized','stored','variable','identifier'].includes(n.labelOrigin)?n.labelOrigin:'identifier',
       kind:text(n.kind) ?? 'Event', image:thumb(n.image), imageExpected:n.imageExpected === true,imageState:['loaded','deferred','failed','unavailable'].includes(n.imageState)?n.imageState:'unavailable'
     }};
@@ -36,7 +36,7 @@ function graph(message) {
     const valid=!!sourceSide&&!!targetSide&&guides!==null&&originOffset!==null&&targetOffset!==null;
     edges.push({id:e.id,source:e.source,target:e.target,sourceHandle,targetHandle,type:'guided',
       data:{anchorResolved:valid,sourceSide,targetSide,guides,originOffset,targetOffset,
-        sourceWidth:sourceNode.width,sourceHeight:sourceNode.height,targetWidth:targetNode.width,targetHeight:targetNode.height}});
+        sourceWidth:sourceNode.data.anchorWidth,sourceHeight:sourceNode.data.anchorHeight,targetWidth:targetNode.data.anchorWidth,targetHeight:targetNode.data.anchorHeight}});
   }
   return {session:message.session,nodes,edges,selectedId:ids.has(message.selectedId)?message.selectedId:null};
 }

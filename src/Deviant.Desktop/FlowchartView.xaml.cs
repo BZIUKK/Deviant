@@ -148,7 +148,7 @@ public partial class FlowchartView : UserControl, IDisposable
         Status.Text=$"{nativePlacements.Count:N0} native placed events, {current.Nodes.Count-positioned:N0} nested choices, {current.Links.Count:N0} authored links. Read only.";if(nativePlacements.Count!=positioned)Status.Text+=$" {positioned-nativePlacements.Count:N0} unresolved positions remain in the source list.";
         if(resolvedLanguage is not null){int required=current.Nodes.Select(n=>n.LocalizationKey).OfType<string>().Distinct(StringComparer.Ordinal).Count();Status.Text+=$" {labels.Count:N0}/{required:N0} localized text keys ({resolvedLanguage}).";}
     }
-    private string NodeLabel(FlowchartMenuNode node)=>FlowchartProjection.Label(node,labels);
+    private string NodeLabel(FlowchartMenuNode node)=>chart is { } current?FlowchartProjection.DisplayLabel(current,node,labels):FlowchartProjection.Label(node,labels);
     private static string Friendly(string name)=>FlowchartProjection.Friendly(name);
     private async Task DecodeCurrentImagesAsync(CancellationToken token)
     {
@@ -226,6 +226,7 @@ public partial class FlowchartView : UserControl, IDisposable
         }
         var details=new StackPanel();
         Add(details,"Event ID",node.Id);Add(details,"Stored position",node.HasAuthoredPosition?$"{node.X}, {node.Y}, {node.Z}":"Nested choice");if(nativePlacements.TryGetValue(node.Id,out var placement))Add(details,"Native resolved center",$"{placement.CenterX}, {placement.CenterY}");
+        if(node.LocalizationKey is { } textKey&&labels.TryGetValue(textKey,out var rawText)&&rawText!=FlowchartProjection.FormatDisplayText(rawText))Add(details,"Raw localized text",rawText);
         Add(details,"Menu",current.MenuName);Add(details,"Character",current.Character);
         int remaining=200;
         AddTree(details,node.Authored,"",ref remaining);foreach(var link in links)AddTree(details,link.Authored,"Connection / ",ref remaining);

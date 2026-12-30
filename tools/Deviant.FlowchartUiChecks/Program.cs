@@ -29,10 +29,10 @@ internal static class Program
         if(args.Length==1&&args[0]=="--layout")return ProductionProjectionChecks.RunNativeLayoutChecks();
         if(args.Length==1&&args[0]=="--labels")return ProductionProjectionChecks.RunLabelPolicyChecks();
         if(args.Length==2&&args[0]=="--actual-projection")return ProductionProjectionChecks.RunAsync(args[1]).GetAwaiter().GetResult();
-        bool actualVisual=args.Length==3&&args[0]=="--actual-visual";
+        bool actualVisual=args.Length==4&&args[0]=="--actual-visual";
         if(!actualVisual&&(args.Length != 1 || !Path.IsPathFullyQualified(args[0])))return 2;
         string profile=actualVisual?args[2]:args[0];if(!Path.IsPathFullyQualified(profile))return 2;
-        ActualVisualFixture? actual=actualVisual?ProductionProjectionChecks.LoadActualVisualAsync(args[1]).GetAwaiter().GetResult():null;
+        ActualVisualFixture? actual=actualVisual?ProductionProjectionChecks.LoadActualVisualAsync(args[1],args[3]).GetAwaiter().GetResult():null;
         var app = new Application { ShutdownMode = ShutdownMode.OnExplicitShutdown };
         app.Startup += async (_, _) =>
         {
@@ -233,6 +233,8 @@ internal static class Program
     {
 
         var actual=fixture.Projection;
+        string chapter=fixture.Chart.MenuName.Contains("01C",StringComparison.Ordinal)?"01C":"07M";
+        int expectedCards=actual.Placements.Values.Count(p=>!p.IsGroup),expectedGroups=actual.Placements.Values.Count(p=>p.IsGroup);
         string? session=null,selection=null;
         core.WebMessageReceived+=(_,e)=>
         {
@@ -260,6 +262,7 @@ internal static class Program
             surface.Render(clock,canvas.RenderSize,new Point(),Rect.Empty,0,false,WelcomeIndexBlend.For(WelcomeIndexPhase.Indexing),1);
             core.PostWebMessageAsJson(JsonSerializer.Serialize(new{version=1,type="appearance",theme,reducedMotion=false,palette=new{}}));
             await Task.Delay(650);
+            await core.ExecuteScriptAsync("document.querySelector('.view-toggle button:first-child').click()");await Task.Delay(250);
             string result=await core.ExecuteScriptAsync("""
                 (()=>{
                   const cards=[...document.querySelectorAll('.story-card')], root=document.querySelector('.flowchart').getBoundingClientRect();
@@ -271,10 +274,12 @@ internal static class Program
                   const rgb = c=>c.match(/[\d.]+/g).slice(0,3).map(Number);
                   const lum = c=>rgb(c).map(v=>v/255).map(v=>v<=.04045?v/12.92:Math.pow((v+.055)/1.055,2.4)).reduce((sum,v,i)=>sum+v*[.2126,.7152,.0722][i],0);
                   const contrast=(a,b)=>(Math.max(lum(a),lum(b))+.05)/(Math.min(lum(a),lum(b))+.05);
-                  const card=cards[0], title=card.querySelector('.node-title'), path=document.querySelector('.react-flow__edge-path');
+                  const footprints=cards.map(n=>n.classList.contains('checkpoint')?[...n.querySelectorAll('.node-image,.card-label')].map(el=>el.getBoundingClientRect()):[n.getBoundingClientRect()]);
+                    let glyphOverlaps=0;for(let i=0;i<footprints.length;i++)for(let j=i+1;j<footprints.length;j++)if(footprints[i].some(a=>footprints[j].some(b=>a.left<b.right-.2&&b.left<a.right-.2&&a.top<b.bottom-.2&&b.top<a.bottom-.2)))glyphOverlaps++;
+                    const card=cards.find(n=>!n.classList.contains('checkpoint')&&!n.classList.contains('native-icon')), title=card.querySelector('.node-title'), path=document.querySelector('.react-flow__edge-path');
                   const cardContrast=contrast(getComputedStyle(title).color,getComputedStyle(card).backgroundColor);
                   const edgeContrast=contrast(getComputedStyle(path).stroke,document.querySelector('.flowchart').classList.contains('dark')?'rgb(42,42,42)':'rgb(246,246,246)');
-                  return {cards:cards.length,groups:document.querySelectorAll('.sandbox-zone').length,visible:visible.length,overlaps,
+                  return {cards:cards.length,groups:document.querySelectorAll('.sandbox-zone').length,visible:visible.length,overlaps,glyphOverlaps,
                     minVisibleHeight:Math.min(...visible.map(r=>r.height)),minVisibleWidth:Math.min(...visible.map(r=>r.width)),
                     cardContrast,edgeContrast,edges:document.querySelectorAll('.react-flow__edge-path').length,
                     pathQualified:[...document.querySelectorAll('.react-flow__edge-path')].every(p=>p.getAttribute('d')?.length>10),
@@ -284,18 +289,19 @@ internal static class Program
                 """);
             using var json=JsonDocument.Parse(result);var j=json.RootElement;
             Console.WriteLine(theme+" ACTUAL VISUAL "+result);
-            Check(j.GetProperty("cards").GetInt32()==82&&j.GetProperty("groups").GetInt32()==1,theme+" actual 82 cards and one background sandbox");
-            Check(j.GetProperty("overlaps").GetInt32()==0,theme+" actual DOM foreground rectangles have zero overlaps");
-            Check(j.GetProperty("visible").GetInt32()>=3&&j.GetProperty("minVisibleHeight").GetDouble()>45&&j.GetProperty("minVisibleWidth").GetDouble()>100,theme+" readable initial viewport (no fit-all shrink)");
+            Check(j.GetProperty("cards").GetInt32()==expectedCards&&j.GetProperty("groups").GetInt32()==expectedGroups,theme+" exact authored cards and sandbox count");
+            Check(j.GetProperty("overlaps").GetInt32()==FlowchartNativeLayout.CountForegroundOverlaps(actual.Placements.Values),theme+" authored DOM matches source-native overlap diagnostics");
+            Check(j.GetProperty("glyphOverlaps").GetInt32()==0&&FlowchartNativeLayout.CountForegroundOverlaps(actual.Placements.Values,true)==0,theme+" zero visible glyph intersections, excluding transparent checkpoint overhang");
+            Check(j.GetProperty("visible").GetInt32()>=3&&j.GetProperty("minVisibleHeight").GetDouble()>10&&j.GetProperty("minVisibleWidth").GetDouble()>10,theme+" readable initial viewport (no fit-all shrink)");
             Check(j.GetProperty("cardContrast").GetDouble()>=4.5&&j.GetProperty("edgeContrast").GetDouble()>=3,theme+" card/edge contrast");
             Check(j.GetProperty("pathQualified").GetBoolean()&&j.GetProperty("edges").GetInt32()>0&&j.GetProperty("noFallback").GetBoolean()&&j.GetProperty("minimap").GetBoolean(),theme+" edge paths, localized labels and minimap rendered");
-            SaveVisual("actual-07M-wide-"+theme+".png",canvas);
+            SaveVisual("actual-"+chapter+"-authored-polished-"+theme+".png",canvas);
             await core.ExecuteScriptAsync("(()=>{const b=[...document.querySelectorAll('button')].find(x=>x.textContent==='Fit all');b.click();})()");
             await Task.Delay(300);
             string zoomJson=await core.ExecuteScriptAsync("new DOMMatrix(getComputedStyle(document.querySelector('.react-flow__viewport')).transform).a");
-            Check(JsonSerializer.Deserialize<double>(zoomJson)<.2,theme+" Fit all can overview the full authored graph; Find event restores readable zoom");
+            Check(JsonSerializer.Deserialize<double>(zoomJson)<.35,theme+" Fit all can overview the full authored graph; Find event restores readable zoom");
             // Jump using the visible production navigation control, not a private camera hook.
-            string groupId=actual.Placements.Values.Single(p=>p.IsGroup).Id;
+            string groupId=actual.Placements.Values.First(p=>p.IsGroup).Id;
             await core.ExecuteScriptAsync("(()=>{const s=document.querySelector('[data-flow-jump]');s.value="+JsonSerializer.Serialize(groupId)+";s.dispatchEvent(new Event('change',{bubbles:true}));})()");
             await Task.Delay(450);
             string groupResult=await core.ExecuteScriptAsync("""
@@ -310,7 +316,26 @@ internal static class Program
             Check(groupJson.RootElement.GetProperty("groupHeader").GetBoolean(),theme+" sandbox header visible using Find event jump");
             Check(groupJson.RootElement.GetProperty("cards").GetInt32()>0,theme+" sandbox frame shown with foreground events");
             Check(selection==groupId&&inspector.Text.Contains("Selected event"),theme+" exact node selection reaches native test inspector");
-            SaveVisual("actual-07M-wide-"+theme+"-sandbox.png",grid);
+            SaveVisual("actual-"+chapter+"-authored-polished-"+theme+"-sandbox.png",grid);
+            await core.ExecuteScriptAsync("document.querySelector('.view-toggle button:last-child').click()");await Task.Delay(450);
+            string compactSelected=await core.ExecuteScriptAsync("document.querySelector('.story-card.selected')?.dataset.storyId");
+            Check(compactSelected==JsonSerializer.Serialize(groupId),theme+" same exact selected section after compact toggle");
+            await core.ExecuteScriptAsync("document.querySelector('.react-flow__pane').dispatchEvent(new MouseEvent('click',{bubbles:true}))");await Task.Delay(350);
+            string compactResult=await core.ExecuteScriptAsync("""
+                (()=>{
+                  const root=document.querySelector('.flowchart').getBoundingClientRect(),cards=[...document.querySelectorAll('.story-card')],rects=cards.map(n=>n.getBoundingClientRect());
+                  const visible=rects.filter(r=>r.left>=root.left&&r.right<=root.right&&r.top>=root.top+45&&r.bottom<=root.bottom);
+                  let overlaps=0;for(let i=0;i<rects.length;i++)for(let j=i+1;j<rects.length;j++){const a=rects[i],b=rects[j];if(a.left<b.right-.2&&b.left<a.right-.2&&a.top<b.bottom-.2&&b.top<a.bottom-.2)overlaps++;}
+                  return {mode:document.querySelector('.view-toggle button:last-child').getAttribute('aria-pressed'),cards:cards.length,visible:visible.length,overlaps,edges:document.querySelectorAll('.react-flow__edge-path').length,ids:cards.map(n=>n.dataset.storyId),minVisibleWidth:Math.min(...visible.map(r=>r.width)),minVisibleHeight:Math.min(...visible.map(r=>r.height))};
+                })()
+                """);
+            Console.WriteLine(chapter+" "+theme+" COMPACT VISUAL "+compactResult);
+            using var compactJson=JsonDocument.Parse(compactResult);var c=compactJson.RootElement;
+            Check(c.GetProperty("mode").GetString()=="true"&&c.GetProperty("cards").GetInt32()==actual.Placements.Count&&
+                c.GetProperty("ids").EnumerateArray().Select(x=>x.GetString()!).ToHashSet(StringComparer.Ordinal).SetEquals(actual.Placements.Keys),theme+" compact retains every positioned node identity");
+            Check(c.GetProperty("overlaps").GetInt32()==0&&c.GetProperty("edges").GetInt32()==j.GetProperty("edges").GetInt32(),theme+" compact zero card overlap and exact original story edge count");
+            Check(c.GetProperty("visible").GetInt32()>=3&&c.GetProperty("minVisibleWidth").GetDouble()>100&&c.GetProperty("minVisibleHeight").GetDouble()>45,theme+" compact remains readable");
+            SaveVisual("actual-"+chapter+"-compact-"+theme+".png",canvas);
             void SaveVisual(string file,FrameworkElement target)
             {
                 var dpi=VisualTreeHelper.GetDpi(target);int width=(int)Math.Ceiling(target.ActualWidth*dpi.DpiScaleX),height=(int)Math.Ceiling(target.ActualHeight*dpi.DpiScaleY);

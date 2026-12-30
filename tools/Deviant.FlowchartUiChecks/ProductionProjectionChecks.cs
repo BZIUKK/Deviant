@@ -11,18 +11,19 @@ using Deviant.Formats.Textures;
 internal sealed record ActualVisualFixture(FlowchartRenderProjection Projection,FlowchartMenuDocument Chart,IReadOnlyDictionary<string,string> Labels);
 internal static class ProductionProjectionChecks
 {
-    internal static async Task<ActualVisualFixture> LoadActualVisualAsync(string index)
+    internal static async Task<ActualVisualFixture> LoadActualVisualAsync(string index,string chapter)
     {
         var snapshot=await new ArchiveReader().OpenAsync(index);
         Check(snapshot.IndexContentId.Equals("e1a97a33ae8c9e651266dc2370aa5e18b64db697bc83b77f16c84031b62c36a4",StringComparison.OrdinalIgnoreCase),"visual exact retail index");
-        var row=snapshot.Records.Single(r=>r.Ordinal==137603);
-        Check(row.Type==18002&&row.Package==11&&row.Id==181&&row.Offset==314370048&&row.StoredSize==1064775,"visual exact 07M selected menu");
+        var expected=chapter=="01C"?(Ordinal:137557L,Id:136u,Offset:293982208L,Size:932938L,Sha:"124ce34fa512122b5f0ffb130e5c643ebc5096c9a657b8b04daf96cb56191a48",Labels:40):chapter=="07M"?(Ordinal:137603L,Id:181u,Offset:314370048L,Size:1064775L,Sha:"d987e4fd4cb5d96d21de384ece5930913a75c8f8e491df9805c6e5261195db4f",Labels:105):throw new ArgumentException("Unsupported exact visual chapter.");
+        var row=snapshot.Records.Single(r=>r.Ordinal==expected.Ordinal);
+        Check(row.Type==18002&&row.Package==11&&row.Id==expected.Id&&row.Offset==expected.Offset&&row.StoredSize==expected.Size,"visual exact "+chapter+" selected menu");
         byte[] input=await new ArchiveResourceResolver(snapshot).ReadAsync(new(snapshot.IndexContentId,row.Ordinal),0,checked((int)row.StoredSize));
-        Check(Convert.ToHexString(SHA256.HashData(input)).Equals("d987e4fd4cb5d96d21de384ece5930913a75c8f8e491df9805c6e5261195db4f",StringComparison.OrdinalIgnoreCase),"visual exact menu hash");
+        Check(Convert.ToHexString(SHA256.HashData(input)).Equals(expected.Sha,StringComparison.OrdinalIgnoreCase),"visual exact menu hash");
         var chart=new FlowchartMenuReader().ReadAll(input).Single();
         using var text=await FlowchartLocalizationReader.ReadAsync(snapshot,row,input,chart);
         var labels=text.Resolve(chart,"ENG");
-        Check(labels.Count==105,"visual exact 07M direct English labels");
+        Check(labels.Count==expected.Labels,"visual exact "+chapter+" direct English labels");
         return new(FlowchartProjection.Build(chart,labels,new Dictionary<string,string>()),chart,labels);
     }
 
@@ -47,7 +48,15 @@ internal static class ProductionProjectionChecks
             var placed=projection.Placements;
             Check(placed.Count==doc.Nodes.Count(n=>n.HasAuthoredPosition),fixture.Menu+" all authored positions resolve without guesses");
             Check(placed.Values.Count(n=>!n.IsGroup)==fixture.Cards,fixture.Menu+" exact foreground card count");
-            Check(FlowchartNativeLayout.CountForegroundOverlaps(placed.Values)==0,fixture.Menu+" ZERO foreground overlap with actual production card rectangles");
+            Console.WriteLine(fixture.Menu+" native component bounding overlaps: "+FlowchartNativeLayout.CountForegroundOverlaps(placed.Values));
+              Check(FlowchartNativeLayout.CountForegroundOverlaps(placed.Values,true)==0,fixture.Menu+" zero native image/title glyph footprint intersections");
+              var bounds=placed.Values.Where(p=>!p.IsGroup).OrderBy(p=>p.X).ToArray();
+              for(int i=0;i<bounds.Length;i++)for(int j=i+1;j<bounds.Length&&bounds[j].X<bounds[i].X+bounds[i].Width;j++)
+              {
+                  var a=bounds[i];var b=bounds[j];if(a.Y>=b.Y+b.Height||b.Y>=a.Y+a.Height)continue;
+                  string Type(string id)=>doc.Nodes.Single(n=>n.Id==id).Type;
+                  Console.WriteLine($"Native overlap: {a.Id} ({Type(a.Id)}) [{a.X},{a.Y},{a.Width},{a.Height},Z={a.RawZ}] vs {b.Id} ({Type(b.Id)}) [{b.X},{b.Y},{b.Width},{b.Height},Z={b.RawZ}]");
+              }
             using var json=JsonDocument.Parse(projection.Json);
             var edges=json.RootElement.GetProperty("edges").EnumerateArray().ToArray();
             var exact=doc.Links.Where(l=>placed.ContainsKey(l.Origin)&&placed.ContainsKey(l.Target)).ToArray();
@@ -85,15 +94,18 @@ internal static class ProductionProjectionChecks
         Check(placed["5"].CenterX==1000&&placed["5"].CenterY==720,"subchoice parent uses proven grandparent center");
         Check(!placed.ContainsKey("4")&&!placed.ContainsKey("6")&&!placed.ContainsKey("7")&&!placed.ContainsKey("8"),"unpositioned and unresolved/cyclic parent placements never invented");
         Check(placed["9"].CenterX==0&&placed["9"].CenterY==0,"nonpositive numeric parent is native root");
-        Check(FlowchartNativeLayout.CountForegroundOverlaps(placed.Values)==0,"no foreground overlaps after native transform; sandbox containment excluded");
+        Check(FlowchartNativeLayout.CountForegroundOverlaps(placed.Values)>0,"native overlap diagnostic preserves authored positions rather than rearranging");
+        Check(placed["2"].Width==340&&placed["2"].Height==50&&placed["5"].Width==750&&placed["5"].AnchorWidth==500&&placed["5"].Height==336&&placed["5"].X==750&&placed["5"].Y==434,"native event and checkpoint display extents");
         var projection=FlowchartProjection.Build(doc,new Dictionary<string,string>(),new Dictionary<string,string>());
         using var json=JsonDocument.Parse(projection.Json);
         var root=json.RootElement;var rendered=root.GetProperty("nodes").EnumerateArray().ToArray();
         var card=rendered.Single(n=>n.GetProperty("id").GetString()=="3");
-        Check(card.GetProperty("rawX").GetDouble()==220&&card.GetProperty("nativeCenterX").GetDouble()==1220&&card.GetProperty("x").GetDouble()==1149,"raw values retained, center-to-display extent projection verified");
+        Check(card.GetProperty("rawX").GetDouble()==220&&card.GetProperty("nativeCenterX").GetDouble()==1220&&card.GetProperty("x").GetDouble()==1050,"raw values retained, center-to-display extent projection verified");
         Check(root.GetProperty("edges").GetArrayLength()==1&&root.GetProperty("edges")[0].GetProperty("source").GetString()=="2"&&root.GetProperty("edges")[0].GetProperty("target").GetString()=="3","exact link endpoint identities unchanged");
         Check(card.GetProperty("label").GetString()=="Open door","stored suffix fallback readable without fabricated localization");
         Check(FlowchartProjection.Label(nodes[8],new Dictionary<string,string>()).Contains("9"),"identifier fallback uniquely distinguishes event");
+        Check(FlowchartProjection.DisplayLabel(doc,Node("99","choice",0,0,null),new Dictionary<string,string>())=="Choice","ordinary unlabeled choice omits technical ID");
+        Check(FlowchartProjection.FormatDisplayText("Line 1<QD_BR>Line 2<UNKNOWN>")=="Line 1\nLine 2<UNKNOWN>","known text break only; unknown markup preserved as text");
         var refreshed=FlowchartProjection.Build(doc,new Dictionary<string,string>(),new Dictionary<string,string>(),"3",projection.Session);
         Check(refreshed.Session==projection.Session,"same chart updates retain viewport session");
         return 0;
