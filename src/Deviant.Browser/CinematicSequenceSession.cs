@@ -40,8 +40,37 @@ public sealed class CinematicSequenceRequest
     }
 }
 
-/// <summary>Two or three isolated authored character poses within one exact common action interval; not scene placement.</summary>
-public sealed partial class CinematicSequenceSession : IDisposable
+/// <summary>Borrowed model for one isolated preview tile. The source outlives the window.</summary>
+public sealed record CutscenePreviewActor(string Label,RenderAssetSnapshot Model);
+
+public interface ICutscenePreviewFrame : IDisposable
+{
+    double TimelineSeconds {get;}
+    IReadOnlyList<float> SourceSeconds {get;}
+    IReadOnlyList<CinematicSequenceSession.SlotFrame?> Slots {get;}
+    IReadOnlyList<string?> UnavailableReasons {get;}
+    CinematicTimelinePreview.StoredFrame? Stored {get;}
+}
+
+/// <summary>One shared clock with fixed actors. Each caller-owned frame has one slot per actor.</summary>
+public interface ICutscenePreviewSource
+{
+    string Name {get;}
+    IReadOnlyList<CutscenePreviewActor> PreviewActors {get;}
+    double Start {get;}
+    double End {get;}
+    double KnownStart {get;}
+    double KnownEnd {get;}
+    double KnownDuration=>KnownEnd-KnownStart;
+    bool HasStoredClock {get;}
+    int UnspecifiedEnds {get;}
+    int OmittedStoredRoles {get;}
+    bool HasExperimentalOverlapCandidate {get;}
+    Task<ICutscenePreviewFrame> SamplePreviewAsync(double elapsed,bool experimental,bool inPlace,CancellationToken token);
+}
+
+/// <summary>Isolated authored character poses within one exact common action interval.</summary>
+public sealed partial class CinematicSequenceSession : IDisposable,ICutscenePreviewSource
 {
     public sealed class Actor : IDisposable
     {
@@ -90,7 +119,7 @@ public sealed partial class CinematicSequenceSession : IDisposable
     }
     public sealed record SlotFrame(int ActionIndex,float SourceSeconds,ModelAnimationFrame Pose,ResourceIdentity Clip)
     {public IReadOnlyList<NativeAnimationRigBinding.ExperimentalSourceReceipt>? ExperimentalSources {get;init;}}
-    public sealed class Frame : IDisposable
+    public sealed class Frame : ICutscenePreviewFrame
     {
         public double TimelineSeconds {get;}
         public IReadOnlyList<float> SourceSeconds {get;}
@@ -125,6 +154,11 @@ public sealed partial class CinematicSequenceSession : IDisposable
     public IReadOnlyList<CoverageInterval> Coverage {get;}
     public IReadOnlyList<RoleCoverageInterval> RoleCoverage {get;}
     public IReadOnlyList<Actor> Actors {get;}
+    IReadOnlyList<CutscenePreviewActor> ICutscenePreviewSource.PreviewActors=>
+        Array.AsReadOnly(Actors.Select(a=>new CutscenePreviewActor(a.Label,a.Model)).ToArray());
+    async Task<ICutscenePreviewFrame> ICutscenePreviewSource.SamplePreviewAsync(double elapsed,bool experimental,bool inPlace,CancellationToken token)=>
+        experimental?await SampleExperimentalStoredClockAsync(elapsed,token,inPlace:inPlace).ConfigureAwait(false)
+                    :await SampleStoredClockAsync(elapsed,token,inPlace).ConfigureAwait(false);
     public string Name {get;}
     public int OmittedStoredRoles {get;private set;}
     public double Start {get;}

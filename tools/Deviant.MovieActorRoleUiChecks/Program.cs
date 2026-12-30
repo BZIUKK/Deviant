@@ -19,6 +19,11 @@ using Deviant.Export.Models;
 using Matrix4x4 = System.Numerics.Matrix4x4;
 using Vector3 = System.Numerics.Vector3;
 using OverlayPose = Deviant.Browser.NativeAnimationRigBinding.ExperimentalReferenceOverlay;
+using Slot = Deviant.Browser.CinematicSequenceSession.SlotFrame;
+using System.Runtime.InteropServices;
+using System.Windows.Interop;
+using D3D = SharpDX.Direct3D11;
+using DXGI = SharpDX.DXGI;
 class Program
 {
  const System.Reflection.BindingFlags FrameMethods=System.Reflection.BindingFlags.Static|System.Reflection.BindingFlags.NonPublic;
@@ -40,8 +45,10 @@ class Program
 
  static async Task CheckFunFairStoredRootAsync(string[] args)
  {
+    bool gpu=args is [_, "--funfair-stored-root-gpu", "b1873f4779df8e91e5e0dcbe5dbf0fab27d45811928a2e5c6b793b60210ee717",
+        "0fb38bad8fba235b1cadc9cb5054d660d271efa5fb9fd1dbe8800be04d2434eb"];
     bool plan=args is [_, "--funfair-stored-root", "--metadata"];
-    if(!plan && (args is not [_, "--funfair-stored-root", {Length:64}, {Length:64}] ||
+    if(!plan && !gpu && (args is not [_, "--funfair-stored-root", {Length:64}, {Length:64}] ||
         args.Skip(2).Any(hash=>!hash.All(Uri.IsHexDigit))))
         throw new ArgumentException("Use <index> --funfair-stored-root --metadata, then replace --metadata with both reviewed mesh digests.");
     RootActor[] actors=[
@@ -104,7 +111,10 @@ class Program
         var doc=new MovieTimelineReader().DecodePrefix(4288,script,16919,60241,token);
         if(!doc.Complete||doc.Actions.Count!=86||doc.ListEnd!=60241||doc.ListSha256!="4983157d7a07eec34cedf84a10d2a209addd108df5a80c47503527d3d1a69dd6")
             throw new InvalidDataException("FunFair list differs.");
-        for(int i=0;i<actors.Length;i++)
+        // Keep the first actor's leases alive only for a simultaneous two-tile GPU proof.
+        await ReadActor(0,null);
+        if(!gpu)await ReadActor(1,null);
+        async Task ReadActor(int i,PreviewTile? firstTile)
         {
             var p=actors[i];token.ThrowIfCancellationRequested();
             foreach(var (first,second) in p.Pairs)
@@ -160,10 +170,18 @@ class Program
             string description=FormattableString.Invariant($"{p.Name} LOD={lod.LodOrdinal} member={selection.MeshIdentity.MemberPath} group={selection.GroupIndex} parts={parts.Count} skinParts={parts.Count(x=>x.TopologySelector!=0)} vertices={parts.Sum(x=>(long)x.VertexCount)} offset={offset} stored={stored} decoded={decoded} extraReads={extra}");
             string digest=RootHash(System.Text.Encoding.UTF8.GetBytes($"{description}|{p.DirectoryHash}|{RootHash(frame.RawPayload.Span)}"));
             Console.WriteLine($"{description} digest={digest} readsSoFar={read}");
-            if(plan)continue;
+            if(plan)return;
             if(digest!=args[i+2]||extra>limit-read)throw new InvalidDataException("Reviewed mesh digest or available read allowance differs.");
-            witnesses+=await ProveActorAsync(p,doc.Actions,container,rig,selection,data,catalog,budget,token);
+            int count=await ProveActorAsync(p,doc.Actions,container,rig,selection,data,catalog,budget,token,gpu?UseTile:null);
+            witnesses+=count;
             rig.EnsureUnchanged();container.EnsureUnchanged();
+            async Task UseTile(PreviewTile tile)
+            {
+                if(firstTile is null){await ReadActor(1,tile);return;}
+                long before=read;
+                await CheckWindowGpuAsync(new DirectedSource([firstTile,tile]),budget,token);
+                if(read!=before)throw new Exception("Unexpected archive reads during viewport playback.");
+            }
         }
         token.ThrowIfCancellationRequested();
     }
@@ -176,7 +194,7 @@ class Program
 
  static async Task<int> ProveActorAsync(RootActor actor,IReadOnlyList<MovieTimelineAction> actions,NativeContainerLease container,
     NativeSkeletonBindingSession.NativeSkeletonBindingLease lease,NativeModelSelection selection,NativeMeshDataDocument data,
-    ResourceIdentity catalog,AssetMemoryBudget budget,CancellationToken token)
+    ResourceIdentity catalog,AssetMemoryBudget budget,CancellationToken token,Func<PreviewTile,Task>? useTile)
  {
     var source=container.Snapshot;var revision=container.Revision;var rig=lease.Binding!;var body=lease.NodeArray!;
     Task<NativeInlineAnimationClipSession> Clip(RootClip clip)=>NativeInlineAnimationClipSession.OpenAsync(source,
@@ -262,6 +280,7 @@ class Program
     }
     foreach(var (first,second) in actor.Pairs)
     {
+        if(useTile!=null&&first is not (66 or 67))continue;
         var left=actions.Single(x=>x.Index==first);var right=actions.Single(x=>x.Index==second);
         NativeAnimationRigBinding.ExperimentalTimedSource Input(NativeInlineAnimationClipSession clip,MovieTimelineAction action)=>
             new(NativeAnimationRigBinding.ProjectSparseCompactSource(audit,rig,clip,action.AnimationPlaybackProfile,revision,token)
@@ -323,6 +342,24 @@ class Program
         },best,token);
         if(full&&witness.Owner!=Matrix4x4.Identity&&changed==prior)throw new Exception("Nonidentity owner did not displace any overlay vertex.");
         Console.WriteLine($"{actor.Name} pair {first}/{second}: hidden playback changed={changed-prior}, default/off, reverse and cancelled seek passed.");
+        if(useTile!=null)
+        {
+            if(!full||!varies||changed==prior)throw new Exception("No moving fully skinned actor.");
+            using var snapshot=NeutralSnapshot(mesh,revision,budget,[..container.SourceExtents,gpu.PhysicalExtent]);
+            Slot Prepare(double elapsed,bool inPlace,CancellationToken ct)
+            {
+                var (pose,owner,seconds)=Sample(elapsed,ct);
+                var result=OverlayFrame(geometry,skeleton,strict,keys,pose,budget,ct,inPlace);
+                try
+                {
+                    Verify(result,pose.LocalMatrices,owner,inPlace);
+                    ct.ThrowIfCancellationRequested();
+                    return new Slot(first,seconds,result,a.Identity){ExperimentalSources=pose.Sources};
+                }
+                catch{result.Dispose();throw;}
+            }
+            await useTile(new(new(actor.Name,snapshot),seg.TimelineStart,seg.TimelineEnd,Prepare));
+        }
     }
     a.EnsureUnchanged();b.EnsureUnchanged();lease.EnsureUnchanged();container.EnsureUnchanged();
     Console.WriteLine($"{actor.Name}: nonidentity samples={nonidentity}, checked vertices={compared}, changed={changed}, moving frames={witnesses}.");
@@ -379,7 +416,349 @@ class Program
     if(!cancelled)throw new Exception("Late moving pose survived switch-off.");
  }
 
- static void CheckStoredRootMotion()
+
+ static RenderAssetSnapshot NeutralSnapshot(RenderMesh mesh,SourceRevision revision,AssetMemoryBudget budget,IReadOnlyList<SourceExtent> extents)
+ {
+    var bounds=PoseBounds(mesh.Geometry.Primitives);
+    var occurrence=new RenderOccurrence("model-local/"+mesh.Key,mesh.Identity,mesh.Identity,"Isolated",mesh.Key,Matrix4x4.Identity,bounds,[])
+        {PlacementOrigin=RenderPlacementOrigin.ModelLocal,ModelPlacement=new(mesh.Identity,mesh.GroupIndex),SourceVisibilityKnown=false};
+    return new(revision,new Dictionary<string,RenderMesh>{{mesh.Key,mesh}},[occurrence],new Dictionary<ResourceIdentity,RenderMaterial>(),
+        bounds,[],[],new(0,0,0,mesh.Geometry.Primitives.Count,1,0),extents,budget);
+ }
+ static GeometryBounds PoseBounds(IEnumerable<MeshPrimitive> primitives)
+ {
+    Vector3 lo=new(float.PositiveInfinity),hi=new(float.NegativeInfinity);
+    foreach(var part in primitives)foreach(var v in part.Positions){lo=Vector3.Min(lo,v);hi=Vector3.Max(hi,v);}
+    return new(lo,hi);
+ }
+ sealed record PreviewTile(CutscenePreviewActor Actor,double Start,double End,Func<double,bool,CancellationToken,Slot> Prepare);
+ sealed class DirectedFrame(double time,Slot?[] slots):ICutscenePreviewFrame
+ {
+    public double TimelineSeconds=>time;
+    public IReadOnlyList<Slot?> Slots=>slots;
+    public IReadOnlyList<float> SourceSeconds {get;}=slots.OfType<Slot>().Select(s=>s.SourceSeconds).ToArray();
+    public IReadOnlyList<string?> UnavailableReasons {get;}=slots.Select(s=>s==null?"Overlapping stored actions.":null).ToArray();
+    public CinematicTimelinePreview.StoredFrame? Stored=>null;
+    public void Dispose(){foreach(var slot in slots)slot?.Pose.Dispose();}
+ }
+ sealed class DirectedSource:ICutscenePreviewSource
+ {
+    readonly PreviewTile[] tiles;
+    public string Name=>"Isolated stored overlap";
+    public IReadOnlyList<CutscenePreviewActor> PreviewActors {get;}
+    public double Start=>tiles[0].Start;
+    public double End=>tiles[0].End;
+    public double KnownStart=>Start;
+    public double KnownEnd=>End;
+    public bool HasStoredClock=>true;
+    public int UnspecifiedEnds=>0;
+    public int OmittedStoredRoles=>0;
+    public bool HasExperimentalOverlapCandidate=>true;
+    public DirectedSource(PreviewTile[] tiles)
+    {
+        this.tiles=tiles;
+        if(tiles.Length!=2||End<=Start||tiles.Any(t=>t.Start!=Start||t.End!=End))throw new Exception("Expected one common stored overlap.");
+        PreviewActors=Array.AsReadOnly(tiles.Select(t=>t.Actor).ToArray());
+    }
+    public Func<CancellationToken,Task>? BeforeReturn;
+    public async Task<ICutscenePreviewFrame> SamplePreviewAsync(double elapsed,bool experimental,bool inPlace,CancellationToken token)
+    {
+        token.ThrowIfCancellationRequested();
+        if(!double.IsFinite(elapsed)||elapsed<0||elapsed>End-Start)throw new ArgumentOutOfRangeException(nameof(elapsed));
+        var slots=new Slot?[tiles.Length];
+        try
+        {
+            if(experimental&&elapsed<End-Start)
+                for(int i=0;i<tiles.Length;i++)slots[i]=tiles[i].Prepare(elapsed,inPlace,token);
+            if(Interlocked.Exchange(ref BeforeReturn,null) is {} pause)await pause(token).ConfigureAwait(false);
+            token.ThrowIfCancellationRequested();
+            return new DirectedFrame(Start+elapsed,slots);
+        }
+        catch{foreach(var slot in slots)slot?.Pose.Dispose();throw;}
+    }
+ }
+ static async Task CancelMovingSeekAsync(CutsceneSequencePreviewWindow window,DirectedSource source,CancellationToken token)
+ {
+    var entered=new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+    var release=new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+    bool cancelled=false;
+    source.BeforeReturn=async ct=>{entered.TrySetResult();await release.Task.WaitAsync(token);cancelled=ct.IsCancellationRequested;};
+    var old=window.PublishedSequence;
+    double t=(source.End-source.Start)*.25;
+    var backward=window.SeekAsync(t);
+    try
+    {
+        await entered.Task.WaitAsync(TimeSpan.FromSeconds(5),token);
+        if(!window.PublicationPending||!window.ActorTilesBlank||window.PublishedRootMotionSources.Count!=0)
+            throw new Exception("Partially prepared pair was visible.");
+        var reset=window.SetStoredRootMotionAsync(false);
+        release.TrySetResult();await Task.WhenAll(backward,reset).WaitAsync(token);
+    }
+    finally{release.TrySetResult();}
+    if(!cancelled||window.PublishedSequence!=old+1||window.PublicationPending||window.PublishedTimelineSeconds!=source.Start+t||
+       window.PublishedRootMotionSources.Any(x=>x!=null)||window.PublishedExperimentalSources.Any(x=>x?.Count!=2)||
+       window.TileIsBlank(0)||window.TileIsBlank(1))throw new Exception("Late frame survived switch-off.");
+ }
+ static async Task CheckSyntheticWindowAsync(DirectedSource source)
+ {
+    using var deadline=new CancellationTokenSource(TimeSpan.FromSeconds(15));
+    var uploads=new List<(int Tile,ulong Serial,Vector3 Vertex)>();int loads=0;
+    await using var window=new CutsceneSequencePreviewWindow(source,null,deadline.Token,
+        (i,s,ct)=>{ct.ThrowIfCancellationRequested();if(!ReferenceEquals(s,source.PreviewActors[i].Model))throw new Exception("Wrong model.");loads++;return Task.CompletedTask;},
+        (i,p,ct)=>{ct.ThrowIfCancellationRequested();uploads.Add((i,p.Sequence,p.Primitives["a"].Positions[0]));return Task.FromResult(true);});
+    await window.InitializeAsync();
+    if(window.IsVisible||loads!=2||uploads.Count!=0||!window.ActorTilesBlank||window.StoredRootMotionCheckBox.IsChecked!=false||
+        window.CoverageCheckButton.IsEnabled||window.CoverageCheckButton.Visibility!=Visibility.Collapsed)
+        throw new Exception("Preview adapter default/coverage changed.");
+    void Check(Vector3 expected,bool moving)
+    {
+        var last=uploads.Where(x=>x.Serial==window.PublishedSequence).ToArray();
+        if(window.PublicationPending||last.Length!=2||last.Select(x=>x.Tile).Distinct().Count()!=2||
+            last.Any(x=>x.Vertex!=expected)||window.PublishedRootMotionSources.Any(id=>moving?id?.Ordinal!=4:id!=null))
+            throw new Exception("Mixed adapter frame or incorrect root.");
+    }
+    await window.SetExperimentalOverlapAsync(true);Check(new(3,3,0),false);
+    var previous=window.PublishedSequence;
+    window.StoredRootMotionCheckBox.IsChecked=true;
+    while(window.PublishedSequence==previous&&window.LastFailure==null)await Task.Delay(10,deadline.Token);
+    Check(new(2,-3,0),true);
+    await window.SeekAsync(.75);Check(new(6.5f,-3,0),true);
+    await CancelMovingSeekAsync(window,source,deadline.Token);Check(new(3,3,0),false);
+    await window.SeekAsync(1);
+    if(!window.ActorTilesBlank||window.PublishedSourceSeconds.Count!=0)throw new Exception("Half-open adapter endpoint changed.");
+    await window.SeekAsync(.5);await window.SetExperimentalOverlapAsync(false);
+    if(!window.ActorTilesBlank||window.PublishedRootMotionSources.Any(x=>x!=null)||loads!=2)throw new Exception("Strict reset retained a source.");
+    Console.WriteLine("PASS unshown synthetic two-tile window, strict gap, in-place default, owner switch, cancelled backward seek and endpoint.");
+ }
+
+ // This is an explicit opt-in hardware test. Never move or capture a user's window.
+ [StructLayout(LayoutKind.Sequential)] struct WindowRect {public int Left,Top,Right,Bottom;}
+ [DllImport("user32.dll")] static extern IntPtr GetForegroundWindow();
+ [DllImport("user32.dll")] static extern bool GetWindowRect(IntPtr hwnd,out WindowRect rect);
+ [DllImport("user32.dll")] static extern IntPtr MonitorFromRect(ref WindowRect rect,uint flags);
+ [DllImport("user32.dll",EntryPoint="GetWindowLongPtrW")] static extern IntPtr GetStyle(IntPtr hwnd,int index);
+ [DllImport("user32.dll",EntryPoint="SetWindowLongPtrW")] static extern IntPtr SetStyle(IntPtr hwnd,int index,IntPtr value);
+ const int NoActivate=0x08000000,ToolWindow=0x80,ExtendedStyle=-20;
+ static void RequireOffscreen(IntPtr hwnd)
+ {
+    if(hwnd==IntPtr.Zero||GetForegroundWindow()==hwnd||!GetWindowRect(hwnd,out var r)||MonitorFromRect(ref r,0)!=IntPtr.Zero||
+       r.Right-r.Left is <=0 or >2560||r.Bottom-r.Top is <=0 or >1600||(GetStyle(hwnd,ExtendedStyle).ToInt64()&NoActivate)==0)
+        throw new InvalidOperationException("A bounded nonactivating offscreen host is required.");
+ }
+ sealed record ColorWitness(TimeSpan Stamp,int Width,int Height,int Pixels,double CenterX,string MaskHash);
+ static ColorWitness ReadTarget(HelixToolkit.SharpDX.IRenderHost host,AssetViewportService service,AssetMemoryBudget budget)
+ {
+    if(host.RenderContext is not {} context||host.RenderBuffer?.ColorBuffer?.Resource is not D3D.Texture2D target||
+       host.Device is not {} device)throw new Exception("No render target.");
+    using var dxgi=device.QueryInterface<DXGI.Device>();
+    using var adapter=dxgi.Adapter;
+    using var adapter1=adapter.QueryInterface<DXGI.Adapter1>();
+    if((adapter1.Description1.Flags&DXGI.AdapterFlags.Software)!=0)throw new Exception("Software device is not hardware proof.");
+    var desc=target.Description;int w=desc.Width,h=desc.Height;
+    int bpp=desc.Format switch{
+        DXGI.Format.R8G8B8A8_UNorm or DXGI.Format.B8G8R8A8_UNorm=>4,
+        DXGI.Format.R16G16B16A16_Float=>8,
+        _=>throw new Exception("Unsupported render target format "+desc.Format)};
+    if(w is <128 or >1280||h is <128 or >1280||desc.ArraySize!=1||desc.MipLevels!=1||desc.SampleDescription.Count is <1 or >8)
+        throw new Exception($"Render target outside bounded readback: {w}x{h}.");
+    long size=(long)w*h*bpp;
+    using var cpu=budget.Reserve(size+(long)w*h+65536,"directed color readback");
+    using var gpu=(IDisposable)typeof(AssetViewportService).GetMethod("ReserveGpu",System.Reflection.BindingFlags.Instance|System.Reflection.BindingFlags.NonPublic)!
+        .Invoke(service,[size*(desc.SampleDescription.Count>1?2:1),"directed color readback"])!;
+    var single=new D3D.Texture2DDescription{Width=w,Height=h,Format=desc.Format,ArraySize=1,MipLevels=1,
+        SampleDescription=new(1,0),Usage=D3D.ResourceUsage.Default};
+    var dc=device.ImmediateContext; // borrowed, owned by Helix
+    using var resolved=desc.SampleDescription.Count>1?new D3D.Texture2D(device,single):null;
+    if(resolved!=null)dc.ResolveSubresource(target,0,resolved,0,desc.Format);
+    single.Usage=D3D.ResourceUsage.Staging;single.CpuAccessFlags=D3D.CpuAccessFlags.Read;
+    using var staging=new D3D.Texture2D(device,single);
+    var pixels=new byte[checked((int)size)];var mask=new byte[w*h];
+    dc.CopyResource(resolved??target,staging);
+    var mapped=dc.MapSubresource(staging,0,D3D.MapMode.Read,D3D.MapFlags.None);
+    try
+    {
+        if(mapped.DataPointer==IntPtr.Zero||mapped.RowPitch<w*bpp)throw new Exception("Invalid mapped texture.");
+        for(int y=0;y<h;y++)Marshal.Copy(IntPtr.Add(mapped.DataPointer,y*mapped.RowPitch),pixels,y*w*bpp,w*bpp);
+    }
+    finally{dc.UnmapSubresource(staging,0);}
+    Vector3 Color(int i)
+    {
+        int at=i*bpp;
+        return bpp==4?new(pixels[at]/255f,pixels[at+1]/255f,pixels[at+2]/255f):
+            new((float)BitConverter.ToHalf(pixels,at),(float)BitConverter.ToHalf(pixels,at+2),(float)BitConverter.ToHalf(pixels,at+4));
+    }
+    var background=Color(0);long sum=0;int count=0;
+    for(int i=0;i<mask.Length;i++)
+    {
+        float distance=Vector3.DistanceSquared(background,Color(i));
+        if(!float.IsFinite(distance))throw new Exception("Nonfinite readback.");
+        if(distance<=.0064f)continue;
+        mask[i]=1;sum+=i%w;count++;
+    }
+    if(count<128||count>mask.Length/2)throw new Exception("No isolated actor silhouette in render target.");
+    return new(context.TimeStamp,w,h,count,(double)sum/count,RootHash(mask));
+ }
+ static async Task<ColorWitness> CaptureAsync(AssetViewport view,AssetViewportService service,AssetMemoryBudget budget,
+     IntPtr handle,TimeSpan prior,CancellationToken token)
+ {
+    RequireOffscreen(handle);
+    var viewport=view.Viewport;
+    if(!viewport.IsLoaded||!viewport.IsVisible||viewport.EnableSwapChainRendering||
+        viewport.RenderHost is not {IsRendering:true} host||view.LastRenderException!=null)
+        throw new Exception("Missing active D3D viewport.");
+    var result=new TaskCompletionSource<ColorWitness>(TaskCreationOptions.RunContinuationsAsynchronously);
+    void Rendered(object? sender,EventArgs e)
+    {
+        if(result.Task.IsCompleted)return;
+        try
+        {
+            RequireOffscreen(handle);viewport.Dispatcher.VerifyAccess();
+            if(!ReferenceEquals(host,viewport.RenderHost)||!host.IsRendering||view.LastRenderException!=null)throw new Exception("Viewport changed.");
+            if(host.RenderContext is {} context&&context.TimeStamp>prior)result.TrySetResult(ReadTarget(host,service,budget));
+        }
+        catch(Exception error){result.TrySetException(error);}
+    }
+    viewport.OnRendered+=Rendered;
+    try
+    {
+        var timer=System.Diagnostics.Stopwatch.StartNew();
+        while(!result.Task.IsCompleted)
+        {
+            token.ThrowIfCancellationRequested();
+            if(timer.Elapsed>TimeSpan.FromSeconds(5))throw new TimeoutException("No newer completed D3D frame.");
+            viewport.InvalidateRender();await Task.Delay(25,token);
+        }
+        return await result.Task;
+    }
+    finally{viewport.OnRendered-=Rendered;}
+ }
+
+ static async Task CheckWindowGpuAsync(DirectedSource source,AssetMemoryBudget budget,CancellationToken token)
+ {
+    if(!Environment.Is64BitProcess||source.Start!=6.89999951171875||source.End!=11.8333330078125)
+        throw new Exception("Unexpected common interval or process.");
+    using var service=new AssetViewportService();
+    service.SetGpuMaximum(256L*1024*1024);
+    var window=new CutsceneSequencePreviewWindow(source,service,token)
+    {
+        ShowActivated=false,ShowInTaskbar=false,WindowStyle=WindowStyle.None,ResizeMode=ResizeMode.NoResize,
+        WindowStartupLocation=WindowStartupLocation.Manual,Left=20000,Top=20000,Width=960,Height=720
+    };
+    bool activated=false;
+    window.Activated+=(_,_)=>activated=true;
+    try
+    {
+        var handle=new WindowInteropHelper(window).EnsureHandle();
+        SetStyle(handle,ExtendedStyle,new IntPtr(GetStyle(handle,ExtendedStyle).ToInt64()|NoActivate|ToolWindow));
+        RequireOffscreen(handle);
+        window.Show();RequireOffscreen(handle);
+        await window.Dispatcher.InvokeAsync(()=>{},DispatcherPriority.Loaded,token);
+        await window.InitializeAsync().WaitAsync(token);
+        RequireOffscreen(handle);
+        if(activated||!window.ActorTilesBlank||window.LastFailure!=null||window.StoredRootMotionCheckBox.IsChecked!=false||
+           window.ExperimentalOverlapCheckBox.IsChecked!=false)throw new Exception("Unexpected strict initial state.");
+        var views=(AssetViewport[])typeof(CutsceneSequencePreviewWindow).GetField("viewports",
+            System.Reflection.BindingFlags.Instance|System.Reflection.BindingFlags.NonPublic)!.GetValue(window)!;
+        if(views.Length!=2)throw new Exception("Expected two dedicated viewports.");
+        // The footer wraps differently as the root status changes. Keep both actual D3D
+        // canvases at a fixed size across the baseline, movement and restore captures.
+        foreach(var view in views)
+        {
+            view.Width=400;view.Height=360;
+            view.HorizontalAlignment=HorizontalAlignment.Center;view.VerticalAlignment=VerticalAlignment.Center;
+        }
+        window.UpdateLayout();
+        await window.SetExperimentalOverlapAsync(true);
+        double elapsed=(source.End-source.Start)*.8;
+        await window.SeekAsync(elapsed);
+        using var original=await source.SamplePreviewAsync(elapsed,true,true,token);
+        using var moved=await source.SamplePreviewAsync(elapsed,true,false,token);
+        var cameras=new HelixToolkit.Wpf.SharpDX.OrthographicCamera[2];
+        var plain=new GeometryBounds[2];var shifted=new GeometryBounds[2];
+        for(int i=0;i<2;i++)
+        {
+            var view=views[i];
+            int parts=i==0?25:19;
+            if(view.RenderedPartCount!=parts||view.VisiblePartCount!=parts||!view.HasVisibleGeometry||view.RenderedOccurrenceCount!=1)
+                throw new Exception($"Incomplete actor {i}: {view.RenderedPartCount} parts.");
+            var viewport=view.Viewport;
+            viewport.ShowViewCube=false;
+            ((ComboBox)view.FindName("InspectionMode")).SelectedIndex=1;
+            plain[i]=PoseBounds(original.Slots[i]!.Pose.Primitives.Values);
+            shifted[i]=PoseBounds(moved.Slots[i]!.Pose.Primitives.Values);
+            var lo=Vector3.Min(plain[i].Minimum,shifted[i].Minimum);var hi=Vector3.Max(plain[i].Maximum,shifted[i].Maximum);
+            var center=(lo+hi)*.5f;var span=hi-lo;
+            double width=1.35*Math.Max(span.Z,span.Y*viewport.ActualWidth/viewport.ActualHeight);
+            if(!double.IsFinite(width)||width<=0)throw new Exception("Invalid camera extent.");
+            cameras[i]=new(){Position=new(center.X+10,center.Y,center.Z),LookDirection=new(-10,0,0),
+                UpDirection=new(0,1,0),Width=width,NearPlaneDistance=.01,FarPlaneDistance=100};
+            viewport.Camera=cameras[i];
+        }
+        var stamp=new TimeSpan[2];
+        var hosts=views.Select(v=>v.Viewport.RenderHost).ToArray();
+        using(var dxgi=hosts[0]!.Device!.QueryInterface<DXGI.Device>())
+        using(var adapter=dxgi.Adapter)
+            Console.WriteLine($"D3D hardware adapter={adapter.Description.Description}, tracked GPU bytes={service.GpuBytes}/{service.GpuLimitBytes}.");
+        var generation=typeof(AssetViewportService).GetProperty("DeviceGeneration",System.Reflection.BindingFlags.Instance|System.Reflection.BindingFlags.NonPublic)!;
+        var initialDevice=(int)generation.GetValue(service)!;
+        async Task<ColorWitness[]> CapturePair(bool moving)
+        {
+            if(activated||window.LastFailure!=null||window.PublicationPending||window.PublishedTimelineSeconds!=source.Start+elapsed||
+                window.PublishedExperimentalSources.Any(s=>s?.Count!=2)||window.PublishedRootMotionRefusals.Any(r=>r!=null))
+                throw new Exception("Unqualified paired publication.");
+            var published=window.PublishedSequence;
+            var pair=new ColorWitness[2];
+            for(int i=0;i<2;i++)
+            {
+                long? expected=moving?(i==0?232627L:232621L):null;
+                if(window.TileIsBlank(i)||window.PublishedRootMotionSources[i]?.Ordinal!=expected||
+                   !ReferenceEquals(views[i].Viewport.RenderHost,hosts[i])||
+                   !ReferenceEquals(views[i].Viewport.Camera,cameras[i]))throw new Exception("Camera or owner changed.");
+                pair[i]=await CaptureAsync(views[i],service,budget,handle,stamp[i],token);
+                stamp[i]=pair[i].Stamp;
+            }
+            if(window.PublishedSequence!=published||activated||(int)generation.GetValue(service)! != initialDevice)
+                throw new Exception("Mixed render generations.");
+            return pair;
+        }
+        _=await CapturePair(false); // settle camera and unlit shading
+        var baseline=await CapturePair(false);
+        await window.SetStoredRootMotionAsync(true);var active=await CapturePair(true);
+        await CancelMovingSeekAsync(window,source,token);
+        await window.SeekAsync(elapsed);var restored=await CapturePair(false);
+        for(int i=0;i<2;i++)
+            Console.WriteLine($"D3D tile {i}: baseline {baseline[i]}, moved {active[i]}, restored {restored[i]}");
+        for(int i=0;i<2;i++)
+        {
+            var first=baseline[i];var after=active[i];var reset=restored[i];
+            double aspect=(double)first.Width/first.Height;
+            var projection=HelixToolkit.Wpf.SharpDX.CameraExtensions.GetViewProjectionMatrix3D(cameras[i],aspect);
+            double Project(GeometryBounds bounds)
+            {
+                var p=(bounds.Minimum+bounds.Maximum)*.5f;
+                return (projection.Transform(new System.Windows.Media.Media3D.Point3D(p.X,p.Y,p.Z)).X+1)*first.Width*.5;
+            }
+            double expected=Project(shifted[i])-Project(plain[i]);double observed=after.CenterX-first.CenterX;
+            if(first.Width!=after.Width||first.Height!=after.Height||first.Width!=reset.Width||first.Height!=reset.Height||
+               Math.Abs(expected)<first.Width*.15||Math.Abs(observed-expected)>first.Width*.06||
+               first.MaskHash==after.MaskHash||first.MaskHash!=reset.MaskHash)
+                throw new Exception($"Actor {i} silhouette displacement or restore mismatch. Expected {expected}, observed {observed}.");
+            Console.WriteLine($"D3D actor {i} {first.Width}x{first.Height} stamps={first.Stamp.Ticks}/{after.Stamp.Ticks}/{reset.Stamp.Ticks} pixels={first.Pixels}/{after.Pixels}/{reset.Pixels} deltaX={observed:F2} projected={expected:F2} exact mask restored.");
+        }
+        await window.SetExperimentalOverlapAsync(false);
+        RequireOffscreen(handle);
+        if(activated||!window.ActorTilesBlank||service.GpuBytes<=0)throw new Exception("Strict gap or GPU residency mismatch.");
+    }
+    finally
+    {
+        try{await window.DisposeAsync();}
+        finally{window.Close();service.ReleaseUnusedResources();Console.WriteLine($"Window closed. Activated={activated}, retained GPU reservations={service.GpuBytes}.");}
+    }
+    if(service.GpuBytes!=0||activated)throw new Exception($"Unexpected activation or retained GPU bytes {service.GpuBytes}.");
+    Console.WriteLine("PASS offscreen nonactivated cutscene window, two real D3D color targets and zero retained GPU reservations.");
+ }
+
+ static async Task CheckStoredRootMotionAsync(bool checkWindow=false)
  {
     var budget=new AssetMemoryBudget(16L*1024*1024);
     var rev=new SourceRevision("root-fixture","revision");
@@ -458,17 +837,28 @@ class Program
         try{using var ignored=experimental(geometry,partial,binding,keys,initial,budget,cancelled,false);throw new Exception("Cancelled fallback accepted.");}catch(OperationCanceledException){}
         try{using var ignored=strict(geometry,full,binding,keys,0,true,budget,cancelled,false);throw new Exception("Cancelled movement accepted.");}catch(OperationCanceledException){}
         Check(experimental(geometry,full,binding,keys,initial,budget,default,false),new(2,-3,0),new(4,2,0),Id(4));
+        if(checkWindow)
+        {
+            using var snapshot=NeutralSnapshot(new RenderMesh(Id(5),0,geometry),rev,budget,[]);
+            Slot Prepare(double t,bool inPlace,CancellationToken ct)
+            {
+                var pose=Overlay((float)t);
+                return new Slot(1,(float)t,experimental(geometry,full,binding,keys,pose,budget,ct,inPlace),Id(3)){ExperimentalSources=pose.Sources};
+            }
+            await CheckSyntheticWindowAsync(new DirectedSource([new(new("First",snapshot),4,5,Prepare),new(new("Second",snapshot),4,5,Prepare)]));
+        }
     }
     if(budget.UsedBytes!=0)throw new Exception("Isolated root frame leaked memory.");
     Console.WriteLine("PASS isolated strict and experimental owner transforms, two roots, child, reverse seek, switch-off, missing/invalid owner, partial skin, cancellation and release.");
  }
  [STAThread] static void Main(string[] args){
-  if(args is ["--stored-root-motion"]){CheckStoredRootMotion();return;}
+  if(args is ["--stored-root-motion"]){CheckStoredRootMotionAsync().GetAwaiter().GetResult();return;}
   var app=new Application();int exit=1;var dispatcher=Dispatcher.CurrentDispatcher;
   app.Resources.MergedDictionaries.Add(new ResourceDictionary{Source=new Uri("pack://application:,,,/Deviant;component/ControlStyles.xaml",UriKind.Absolute)});
   dispatcher.BeginInvoke(async()=>{try{
-   if(args.Contains("--funfair-stored-root"))
+   if(args.Contains("--funfair-stored-root")||args.Contains("--funfair-stored-root-gpu"))
    {
+    app.ShutdownMode=ShutdownMode.OnExplicitShutdown;
     await CheckFunFairStoredRootAsync(args);exit=0;return;
    }
    if(args.Length==2&&args[1]=="--secondary-scalar-proof")
@@ -1171,7 +1561,7 @@ class Program
    }
    if(args.Contains("--interval-sweep"))
    {
-    CheckStoredRootMotion();
+    await CheckStoredRootMotionAsync(checkWindow:true);
     var p=new MovieAnimationPlaybackProfile(0,0,0,0,0,0,0,0,0,0,0,0,new("StoredA",7),2,0,0,new(0,0),new("",0),0,0,new(0,0),0,0,0,0,0,0,0);
     if(CinematicIntervalSweep.ClassifyOverlap([p,p])!=CinematicIntervalSweep.OverlapKind.SameNamedLayer||
        CinematicIntervalSweep.ClassifyOverlap([p,p with{LayerName=new("StoredB",7)}])!=CinematicIntervalSweep.OverlapKind.DifferentNamedLayers||
