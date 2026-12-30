@@ -458,6 +458,145 @@ public sealed class NativeAnimationRigBinding
         return new(rig.SkeletonIdentity,rig.NodeArrayIdentity,current,Array.AsReadOnly(matrices),owner,
             Array.AsReadOnly(Enumerable.Range(0,count).Where(i=>replaced[i]).ToArray()),ratios.AsReadOnly(),absent);
     }
+    // Explicit offline reference-overlay approximation. No native layer weights,
+    // task precedence, world placement, or rendered destination are reproduced.
+    public sealed record ExperimentalTimedSource(SparseCompactSourceProjection Projection,NativeInlineAnimationClipSession Source,
+        MovieTimelineAction Action);
+    public sealed record ExperimentalSourceReceipt(int ActionIndex,ResourceIdentity ClipIdentity,float SourceSeconds,float TranslationRatio);
+    public sealed record ExperimentalAbsentTrack(int ActionIndex,ResourceIdentity ClipIdentity,uint Key);
+    public sealed record ExperimentalReferenceOverlay(ResourceIdentity SkeletonIdentity,ResourceIdentity NodeArrayIdentity,
+        SourceRevision Revision,ulong RoleKey,double TimelineSeconds,IReadOnlyList<Matrix4x4> LocalMatrices,Matrix4x4 OwnerLocal,
+        ResourceIdentity? OwnerSource,IReadOnlyList<float> IndependentSecondaryValues,IReadOnlyList<int> ReplacedPrimaryOrdinals,
+        IReadOnlyList<ushort> ReplacedScalarOrdinals,IReadOnlyList<ExperimentalSourceReceipt> Sources,IReadOnlyList<ExperimentalAbsentTrack> AbsentPrimaryTracks);
+    private sealed record ExperimentalAdmission(ExperimentalTimedSource Input,float Seconds,float Ratio,
+        IReadOnlyList<SparseSourceSample> Primary,NativeSecondaryAnimationProjection.Projection? Secondary,IReadOnlyList<float>? ScalarValues);
+    /// <summary>Disjointness includes owner selector zero and the separate zero-based scalar
+    /// namespace. No last-writer or priority fallback on a collision.</summary>
+    public static bool AreExperimentalSelectorsDisjoint(IReadOnlyList<IReadOnlyList<ushort>> primary,
+        IReadOnlyList<IReadOnlyList<ushort>> secondary,int primaryCount,int scalarCount,CancellationToken token=default)
+    {
+        token.ThrowIfCancellationRequested();
+        if(primary is null||secondary is null||primary.Count is <1 or >2||secondary.Count!=primary.Count||
+            primaryCount is <1 or >8192||scalarCount is <0 or >8192)return false;
+        return Check(primary,primaryCount+1)&&Check(secondary,scalarCount);
+        bool Check(IReadOnlyList<IReadOnlyList<ushort>> lists,int bound)
+        {
+            var seen=new HashSet<ushort>();
+            foreach(var list in lists)
+            {
+                token.ThrowIfCancellationRequested();
+                if(list is null||list.Count>bound)return false;
+                foreach(ushort selector in list)
+                {token.ThrowIfCancellationRequested();if(selector>=bound||!seen.Add(selector))return false;}
+            }
+            return true;
+        }
+    }
+    /// <summary>Opt-in offline reference-local pose and independent scalar target buffer at
+    /// one exact stored timeline instant. Callers supply revalidated actions from one current
+    /// list and retain exact rig/body/reference/source leases. NativeId, source revision/hash,
+    /// timing, profile, compact selectors, source scalar decode and target table are checked.
+    /// Exact absent primary keys are skipped only here, as the proven native sorted merge does;
+    /// strict clip binding elsewhere remains unchanged. The closed terminal is a source sample
+    /// proof, not a claim that the action remains active at the next runtime interval.
+    /// This approximation uses the stored selector upper bounds and reference defaults,
+    /// not runtime layer precedence, authored action offsets, world position or rendering.</summary>
+    public static ExperimentalReferenceOverlay? ReconstructExperimentalReferenceOverlay(NativeSkeletonNodeArrayBindingDocument rig,
+        NativeNodeArrayBodyDocument body,NativeAnimationReferencePose reference,IReadOnlyList<ExperimentalTimedSource> sources,
+        double timelineSeconds,SourceRevision current,CancellationToken token=default)
+    {
+        token.ThrowIfCancellationRequested();
+        if(rig is null||body is null||reference is null||sources is null||current is null||sources.Count is <1 or >2||
+            !double.IsFinite(timelineSeconds)||rig.Revision!=current||body.Revision!=current||reference.Revision!=current||
+            body.Identity!=rig.NodeArrayIdentity||reference.Identity!=rig.NodeArrayIdentity||rig.Entries.Count is <1 or >8192||
+            reference.References.Count!=rig.Entries.Count||reference.Parents.Count!=rig.Entries.Count)return null;
+        var audit=AuditBoundCompactSelectors(rig,body,current,token);
+        var scalarTarget=NativeSecondaryAnimationProjection.AuditBoundTarget(rig,body,current,token);
+        if(audit is null||scalarTarget is null)return null;
+        ulong role=0;var actionIndices=new HashSet<int>();var admitted=new List<ExperimentalAdmission>(sources.Count);
+        var omitted=new List<ExperimentalAbsentTrack>();
+        try
+        {
+            foreach(var input in sources)
+            {
+                token.ThrowIfCancellationRequested();
+                if(input is null||input.Source is null||input.Projection is null||input.Action is not {} action||
+                    action.StoredAliasKeys?.Primary is not ulong key||key==0||role!=0&&role!=key||!actionIndices.Add(action.Index)||
+                    action.AnimationReference is not {Type:2033} clipRef||clipRef.Id!=input.Source.NativeId||
+                    action.AnimationPlaybackProfile is not {MetadataQualified:true} profile||
+                    profile.Absolute!=0||profile.HasStoredTransition||profile.HasAdditiveReference||profile.HasGraphReference||
+                    profile.EnableBlendMask!=0||profile.BlendToMotionGraph!=0||profile.Mirror!=0||profile.DisableEyes!=0||
+                    profile.ResetToStartAtEnd!=0||profile.AttachAtStart!=0||profile.DetachAtStart!=0||profile.AttachAtEnd!=0||profile.DetachAtEnd!=0||
+                    input.Projection.Tracks is null||input.Projection.Tracks.Any(r=>r is null||r.Status is SparseCompactTrackStatus.SpecialTableOnly or SparseCompactTrackStatus.OutsideStoredSelectorBound))
+                    return null;
+                role=key;
+                var samples=input.Source.Samples;var segment=AuthoredCinematicSegmentSpec.FromAction(action)?.Bind(samples.Timing);
+                if(segment is null||timelineSeconds<segment.TimelineStart||timelineSeconds>segment.TimelineEnd)return null;
+                float seconds=segment.SourceSeconds(timelineSeconds-segment.TimelineStart);
+                if(profile.BodyRetarget==1&&samples.SourceHeight>0&&!reference.HasHeight)return null;
+                float ratio=profile.BodyRetarget==1?AnimationRetargeting.TranslationRatio(samples.SourceHeight,reference.Height):1;
+                var primary=SampleSparseCompactSource(input.Projection,input.Source,audit,rig,profile,null,seconds,current,token);
+                if(primary is null||primary.Count==0)return null;
+                foreach(var row in input.Projection.Tracks)
+                    if(row.Status==SparseCompactTrackStatus.Absent)omitted.Add(new(action.Index,input.Source.Identity,row.Key));
+                NativeSecondaryAnimationProjection.Projection? scalar=null;IReadOnlyList<float>? scalarValues=null;
+                if(input.Source.SecondaryTrackCount!=0)
+                {
+                    var mask=CinematicIntervalSweep.ProjectCompactMaskEligibility(profile,rig.Entries.Select(e=>
+                        new CinematicIntervalSweep.MaskRigJoint(e.Descriptor.Key,e.Node.StoredParent)).ToArray(),token);
+                    if(mask is null)return null;
+                    scalar=NativeSecondaryAnimationProjection.Project(scalarTarget,rig,input.Source,mask,current,token);
+                    if(scalar is null||scalar.Tracks.Any(t=>t.Status==NativeSecondaryAnimationProjection.TrackStatus.Absent))return null;
+                    scalarValues=NativeSecondaryAnimationProjection.Sample(scalar,scalarTarget,rig,input.Source,mask,seconds,current,token);
+                    if(scalarValues is null)return null;
+                }
+                admitted.Add(new(input,seconds,ratio,primary,scalar,scalarValues));
+            }
+            if(!AreExperimentalSelectorsDisjoint(admitted.Select(a=>(IReadOnlyList<ushort>)a.Primary.Select(t=>t.TargetSelector).ToArray()).ToArray(),
+                admitted.Select(a=>(IReadOnlyList<ushort>)(a.Secondary?.Tracks.Where(t=>t.Status==NativeSecondaryAnimationProjection.TrackStatus.Eligible)
+                    .Select(t=>t.ScalarOrdinal!.Value).ToArray()??[])).ToArray(),rig.Entries.Count,scalarTarget.StoredScalarCount,token))return null;
+            int count=rig.Entries.Count;var matrices=new Matrix4x4[count];var replaced=new bool[count];
+            var scalarState=new float[scalarTarget.StoredScalarCount];var scalarReplaced=new bool[scalarState.Length];
+            foreach(var row in scalarTarget.Rows)scalarState[row.ScalarOrdinal]=row.StoredDefault;
+            for(int i=0;i<count;i++)
+            {
+                token.ThrowIfCancellationRequested();var entry=rig.Entries[i];uint parent=entry.Node.StoredParent==uint.MaxValue?(uint)count:entry.Node.StoredParent;
+                if(entry.Ordinal!=i||reference.Parents[i]!=parent)return null;
+                matrices[i]=TransformMatrix(reference.References[i]);if(!Finite(matrices[i]))return null;
+            }
+            Matrix4x4 owner=Matrix4x4.Identity;ResourceIdentity? ownerSource=null;
+            foreach(var input in admitted)
+            {
+                token.ThrowIfCancellationRequested();var samples=input.Input.Source.Samples;
+                foreach(var item in input.Primary)
+                {
+                    token.ThrowIfCancellationRequested();ushort selector=item.TargetSelector;bool relative=(samples.Tracks[item.Track].Flags&0x40)!=0;
+                    var value=item.SourceValue;
+                    if(selector==0)
+                    {
+                        if(relative)return null;owner=TransformMatrix(value);if(!Finite(owner))return null;ownerSource=input.Input.Source.Identity;continue;
+                    }
+                    int ordinal=selector-1;
+                    if(relative)value=AnimationPoseComposition.Relative(value,reference.References[ordinal],input.Ratio);
+                    matrices[ordinal]=TransformMatrix(value);if(!Finite(matrices[ordinal]))return null;replaced[ordinal]=true;
+                }
+                if(input.Secondary is not null)
+                    foreach(var track in input.Secondary.Tracks)
+                    {
+                        token.ThrowIfCancellationRequested();if(track.Status!=NativeSecondaryAnimationProjection.TrackStatus.Eligible)continue;
+                        ushort ordinal=track.ScalarOrdinal!.Value;float value=input.ScalarValues![ordinal];
+                        if(!float.IsFinite(value))return null;scalarState[ordinal]=value;scalarReplaced[ordinal]=true;
+                    }
+            }
+            token.ThrowIfCancellationRequested();
+            return new(rig.SkeletonIdentity,rig.NodeArrayIdentity,current,role,timelineSeconds,Array.AsReadOnly(matrices),owner,ownerSource,
+                Array.AsReadOnly(scalarState),Array.AsReadOnly(Enumerable.Range(0,count).Where(i=>replaced[i]).ToArray()),
+                Array.AsReadOnly(Enumerable.Range(0,scalarState.Length).Where(i=>scalarReplaced[i]).Select(i=>(ushort)i).ToArray()),
+                Array.AsReadOnly(admitted.OrderBy(a=>a.Input.Action.Index).Select(a=>new ExperimentalSourceReceipt(a.Input.Action.Index,a.Input.Source.Identity,a.Seconds,a.Ratio)).ToArray()),
+                Array.AsReadOnly(omitted.OrderBy(a=>a.ActionIndex).ThenBy(a=>a.Key).ToArray()));
+        }
+        catch(InvalidDataException){return null;}
+    }
     private static Matrix4x4 TransformMatrix(AnimationTransformSample value)=>
         Matrix4x4.CreateScale(value.Scale.X,value.Scale.Y,value.Scale.Z)*
         Matrix4x4.CreateFromQuaternion(new(value.Rotation.X,value.Rotation.Y,value.Rotation.Z,value.Rotation.W))*

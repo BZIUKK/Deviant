@@ -158,7 +158,7 @@ class Program
     }
     var maskBudget=new AssetMemoryBudget(512L*1024*1024);
     var scriptRow=source.Records[232613];if(scriptRow.Type!=4288||scriptRow.StoredSize>MovieTimelineReader.MaximumBulkInputBytes)throw new Exception("Exact script unavailable");
-    MovieAnimationPlaybackProfile p0,p2;AuthoredCinematicSegmentSpec? spec0,spec2;
+    MovieAnimationPlaybackProfile p0,p2;AuthoredCinematicSegmentSpec? spec0,spec2;MovieTimelineAction action0,action2;
     using(var scratch=maskBudget.Reserve(checked(scriptRow.StoredSize*4+16L*1024*1024),"exact animation property fixture"))
     {
       var bytes=await new ArchiveResourceResolver(source).ReadAsync(Id(232613),0,checked((int)scriptRow.StoredSize),token);
@@ -170,7 +170,7 @@ class Program
          a.PhysicalTiming.StartSeconds!=0||b.PhysicalTiming.StartSeconds!=0||
          a.PhysicalTiming.EndSeconds!=b.PhysicalTiming.EndSeconds||a.AnimationPlaybackProfile is not {} ap||b.AnimationPlaybackProfile is not {} bp)
          throw new Exception("Exact authored mask overlap changed.");
-      p0=ap;p2=bp;spec0=AuthoredCinematicSegmentSpec.FromAction(a);spec2=AuthoredCinematicSegmentSpec.FromAction(b);
+      p0=ap;p2=bp;action0=a;action2=b;spec0=AuthoredCinematicSegmentSpec.FromAction(a);spec2=AuthoredCinematicSegmentSpec.FromAction(b);
       Console.WriteLine($"Exact authored overlap 0..{a.PhysicalTiming.EndSeconds:R}, masks {p0.AnimMask}/{p0.SecondaryMaskRaw} and {p2.AnimMask}/{p2.SecondaryMaskRaw}");
     }
     if(source.Records[177508] is not {Type:29,Id:2724})throw new Exception("Exact Alice rig container differs.");
@@ -342,12 +342,117 @@ class Program
         }
         try{NativeAnimationRigBinding.ReconstructSparseReferenceOverlay(audit,rig,reference,[new(sa,a,p0,0)],rev,stopped.Token);throw new Exception("Reference pose cancellation ignored");}catch(OperationCanceledException){}
         Console.WriteLine($"TARGET LOCAL exact positive 232627: referenceHeight={reference.Height:R}, sourceHeight={a.Samples.SourceHeight:R}, appliedRatio={strict.TranslationScale:R}; strict matrix comparisons={localCompared}, untouched reference={untouchedCompared}, separate owner={ownerCompared}; UseAnimOffset retained but not placement.");
-        Console.WriteLine("TARGET LOCAL pair and second clip unavailable: exact 14 secondary channels unqualified; single reference-basis comparison only, no paired renderer or native layer composition.");
-        Console.WriteLine("PAIR OVERLAP unavailable: second exact clip does not bind completely to the selected rig; no partial pose or combined channel coverage published.");
+        Console.WriteLine("Legacy single-source pose path still refuses the 14 secondary channels; testing separate opt-in reference overlay only.");
+        var experimentalA=new NativeAnimationRigBinding.ExperimentalTimedSource(sa,a,action0);
+        var experimentalB=new NativeAnimationRigBinding.ExperimentalTimedSource(sb,b,action2);
+        var scalarSource=b.Samples.Secondary??throw new Exception("Exact optional second scalar source unavailable.");
+        if(b.Samples.SecondaryDiagnostic is not null||scalarSource.Tracks.Count!=14||segment0.TimelineStart!=segment2.TimelineStart||segment0.TimelineEnd!=segment2.TimelineEnd)
+            throw new Exception("Exact experimental pair source/timing changed.");
+        var directScalarDefaults=body.RemainingTables.Single(x=>x.Name=="SecondaryWords");
+        var directScalarDescriptors=body.RemainingTables.Single(x=>x.Name=="SecondaryFourWordRecords");
+        var directScalarKeys=body.RemainingTables.Single(x=>x.Name=="SecondaryKeyIndexRecords");
+        var scalarDefaults=new float[directScalarDefaults.Count];var scalarSourceByOrdinal=new Dictionary<int,int>();
+        for(int i=0;i<scalarDefaults.Length;i++)scalarDefaults[i]=BinaryPrimitives.ReadSingleLittleEndian(directScalarDefaults.RawBytes.Span[(i*4)..]);
+        for(int sourceTrack=0;sourceTrack<scalarSource.Tracks.Count;sourceTrack++)
+        {
+            uint key=scalarSource.Tracks[sourceTrack].Key;int targetIndex=-1;
+            for(int i=0;i<directScalarKeys.Count;i++)
+            {
+                var row=directScalarKeys.RawBytes.Span.Slice(i*8,8);
+                if(BinaryPrimitives.ReadUInt32LittleEndian(row)!=key)continue;
+                if(targetIndex>=0)throw new Exception("Independent scalar keys ambiguous.");targetIndex=BinaryPrimitives.ReadUInt16LittleEndian(row[4..]);
+            }
+            if(targetIndex<0||targetIndex>=scalarDefaults.Length)throw new Exception("Independent scalar key absent.");
+            uint primarySelector=BinaryPrimitives.ReadUInt32LittleEndian(directScalarDescriptors.RawBytes.Span[(targetIndex*16+4)..]);
+            if(primarySelector==0||primarySelector>rig.MatrixCount||!HeadDescendant((int)primarySelector-1)||!scalarSourceByOrdinal.TryAdd(targetIndex,sourceTrack))
+                throw new Exception("Independent scalar owner/mask discrimination differs.");
+        }
+        var bByOrdinal=sb.Tracks.Where(r=>r.Status==NativeAnimationRigBinding.SparseCompactTrackStatus.Eligible)
+            .ToDictionary(r=>(int)r.TargetSelector!.Value-1,r=>r.SourceTrack);
+        if(bByOrdinal.Keys.Any(replacedOrdinals.Contains)||bByOrdinal.Count!=186||scalarSourceByOrdinal.Count!=14)
+            throw new Exception("Exact experimental eligible coverage changed.");
+        var combinedOrdinals=replacedOrdinals.Concat(bByOrdinal.Keys).Order().ToArray();
+        uint[] expectedAbsent=[0x122DA7F2,0x335FF68F,0x4458C619,0x652A9764,0xAA56A735,0xFC23C6DE];
+        float bRatio=AnimationRetargeting.TranslationRatio(b.Samples.SourceHeight,reference.Height);
+        System.Numerics.Matrix4x4 DirectB(int node,float t)
+        {
+            int track=bByOrdinal[node];var value=b.Samples.Sample(t,track);var basis=reference.References[node];float ratio=bRatio;
+            var q=new System.Numerics.Quaternion(value.Rotation.X,value.Rotation.Y,value.Rotation.Z,value.Rotation.W);
+            var t3=new System.Numerics.Vector3(value.Translation.X,value.Translation.Y,value.Translation.Z);
+            var scale=new System.Numerics.Vector3(value.Scale.X,value.Scale.Y,value.Scale.Z);
+            if((b.Samples.Tracks[track].Flags&0x40)!=0)
+            {
+                var r=new System.Numerics.Quaternion(basis.Rotation.X,basis.Rotation.Y,basis.Rotation.Z,basis.Rotation.W);
+                q=System.Numerics.Quaternion.Multiply(r,q);
+                t3=System.Numerics.Vector3.Transform(t3*ratio,r)+new System.Numerics.Vector3(basis.Translation.X,basis.Translation.Y,basis.Translation.Z);
+                scale*=new System.Numerics.Vector3(basis.Scale.X,basis.Scale.Y,basis.Scale.Z);
+            }
+            return System.Numerics.Matrix4x4.CreateScale(scale)*System.Numerics.Matrix4x4.CreateFromQuaternion(q)*System.Numerics.Matrix4x4.CreateTranslation(t3);
+        }
+        int overlayFrames=0,overlayLocals=0,overlayScalars=0,overlayUntouched=0,overlayOwners=0,reordered=0,defaultControls=0;
+        // Exact stored physical grid covers 107 frame intervals plus the closed terminal sample.
+        int frameSpan=checked((int)Math.Round(segment0.Duration*30d));
+        if(frameSpan!=107)throw new Exception("Exact authored interval span changed.");
+        for(int frame=0;frame<=frameSpan;frame++)
+        {
+            token.ThrowIfCancellationRequested();double timeline=frame==frameSpan?segment0.TimelineEnd:segment0.TimelineStart+segment0.Duration*frame/frameSpan;
+            float ta=segment0.SourceSeconds(timeline-segment0.TimelineStart),tb=segment2.SourceSeconds(timeline-segment2.TimelineStart);
+            var overlay=NativeAnimationRigBinding.ReconstructExperimentalReferenceOverlay(rig,body,reference,[experimentalA,experimentalB],timeline,rev,token)
+                ??throw new Exception($"Exact experimental pair refused: reset={p0.ResetToStartAtEnd}/{p2.ResetToStartAtEnd}, attachments={p0.AttachAtStart},{p0.DetachAtStart},{p0.AttachAtEnd},{p0.DetachAtEnd}/{p2.AttachAtStart},{p2.DetachAtStart},{p2.AttachAtEnd},{p2.DetachAtEnd}");
+            if(overlay.TimelineSeconds!=timeline||overlay.RoleKey!=0x66C13C05F53E1BD0ul||
+                !overlay.ReplacedPrimaryOrdinals.SequenceEqual(combinedOrdinals)||!overlay.ReplacedScalarOrdinals.SequenceEqual(Enumerable.Range(0,14).Select(i=>(ushort)i))||
+                !overlay.AbsentPrimaryTracks.Select(r=>r.Key).SequenceEqual(expectedAbsent)||overlay.AbsentPrimaryTracks.Any(r=>r.ClipIdentity!=b.Identity||r.ActionIndex!=35)||
+                overlay.Sources.Count!=2||overlay.Sources[0].SourceSeconds!=ta||overlay.Sources[1].SourceSeconds!=tb||
+                overlay.Sources[0].TranslationRatio!=strict.TranslationScale||overlay.Sources[1].TranslationRatio!=bRatio||
+                overlay.OwnerSource!=a.Identity||overlay.OwnerLocal!=strict.RootLocalAt(ta))
+                throw new Exception("Experimental exact timing/coverage/owner absent receipt mismatch.");
+            overlayOwners++;
+            var directA=strict.LocalPose(ta);
+            for(int i=0;i<rig.MatrixCount;i++)
+            {
+                var expected=bByOrdinal.ContainsKey(i)?DirectB(i,tb):directA[i];
+                if(overlay.LocalMatrices[i]!=expected)throw new Exception($"Experimental source-local overlay differs at joint{i}, timeline={timeline:R}.");
+                overlayLocals++;
+                if(!combinedOrdinals.Contains(i)){if(overlay.LocalMatrices[i]!=ReferenceMatrix(i))throw new Exception("Untouched reference joint changed.");overlayUntouched++;}
+            }
+            for(int i=0;i<scalarDefaults.Length;i++)
+            {
+                float expected=scalarSourceByOrdinal.TryGetValue(i,out int st)?scalarSource.Sample(tb,st):scalarDefaults[i];
+                if(overlay.IndependentSecondaryValues[i]!=expected)throw new Exception($"Experimental independent scalar target differs at {i}.");
+                overlayScalars++;
+            }
+            // Check reversal across the entire authored interval, not a single chosen pose.
+            var reversed=NativeAnimationRigBinding.ReconstructExperimentalReferenceOverlay(rig,body,reference,[experimentalB,experimentalA],timeline,rev,token);
+            if(reversed is null||!reversed.LocalMatrices.SequenceEqual(overlay.LocalMatrices)||reversed.OwnerLocal!=overlay.OwnerLocal||
+                !reversed.IndependentSecondaryValues.SequenceEqual(overlay.IndependentSecondaryValues)||
+                !reversed.Sources.SequenceEqual(overlay.Sources)||!reversed.AbsentPrimaryTracks.SequenceEqual(overlay.AbsentPrimaryTracks))
+                throw new Exception("Disjoint source order changed the offline reference overlay.");
+            reordered++;
+            if(frame is 0 or 53 or 107)
+            {
+                var alone=NativeAnimationRigBinding.ReconstructExperimentalReferenceOverlay(rig,body,reference,[experimentalA],timeline,rev,token);
+                if(alone is null||alone.ReplacedScalarOrdinals.Count!=0||!alone.IndependentSecondaryValues.SequenceEqual(scalarDefaults)||
+                    !alone.LocalMatrices.SequenceEqual(directA)||alone.OwnerLocal!=strict.RootLocalAt(ta))throw new Exception("Scalar defaults or positive strict single-source control changed.");
+                defaultControls+=scalarDefaults.Length;
+            }
+            overlayFrames++;
+        }
+        if(NativeAnimationRigBinding.ReconstructExperimentalReferenceOverlay(rig,body,reference,[experimentalA,experimentalB],Math.BitDecrement(segment0.TimelineStart),rev,token) is not null||
+           NativeAnimationRigBinding.ReconstructExperimentalReferenceOverlay(rig,body,reference,[experimentalA,experimentalB],Math.BitIncrement(segment0.TimelineEnd),rev,token) is not null||
+           NativeAnimationRigBinding.ReconstructExperimentalReferenceOverlay(rig,body,reference,[experimentalA,experimentalA],0,rev,token) is not null||
+           NativeAnimationRigBinding.ReconstructExperimentalReferenceOverlay(rig,body,reference,[experimentalA,experimentalB],0,rev with{PhysicalSourceStamp="stale"},token) is not null||
+           NativeAnimationRigBinding.ReconstructExperimentalReferenceOverlay(rig,body,reference,[experimentalA with{Source=b},experimentalB],0,rev,token) is not null||
+           NativeAnimationRigBinding.ReconstructExperimentalReferenceOverlay(rig,body,reference,[experimentalA with{Action=action0 with{AnimationPlaybackProfile=p0 with{RefAnimData=new(2033,42)}}},experimentalB],0,rev,token) is not null)
+            throw new Exception("Experimental out-of-span, duplicate, stale, foreign or additive input accepted.");
+        try{NativeAnimationRigBinding.ReconstructExperimentalReferenceOverlay(rig,body,reference,[experimentalA,experimentalB],0,rev,stopped.Token);throw new Exception("Experimental cancellation ignored");}catch(OperationCanceledException){}
+        Console.WriteLine($"EXPERIMENTAL OFFLINE REFERENCE OVERLAY: frames={overlayFrames}, exact local matrix comparisons={overlayLocals}, unchanged-reference comparisons={overlayUntouched}, independent scalar comparisons={overlayScalars}, owner={overlayOwners}, reversed-order={reordered}, default scalar controls={defaultControls}; 268 replaced skeletal selectors, 14 scalar selectors, 6 exact absent keys skipped only here; ratios={strict.TranslationScale:R}/{bRatio:R}.");
+        Console.WriteLine("Offline reference overlay approximation only; no native layer weight/precedence, world placement, renderer or final visual claim.");
+
+        Console.WriteLine("Legacy strict whole-clip path still refuses the second exact clip; no default renderer promotion.");
         lease.EnsureUnchanged();a.EnsureUnchanged();b.EnsureUnchanged();
     }
     if(maskBudget.UsedBytes!=0)throw new Exception("Exact mask comparison ledger leak.");
-    Console.WriteLine($"PASS exact authored pair positive/negative binding, current rig, no geometry/pose composition, bounded reads={read:N0}, ledger=0.");exit=0;return;
+    Console.WriteLine($"PASS exact authored pair positive/negative strict binding and experimental reference overlay, current rig, no geometry/runtime/render composition, bounded reads={read:N0}, ledger=0.");exit=0;return;
    }
    if(args.Length==2&&args[1]=="--animation-profiles")
    {
@@ -564,6 +669,13 @@ class Program
        NativeSecondaryAnimationProjection.Diagnose(2,2,targetRows,[10,10],targetMask) is not null||
        NativeSecondaryAnimationProjection.Diagnose(2,2,targetRows,[10],new([2],true)) is not null)throw new Exception("Exact independent secondary target/mask controls failed.");
     Console.WriteLine("PASS synthetic scalar anchor/delta/constant/cross-window, optional malformed/overbudget preserves primary, exact zero-based target/owner mask, duplicate/bounds refusal.");
+    if(!NativeAnimationRigBinding.AreExperimentalSelectorsDisjoint([new ushort[]{0,1},new ushort[]{2}],[new ushort[]{0},new ushort[]{1}],2,2)||
+       NativeAnimationRigBinding.AreExperimentalSelectorsDisjoint([new ushort[]{0},new ushort[]{0}],[new ushort[]{0},new ushort[]{1}],2,2)||
+       NativeAnimationRigBinding.AreExperimentalSelectorsDisjoint([new ushort[]{1},new ushort[]{2}],[new ushort[]{1},new ushort[]{1}],2,2)||
+       NativeAnimationRigBinding.AreExperimentalSelectorsDisjoint([new ushort[]{3}],[new ushort[]{}],2,0)||
+       NativeAnimationRigBinding.AreExperimentalSelectorsDisjoint([new ushort[]{1}],[new ushort[]{0}],2,0))
+        throw new Exception("Experimental distinct primary/owner/scalar collision/bound controls failed.");
+    Console.WriteLine("PASS experimental separate primary/owner and scalar namespaces, disjoint order, duplicate and bound refusal.");
     var profiled=CinematicIntervalSweep.Plan([new CinematicIntervalSweep.Action(1,1,0,5){Playback=p},new CinematicIntervalSweep.Action(2,1,1,3){Playback=p with{LayerName=new("StoredB",7)}}],0,5);
     if(profiled.Single(i=>i.Start==1&&i.End==3) is not {} profileOverlap||profileOverlap.UniqueActions.ContainsKey(1)||profileOverlap.OverlapReasons[1]!=CinematicIntervalSweep.OverlapKind.DifferentNamedLayers||
        !CinematicIntervalSweep.DescribeOverlap(profileOverlap.OverlapReasons[1]).Contains("unverified"))throw new Exception("Stored overlap must remain unresolved");
