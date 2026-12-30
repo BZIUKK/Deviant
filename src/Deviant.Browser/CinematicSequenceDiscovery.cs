@@ -91,6 +91,22 @@ public static class CinematicOverlapCensus
     {
         token.ThrowIfCancellationRequested();if(entries.Count>CinematicCutsceneCatalog.MaximumLists)throw new InvalidDataException("Cinematic overlap census list cap.");
         using var scratch=memory.Reserve(8L*1024*1024,"bounded retained same-role overlap census");
+        return AnalyzeCore(entries,bind,token);
+    }
+    // One selected list uses the same exact census rules, independently bounded to 512 actions.
+    public static CinematicActionReference? FindSingleActorAnchor(CinematicCutsceneEntry entry,Func<CinematicActionReference,Binding?> bind,CancellationToken token=default)
+    {
+        token.ThrowIfCancellationRequested();if((entry.Activity??entry.SingleRoleOverlapActivity) is not {} activity||!entry.Complete||entry.QualifiedActions>CinematicIntervalSweep.MaximumActions||entry.ExactIndexedAnimations.Count!=entry.QualifiedAnimationActions||activity.Actions.Count!=entry.QualifiedAnimationActions)return null;
+        var census=AnalyzeCore([entry],bind,token);
+        // Never choose between multiple eligible typed actors implicitly. Other stored roles remain omitted.
+        if(census.CandidateRoles!=1||census.DistinctObjects!=1)return null;
+        // Prefer the strict-capable exact clip shared by the largest sum of nonoverlapping candidate spans.
+        return census.Ranked.SelectMany(c=>new[]{(Row:c.First,Seconds:c.End-c.Start),(Row:c.Second,Seconds:c.End-c.Start)})
+            .Where(x=>bind(x.Row)?.StrictAnchor==true).GroupBy(x=>x.Row.Clip).Select(g=>(Row:g.OrderBy(x=>x.Row.ActionStart).First().Row,Seconds:g.Sum(x=>x.Seconds)))
+            .OrderByDescending(x=>x.Seconds).ThenBy(x=>x.Row.ActionStart).FirstOrDefault().Row;
+    }
+    private static Result AnalyzeCore(IReadOnlyList<CinematicCutsceneEntry> entries,Func<CinematicActionReference,Binding?> bind,CancellationToken token)
+    {
         var counts=Enum.GetValues<Outcome>().ToDictionary(x=>x,_=>0);var seconds=Enum.GetValues<Outcome>().ToDictionary(x=>x,_=>0d);
         var ranked=new List<Candidate>();var objects=new HashSet<ulong>();int complete=0,noPair=0,missing=0,omissions=0,analyzed=0,candidateLists=0,candidateRoles=0,candidateActions=0,multi=0,unknownRoleIntervals=0;
         foreach(var entry in entries)

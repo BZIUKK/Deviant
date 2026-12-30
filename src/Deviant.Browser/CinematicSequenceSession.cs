@@ -11,26 +11,32 @@ public sealed class CinematicSequenceRequest
     public CinematicCutsceneEntry Entry { get; }
     public IReadOnlyList<AuthoredCinematicClipRequest> Candidates { get; }
     internal IReadOnlyList<AuthoredCinematicClipRequest> ExperimentalCandidates {get;}
-    private CinematicSequenceRequest(CinematicCutsceneEntry entry,IReadOnlyList<AuthoredCinematicClipRequest> candidates,IReadOnlyList<AuthoredCinematicClipRequest> experimental){Entry=entry;Candidates=candidates;ExperimentalCandidates=experimental;}
+    internal AuthoredCinematicClipRequest? SingleActorAnchor {get;}
+    private CinematicSequenceRequest(CinematicCutsceneEntry entry,IReadOnlyList<AuthoredCinematicClipRequest> candidates,IReadOnlyList<AuthoredCinematicClipRequest> experimental,AuthoredCinematicClipRequest? singleAnchor){Entry=entry;Candidates=candidates;ExperimentalCandidates=experimental;SingleActorAnchor=singleAnchor;}
     public static ulong? CandidateObjectGuid(CinematicActionReference action,CinematicRegistryRoleIndex registry,CinematicRigCompatibilityIndex compatibility)
     {var role=registry.ForAction(action);return AuthoredCinematicClipRequest.CanAttempt(role,compatibility.ForAction(action,registry))?role!.ObjectGuid:null;}
     public static bool CanAttempt(CinematicCutsceneEntry entry,CinematicRegistryRoleIndex registry,CinematicRigCompatibilityIndex compatibility)
     {
-        if(entry.Activity is not null)
+        if(entry.Activity is not null||entry.SingleRoleOverlapActivity is not null)
         {
-            try{return CinematicSequenceDiscovery.Describe(entry,a=>CandidateObjectGuid(a,registry,compatibility)) is not null;}
+            try{return CinematicSequenceDiscovery.Describe(entry,a=>CandidateObjectGuid(a,registry,compatibility)) is not null||FindIsolatedAnchor(entry,registry,compatibility) is not null;}
             catch(InvalidDataException){return false;}
         }
         // Optional summary unavailable: preserve the existing exact on-demand admission path.
         return entry.Complete&&entry.QualifiedActions<=512&&entry.ExactIndexedAnimations.Count==entry.QualifiedAnimationActions&&entry.ExactIndexedAnimations.Where(a=>CandidateObjectGuid(a,registry,compatibility) is not null).Select(a=>a.Keys.Primary).Distinct().Take(2).Count()==2;
     }
+    public static CinematicActionReference? FindIsolatedAnchor(CinematicCutsceneEntry entry,CinematicRegistryRoleIndex registry,CinematicRigCompatibilityIndex compatibility)=>
+        CinematicSequenceDiscovery.Describe(entry,a=>CandidateObjectGuid(a,registry,compatibility)) is not null?null:CinematicOverlapCensus.FindSingleActorAnchor(entry,a=>CinematicOverlapCensus.FromRetained(a,registry,compatibility));
     public static CinematicSequenceRequest Create(ArchiveSnapshot source,MovieCinematicBulkIndex cinematic,CinematicRegistryRoleIndex registry,CinematicRigCompatibilityIndex compatibility,CinematicCutsceneEntry entry)
     {
         if(!cinematic.Cutscenes.Any(e=>ReferenceEquals(e,entry))||!CanAttempt(entry,registry,compatibility))throw new InvalidDataException("Two exact stored character roles are not available in this cutscene.");
         var candidates=entry.ExactIndexedAnimations.Where(a=>AuthoredCinematicClipRequest.CanAttempt(registry.ForAction(a),compatibility.ForAction(a,registry)))
             .Select(a=>AuthoredCinematicClipRequest.Create(source,cinematic,registry,compatibility,a,true,entry)).ToArray();
         var experimental=entry.ExactIndexedAnimations.Count<=512?entry.ExactIndexedAnimations.Select(a=>AuthoredCinematicClipRequest.TryCreateExperimental(source,cinematic,registry,compatibility,a,entry)).OfType<AuthoredCinematicClipRequest>().ToArray():[];
-        return new(entry,Array.AsReadOnly(candidates),Array.AsReadOnly(experimental));
+        var anchor=FindIsolatedAnchor(entry,registry,compatibility);
+        var selectedAnchor=anchor is null?null:candidates.SingleOrDefault(c=>ReferenceEquals(c.Action,anchor));
+        if(anchor is not null&&selectedAnchor is null)throw new InvalidDataException("Single actor exact source anchor unavailable.");
+        return new(entry,Array.AsReadOnly(candidates),Array.AsReadOnly(experimental),selectedAnchor);
     }
 }
 
@@ -47,7 +53,8 @@ public sealed partial class CinematicSequenceSession : IDisposable
         private readonly RenderMesh mesh;
         private readonly IDisposable bindingRetention;
         private sealed record AlternateAdmission(CompatibleArchiveClipSession Clip,AuthoredCinematicSegment Segment):IDisposable{public void Dispose()=>Clip.Dispose();}
-        private readonly BoundedAlternateClipCache<int,AlternateAdmission> alternate=new();
+        private BoundedAlternateClipCache<int,AlternateAdmission> alternate=new();
+        internal void ReleaseAlternate(){if(alternate.Count==0)return;alternate.Dispose();alternate=new();}
         private readonly HashSet<int> refused=[];
         internal Actor(AuthoredCinematicClipRequest request,RenderAssetSnapshot model,CompatibleArchiveClipSession clip,AuthoredCinematicSegment segment,CharacterModelBindingResult modelBinding,RenderMesh mesh,IDisposable bindingRetention)
         {Request=request;Model=model;Clip=clip;Segment=segment;this.modelBinding=modelBinding;this.mesh=mesh;this.bindingRetention=bindingRetention;}
@@ -119,6 +126,7 @@ public sealed partial class CinematicSequenceSession : IDisposable
     public IReadOnlyList<RoleCoverageInterval> RoleCoverage {get;}
     public IReadOnlyList<Actor> Actors {get;}
     public string Name {get;}
+    public int OmittedStoredRoles {get;private set;}
     public double Start {get;}
     public double End {get;}
     public double Duration=>End-Start;
@@ -163,6 +171,7 @@ public sealed partial class CinematicSequenceSession : IDisposable
             experimental=FindExperimentalCandidates(request,doc,plan,token);
         }
         using var planning=budget.Reserve(checked(16384+plan.Sum(i=>(long)(i.UniqueActions.Count+i.AmbiguousRoles.Count)*160+256)+candidates.Length*1024L),"bounded interval sweep plan");
+        if(request.SingleActorAnchor is {} oneAnchor)return await OpenSingleAsync(source,request,oneAnchor,candidates,plan,experimental,provider,models,budget,token).ConfigureAwait(false);
         var pairs=(from a in candidates from b in candidates where a.FullClear&&b.FullClear&&a.Request.Action.ActionStart<b.Request.Action.ActionStart&&a.Request.Action.Keys.Primary!=b.Request.Action.Keys.Primary&&a.Request.Role.ObjectGuid!=b.Request.Role.ObjectGuid
             let start=Math.Max(a.Spec.Clock.StartSeconds!.Value,b.Spec.Clock.StartSeconds!.Value)
             let end=Math.Min(a.Spec.Clock.EndSeconds!.Value,b.Spec.Clock.EndSeconds!.Value)
@@ -225,6 +234,49 @@ public sealed partial class CinematicSequenceSession : IDisposable
             throw new InvalidDataException("No two compatible overlapping actor poses qualified in the bounded candidates. "+failure);
         }
         catch{retention.Dispose();throw;}
+    }
+    // One-role fallback is restricted to an exact candidate selected by the retained metadata census.
+    // The shared strict anchor is private during overlaps; opening it never makes those spans strict coverage.
+    private static async Task<CinematicSequenceSession> OpenSingleAsync(ArchiveSnapshot source,CinematicSequenceRequest request,AuthoredCinematicClipRequest anchor,
+        Candidate[] candidates,IReadOnlyList<CinematicIntervalSweep.Interval> plan,ExperimentalCandidate[] experimental,ICatalogReferenceProvider provider,NativeModelSession models,AssetMemoryBudget budget,CancellationToken token)
+    {
+        var planned=experimental.Where(c=>SameActor(anchor,c.First)&&SameActor(anchor,c.Second)&&(anchor.Clip==c.First.Clip||anchor.Clip==c.Second.Clip)).OrderBy(c=>c.Start).ToArray();
+        if(planned.Length==0)throw new InvalidDataException("No exact single-actor overlap candidate shares the strict source anchor.");
+        Actor? actor=null;CinematicTimelinePreview? timeline=null;CinematicSequenceSession? owned=null;IDisposable? retention=budget.Reserve(64*1024,"single-actor cutscene session metadata");
+        try
+        {
+            actor=await OpenActorAsync(source,anchor,provider,models,budget,token).ConfigureAwait(false);
+            using(var first=actor.Clip.CreateFrame(actor.Segment.SourceSeconds(0),true,token)){}using(var middle=actor.Clip.CreateFrame(actor.Segment.SourceSeconds(actor.Segment.Duration*.5),true,token)){}
+            timeline=await CinematicTimelinePreview.OpenAsync(source,request.Entry,anchor.Action,budget,token).ConfigureAwait(false);
+            var primary=new Span(planned[0].Start,planned[0].End,null,null,"Overlapping stored actions; experimental joint-only preview is optional.");
+            // Keep the anchor only at exact uniquely active actions of the same source. Distinct clips use the existing lazy strict path.
+            var byIndex=candidates.ToDictionary(c=>c.Index);var retained=new Dictionary<int,Occurrence?>();var anchorAction=candidates.Single(c=>ReferenceEquals(c.Request,anchor));
+            retained.Add(anchorAction.Index,new(actor,actor.Segment,anchorAction.Index));var spans=new List<Span>();
+            foreach(var interval in plan)
+            {
+                token.ThrowIfCancellationRequested();if(spans.Count>=32)break;Occurrence? occurrence=null;string? reason=null;
+                ulong role=anchor.Action.Keys.Primary;
+                if(interval.UnknownRoleActive||interval.AmbiguousRoles.Contains(role))reason=CinematicIntervalSweep.DescribeOverlap(interval.UnknownRoleActive?CinematicIntervalSweep.OverlapKind.UncertainInterval:interval.OverlapReasons.GetValueOrDefault(role,CinematicIntervalSweep.OverlapKind.UnknownProperties));
+                else if(interval.UniqueActions.TryGetValue(role,out int index)&&byIndex.TryGetValue(index,out var candidate)&&SameActor(anchor,candidate.Request)&&candidate.Request.Clip==anchor.Clip)
+                {
+                    if(!retained.TryGetValue(index,out occurrence)&&retained.Count<4)
+                    {
+                        retained[index]=null;
+                        try{var spec=await candidate.Request.RevalidateAsync(source,budget,token).ConfigureAwait(false);if(spec?.Bind(actor.Clip.Binding.Timing) is {} segment){using var initial=actor.Clip.CreateFrame(segment.SourceSeconds(0),true,token);using var mid=actor.Clip.CreateFrame(segment.SourceSeconds(segment.Duration*.5),true,token);retained[index]=occurrence=new(actor,segment,index);}}
+                        catch(Exception e)when(e is InvalidDataException or IOException||e is ArchiveException {Code:"AssetMemoryLimit"}){}
+                    }
+                    if(occurrence is null||interval.Start<occurrence.Segment.TimelineStart||interval.End>occurrence.Segment.TimelineEnd){occurrence=null;reason="Exact actor pose unavailable.";}
+                }
+                else reason="No active qualified stored animation.";
+                if(spans.LastOrDefault() is {} last&&last.End==interval.Start&&last.First?.Index==occurrence?.Index&&last.FirstUnavailable==reason)spans[^1]=last with{End=interval.End};else spans.Add(new(interval.Start,interval.End,occurrence,null,reason));
+            }
+            owned=new(source,budget,request.Entry.DisplayName,[actor],primary,spans.AsReadOnly(),timeline,retention);actor=null;timeline=null;retention=null;
+            owned.OmittedStoredRoles=Math.Max(0,(request.Entry.Activity??request.Entry.SingleRoleOverlapActivity)?.Actions.Where(a=>a.RoleKey!=0).Select(a=>a.RoleKey).Distinct().Count()-1??0);
+            owned.PrepareLazyPlan(source,candidates,plan,budget,token);owned.PrepareExperimental(planned);
+            if(!owned.HasExperimentalOverlapCandidate)throw new InvalidDataException("Single-actor overlap preparation exceeds available memory.");
+            token.ThrowIfCancellationRequested();var result=owned;owned=null;return result;
+        }
+        finally{owned?.Dispose();timeline?.Dispose();actor?.Dispose();retention?.Dispose();}
     }
     // Retain exact repeated occurrences only when their full source rig/model/clip already matches a live qualified actor session.
     // No new source clip/model read, no source substitution, no runtime blend inference.
@@ -335,7 +387,7 @@ public sealed partial class CinematicSequenceSession : IDisposable
             token.ThrowIfCancellationRequested();foreach(var actor in Actors)actor.Clip.EnsureUnchanged();
             var stored=timeline?.SampleStored(time);var first=slots.FirstOrDefault(s=>s is not null);
             var actorFrame=stored is null||first is null?null:new CinematicTimelinePreview.Frame(time,first.SourceSeconds,first.ActionIndex,stored.Shot,stored.Markers,stored.Camera);
-            return new(time,slots,Actors.Count==2?[span.FirstUnavailable,span.SecondUnavailable]:[span.FirstUnavailable,span.SecondUnavailable,span.ThirdUnavailable],actorFrame,stored);
+            return new(time,slots,new[]{span.FirstUnavailable,span.SecondUnavailable,span.ThirdUnavailable}.Take(Actors.Count).ToArray(),actorFrame,stored);
         }
         catch{foreach(var slot in slots)slot?.Pose.Dispose();throw;}
     }
@@ -377,7 +429,7 @@ public sealed partial class CinematicSequenceSession : IDisposable
     {
             var baseline=SampleStoredClock(elapsed,token);
             var interval=lazySpans.FirstOrDefault(s=>s.Start<=baseline.TimelineSeconds&&baseline.TimelineSeconds<s.End);
-            if(interval is null||lazySource is not {} source||lazyBudget is not {} budget)return baseline;
+            if(interval is null||lazySource is not {} source||lazyBudget is not {} budget){if(Actors.Count==1)Actors[0].ReleaseAlternate();return baseline;}
             var slots=baseline.DetachSlots();baseline.Dispose();var reasons=baseline.UnavailableReasons.ToArray();var qualified=new List<(int Actor,int Action)>();var sampledAlternates=new CompatibleArchiveClipSession?[slots.Length];
             try
             {

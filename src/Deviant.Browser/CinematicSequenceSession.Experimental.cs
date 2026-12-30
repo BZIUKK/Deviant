@@ -31,7 +31,7 @@ public sealed partial class CinematicSequenceSession
     private static IReadOnlyList<ExperimentalOverlapInterval> UniqueActiveExperimentalOverlaps(IReadOnlyList<ExperimentalOverlapInterval> candidates,double time,IReadOnlyList<bool> blankActors,CancellationToken token)
     {
         token.ThrowIfCancellationRequested();
-        if(candidates.Count>32||blankActors.Count is <2 or >3||!double.IsFinite(time))return [];
+        if(candidates.Count>32||blankActors.Count is <1 or >3||!double.IsFinite(time))return [];
         var active=new List<ExperimentalOverlapInterval>();
         foreach(var candidate in candidates){token.ThrowIfCancellationRequested();if(candidate is null||candidate.ActorIndex<0||candidate.ActorIndex>=blankActors.Count||candidate.FirstAction<0||candidate.SecondAction<=candidate.FirstAction||!double.IsFinite(candidate.Start)||!double.IsFinite(candidate.End)||candidate.Start<0||candidate.End<=candidate.Start)return [];
             if(blankActors[candidate.ActorIndex]&&candidate.Start<=time&&time<candidate.End)active.Add(candidate);}
@@ -92,6 +92,13 @@ public sealed partial class CinematicSequenceSession
         if(Interlocked.CompareExchange(ref sampling,1,0)!=0)throw new InvalidOperationException("Stored cutscene sampling must be serialized.");
         Frame? baseline=null;SlotFrame?[]? ownedSlots=null;
         try{
+            // A single-actor preview can alternate between one experimental source and one strict lazy source.
+            // Release the other kind before any admission, rather than holding two alternates for one rig.
+            if(Actors.Count==1)
+            {
+                double time=elapsed==KnownDuration?KnownEnd:Math.Clamp(KnownStart+elapsed,KnownStart,KnownEnd);
+                if(UniqueActiveExperimentalOverlaps(ExperimentalOverlapCandidates,time,[true],token).Count!=0)Actors[0].ReleaseAlternate();else ReleaseExperimentalAdmission();
+            }
             baseline=await SampleStoredClockCoreAsync(elapsed,token,true).ConfigureAwait(false);
             // Ambiguity is resolved before consulting refusals. A remembered refusal does not occupy an admission slot.
             var unique=UniqueActiveExperimentalOverlaps(ExperimentalOverlapCandidates,baseline.TimelineSeconds,baseline.Slots.Select(slot=>slot is null).ToArray(),token);
