@@ -11,12 +11,90 @@ using Deviant.Assets;
 using Deviant.Browser;
 using Deviant.Desktop;
 using Deviant.Formats.Narrative;
+using Deviant.Formats.Models;
+using Deviant.Formats.Scenes;
 class Program
 {
  [STAThread] static void Main(string[] args){
   var app=new Application();int exit=1;var dispatcher=Dispatcher.CurrentDispatcher;
   app.Resources.MergedDictionaries.Add(new ResourceDictionary{Source=new Uri("pack://application:,,,/Deviant;component/ControlStyles.xaml",UriKind.Absolute)});
   dispatcher.BeginInvoke(async()=>{try{
+   if(args.Length==2&&args[1]=="--mask-channel-coverage")
+   {
+    using var cancel=new CancellationTokenSource(TimeSpan.FromSeconds(90));var token=cancel.Token;
+    long read=0;void Admit(string stage,long n){token.ThrowIfCancellationRequested();if(n<0||n>96L*1024*1024-read)throw new InvalidDataException("Exact mask source read cap.");read+=n;}
+    using var admission=AssetLoadDiagnostics.UseArchiveReadAdmission(Admit);
+    var path=ArchiveReader.ResolveIndex(args[0]);Admit("IndexOpen",checked(2*new FileInfo(path).Length));
+    var source=await new ArchiveReader().OpenAsync(path,cancellationToken:token);
+    if(source.IndexContentId!="e1a97a33ae8c9e651266dc2370aa5e18b64db697bc83b77f16c84031b62c36a4")throw new Exception("Unexpected exact source.");
+    var rev=new SourceRevision(source.IndexContentId,source.PhysicalSourceStamp);
+    ResourceIdentity Id(long n)=>new(source.IndexContentId,n);
+    foreach(var (id,ordinal,size) in new[]{(28535u,232627,57434),(40797u,232629,736204)})
+    {
+        var rows=source.Records.Where(r=>r.Type==2033&&r.Id==id).ToArray();
+        if(rows.Length!=1||rows[0].Validity!=Deviant.Core.ResourceValidity.Valid||rows[0].Ordinal!=ordinal||rows[0].StoredSize!=size)throw new Exception("Exact native mask occurrence clip unavailable or ambiguousKeys.");
+    }
+    var maskBudget=new AssetMemoryBudget(512L*1024*1024);
+    var scriptRow=source.Records[232613];if(scriptRow.Type!=4288||scriptRow.StoredSize>MovieTimelineReader.MaximumBulkInputBytes)throw new Exception("Exact script unavailable");
+    MovieAnimationPlaybackProfile p0,p2;
+    using(var scratch=maskBudget.Reserve(checked(scriptRow.StoredSize*4+16L*1024*1024),"exact animation property fixture"))
+    {
+      var bytes=await new ArchiveResourceResolver(source).ReadAsync(Id(232613),0,checked((int)scriptRow.StoredSize),token);
+      var doc=new MovieTimelineReader().DecodePrefix(scriptRow.Type,bytes,16919,60241,token);
+      if(!doc.Complete||doc.Actions.Count!=86||doc.ListEnd!=60241||doc.ListSha256!="4983157d7a07eec34cedf84a10d2a209addd108df5a80c47503527d3d1a69dd6")throw new Exception("Exact retained FunFair list changed.");
+      var a=doc.Actions.Single(a=>a.Index==33);var b=doc.Actions.Single(a=>a.Index==35);
+      if(a.StoredAliasKeys?.Primary!=0x66C13C05F53E1BD0UL||b.StoredAliasKeys?.Primary!=a.StoredAliasKeys?.Primary||
+         a.AnimationReference?.Id!=28535||b.AnimationReference?.Id!=40797||
+         a.PhysicalTiming.StartSeconds!=0||b.PhysicalTiming.StartSeconds!=0||
+         a.PhysicalTiming.EndSeconds!=b.PhysicalTiming.EndSeconds||a.AnimationPlaybackProfile is not {} ap||b.AnimationPlaybackProfile is not {} bp)
+         throw new Exception("Exact authored mask overlap changed.");
+      p0=ap;p2=bp;
+      Console.WriteLine($"Exact authored overlap 0..{a.PhysicalTiming.EndSeconds:R}, masks {p0.AnimMask}/{p0.SecondaryMaskRaw} and {p2.AnimMask}/{p2.SecondaryMaskRaw}");
+    }
+    if(source.Records[177508] is not {Type:29,Id:2724})throw new Exception("Exact Alice rig container differs.");
+    using(var lease=await NativeContainerLease.OpenMetadataAsync(source,Id(177508),maskBudget,token))
+    using(var rigScratch=maskBudget.Reserve(64L*1024*1024,"directed skeleton node-array coverage"))
+    using(var a=await NativeInlineAnimationClipSession.OpenAsync(source,Id(232627),28535,maskBudget,token:token))
+    using(var b=await NativeInlineAnimationClipSession.OpenAsync(source,Id(232629),40797,maskBudget,token:token))
+    {
+        if(!lease.IsMetadataOnly)throw new Exception("Metadata-only rig required.");
+        var skeleton=lease.Directory.FindNative(2013,356).Single();
+        if(!new SceneEntityReader().TryRead(skeleton,out var entity,out var error,token)||entity is null)throw new InvalidDataException(error);
+        if(!new NativeSkeletonReader().TryRead(skeleton,entity,out var sk,out error,token)||sk is null)throw new InvalidDataException(error);
+        if(sk.EntityNode is not {} nodeRef||!uint.TryParse(nodeRef.Id,out var nodeId))throw new Exception("Exact typed NODEAR reference unavailable.");
+        var nodeArray=lease.Directory.FindNative(2138,nodeId).Single();
+        var prefix=new NativeNodeArrayReader().Read(nodeArray,rev,lease.SourceExtents,token:token);
+        var body=new NativeNodeArrayBodyReader().Read(prefix,token:token).Value??throw new InvalidDataException("Native node-array body unavailable.");
+        if(!new NativeSkeletonNodeArrayBindingReader().TryRead(sk,rev,body,out var rig,out error,token)||rig is null||rig.Entries.Count!=492)throw new InvalidDataException(error??"Exact Alice rig key count differs.");
+        var ab=new NativeAnimationRigBinding(rig,a.Samples,a.Identity,a.Revision,1f);
+        var keyed=rig.Entries.GroupBy(x=>x.Descriptor.Key).ToDictionary(g=>g.Key,g=>g.Count());
+        int missing=b.Samples.Tracks.Count(t=>t.Key!=0&&!keyed.ContainsKey(t.Key));
+        int ambiguousKeys=b.Samples.Tracks.Count(t=>t.Key!=0&&keyed.GetValueOrDefault(t.Key)>1);
+        Console.WriteLine($"ACTUAL rig={rig.SkeletonIdentity.Key} nodes={rig.Entries.Count} headKeys={rig.Entries.Count(x=>x.Descriptor.Key==0x9EC266B5)} lcHeadKeys={rig.Entries.Count(x=>x.Descriptor.Key==0x83207FFB)} rawClipTracks={a.Samples.Tracks.Count}/{b.Samples.Tracks.Count}");
+        Console.WriteLine($"Second clip key classification: missing={missing}, ambiguousKeys={ambiguousKeys}, exact unique={b.Samples.Tracks.Count(t=>t.Key!=0&&keyed.GetValueOrDefault(t.Key)==1)}, selectorZero={b.Samples.Tracks.Count(t=>t.Key==0)}");
+        Console.WriteLine($"Missing exact native keys: {string.Join(",",b.Samples.Tracks.Where(t=>t.Key!=0&&!keyed.ContainsKey(t.Key)).Select(t=>t.Key.ToString("X8")))}");
+        Console.WriteLine($"Actual clip sourceSHA={a.Extent.PayloadSha256}/{b.Extent.PayloadSha256}");
+        if(missing+ambiguousKeys==0)throw new Exception("Previously refused clip changed, reassess exact binding before qualifying.");
+        try{_ = new NativeAnimationRigBinding(rig,b.Samples,b.Identity,b.Revision,1f);throw new Exception("Unresolved rig clip must remain refused.");}
+        catch(InvalidDataException ex) when(ex.Message=="AnimationRigKeysUnavailable"){}
+        var ca=ab.ProjectUnmaskedAuthoredCoverage(rev,token);
+        Console.WriteLine($"First exact profile known={p0.MetadataQualified} mirror={p0.Mirror} retarget={p0.BodyRetarget} eyes={p0.DisableEyes} graph={p0.HasGraphReference} maskOverride={p0.EnableBlendMask} graphBlend={p0.BlendToMotionGraph} additive={p0.HasAdditiveReference} roots={rig.Entries.Count(e=>e.Node.StoredParent==uint.MaxValue)} firstParent={rig.Entries[0].Node.StoredParent}");
+        if(p0.BodyRetarget!=1||ab.ProjectStoredChannelCoverage(p0,rev,token) is not null||ca is null||ca.Mask is not null)throw new Exception("Exact retarget remains unresolved; raw coverage should qualify independently.");
+        int Count(NativeAnimationRigBinding.StoredChannel flags)=>System.Numerics.BitOperations.PopCount((uint)flags);
+        Console.WriteLine($"QUALIFIED CLIP {ca.ClipIdentity.Ordinal} mask=<unapplied> availableTracks={ca.AvailableTrackCount} authoredTRS={ca.AvailableTrackCount*3} rawCoveredTracks={ca.CoveredTracks.Count} rawCoveredTRS={ca.CoveredTracks.Count*3} rawEncodedDynamic={ca.CoveredTracks.Sum(r=>Count(r.EncodedDynamic))} rawMeasuredChanging={ca.CoveredTracks.Sum(r=>Count(r.MeasuredChanging))}");
+        if(ca.CoveredTracks.Any(r=>(r.MeasuredChanging&~r.EncodedDynamic)!=0))throw new Exception("Stored constant channel varied unexpectedly.");
+        if(ab.ProjectUnmaskedAuthoredCoverage(rev with{PhysicalSourceStamp="stale"},token) is not null||
+           NativeAnimationRigBinding.CompareStoredChannelCoverage(ca,ca with{SkeletonIdentity=new(source.IndexContentId,1)},rev,token) is not null||
+           ab.ProjectStoredChannelCoverage(p0 with{EnableBlendMask=1},rev,token) is not null)
+           throw new Exception("Stale/foreign/unsupported coverage must be refused.");
+        using var stopped=new CancellationTokenSource();stopped.Cancel();
+        try{ab.ProjectUnmaskedAuthoredCoverage(rev,stopped.Token);throw new Exception("Coverage cancellation ignored");}catch(OperationCanceledException){}
+        Console.WriteLine("PAIR OVERLAP unavailable: second exact clip does not bind completely to the selected rig; no partial pose or combined channel coverage published.");
+        lease.EnsureUnchanged();a.EnsureUnchanged();b.EnsureUnchanged();
+    }
+    if(maskBudget.UsedBytes!=0)throw new Exception("Exact mask comparison ledger leak.");
+    Console.WriteLine($"PASS exact authored pair positive/negative binding, current rig, no geometry/pose composition, bounded reads={read:N0}, ledger=0.");exit=0;return;
+   }
    if(args.Length==2&&args[1]=="--animation-profiles")
    {
     using var cancel=new CancellationTokenSource(TimeSpan.FromSeconds(30));var token=cancel.Token;
@@ -87,6 +165,26 @@ class Program
        throw new Exception("Unsupported/ambiguous rig mask must remain unknown.");
     using(var maskCancel=new CancellationTokenSource()){maskCancel.Cancel();try{CinematicIntervalSweep.ProjectStoredMask(mask2,maskRig,maskCancel.Token);throw new Exception("Mask cancellation ignored");}catch(OperationCanceledException){}}
     Console.WriteLine("PASS generated native masks 0,2,8 exact joint eligibility, root selector, descendants, optional LC subtree, overlap, ambiguity, cap and cancellation; not composition");
+    var testRev=new SourceRevision("fixture-index","fixture-current");var testRig=new ResourceIdentity(testRev.IndexContentId,1);
+    var aCoverage=new NativeAnimationRigBinding.StoredChannelCoverage(new(testRev.IndexContentId,2),testRig,testRev,0,3,[
+        new(0,0,NativeAnimationRigBinding.StoredChannel.Translation,NativeAnimationRigBinding.StoredChannel.Translation),
+        new(2,10,NativeAnimationRigBinding.StoredChannel.All,NativeAnimationRigBinding.StoredChannel.Rotation),
+        new(3,11,NativeAnimationRigBinding.StoredChannel.None,NativeAnimationRigBinding.StoredChannel.None)]);
+    var bCoverage=new NativeAnimationRigBinding.StoredChannelCoverage(new(testRev.IndexContentId,3),testRig,testRev,2,3,[
+        new(2,10,NativeAnimationRigBinding.StoredChannel.Rotation,NativeAnimationRigBinding.StoredChannel.Rotation),
+        new(3,11,NativeAnimationRigBinding.StoredChannel.None,NativeAnimationRigBinding.StoredChannel.None)]);
+    if(NativeAnimationRigBinding.CompareStoredChannelCoverage(aCoverage,bCoverage,testRev) is not {SharedTracks:2,SharedAuthoredChannels:6,SharedEncodedDynamicChannels:1,SharedMeasuredChangingChannels:1,BothMasksApplied:true}||
+       NativeAnimationRigBinding.CompareStoredChannelCoverage(aCoverage with{Mask=null},bCoverage,testRev) is not {SharedTracks:2,SharedAuthoredChannels:6,BothMasksApplied:false}||
+       NativeAnimationRigBinding.CompareStoredChannelCoverage(aCoverage,bCoverage,testRev with{PhysicalSourceStamp="other"}) is not null||
+       NativeAnimationRigBinding.CompareStoredChannelCoverage(aCoverage,bCoverage with{SkeletonIdentity=new(testRev.IndexContentId,99)},testRev) is not null||
+       NativeAnimationRigBinding.CompareStoredChannelCoverage(aCoverage,bCoverage with{CoveredTracks=[new(2,99,0,0)]},testRev) is not null||
+       NativeAnimationRigBinding.CompareStoredChannelCoverage(aCoverage,bCoverage with{CoveredTracks=[bCoverage.CoveredTracks[0],bCoverage.CoveredTracks[0]]},testRev) is not null||
+       NativeAnimationRigBinding.CompareStoredChannelCoverage(aCoverage,bCoverage with{CoveredTracks=[new(3,11,0,NativeAnimationRigBinding.StoredChannel.Scale)]},testRev) is not null||
+       NativeAnimationRigBinding.CompareStoredChannelCoverage(aCoverage,bCoverage with{AvailableTrackCount=8194},testRev) is not null||
+       NativeAnimationRigBinding.CompareStoredChannelCoverage(aCoverage,bCoverage with{Mask=9},testRev) is not null)
+       throw new Exception("Exact stored channel coverage comparison failed.");
+    using(var coverCancel=new CancellationTokenSource()){coverCancel.Cancel();try{NativeAnimationRigBinding.CompareStoredChannelCoverage(aCoverage,bCoverage,testRev,coverCancel.Token);throw new Exception("Channel comparison cancellation ignored");}catch(OperationCanceledException){}}
+    Console.WriteLine("PASS exact pointer-free channel coverage comparison retains authored constant TRS, separate varying bits, rejects stale/mismatched/ambiguous/malformed/capped data.");
     var profiled=CinematicIntervalSweep.Plan([new CinematicIntervalSweep.Action(1,1,0,5){Playback=p},new CinematicIntervalSweep.Action(2,1,1,3){Playback=p with{LayerName=new("StoredB",7)}}],0,5);
     if(profiled.Single(i=>i.Start==1&&i.End==3) is not {} profileOverlap||profileOverlap.UniqueActions.ContainsKey(1)||profileOverlap.OverlapReasons[1]!=CinematicIntervalSweep.OverlapKind.DifferentNamedLayers||
        !CinematicIntervalSweep.DescribeOverlap(profileOverlap.OverlapReasons[1]).Contains("unverified"))throw new Exception("Stored overlap must remain unresolved");

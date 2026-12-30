@@ -2,6 +2,7 @@ using System.Numerics;
 using Deviant.Assets;
 using Deviant.Formats.Animation;
 using Deviant.Formats.Models;
+using Deviant.Formats.Narrative;
 using Deviant.Formats.Scenes;
 
 namespace Deviant.Browser;
@@ -74,6 +75,106 @@ public sealed class NativeAnimationRigBinding
     public IReadOnlyList<NativeAnimationJointBinding> Joints { get; }
     public IReadOnlyList<NativeAnimationTrackBinding> Tracks { get; }
     public IReadOnlyList<uint> MissingKeys { get; }
+    // A wide v14 track stores all three TRS channels. Flags identify changing
+    // encoding lanes, not the absence of the constant authored channel values.
+    [Flags] public enum StoredChannel : byte { None=0,Translation=1,Rotation=2,Scale=8,All=11 }
+    public sealed record CoveredTrack(int Selector,uint Key,StoredChannel EncodedDynamic,StoredChannel MeasuredChanging);
+    public sealed record StoredChannelCoverage(ResourceIdentity ClipIdentity,ResourceIdentity SkeletonIdentity,SourceRevision Revision,
+        uint? Mask,int AvailableTrackCount,IReadOnlyList<CoveredTrack> CoveredTracks);
+    public sealed record StoredChannelOverlap(int SharedTracks,int SharedAuthoredChannels,int SharedEncodedDynamicChannels,int SharedMeasuredChangingChannels,bool BothMasksApplied);
+    /// <summary>Only current exact key-bound, fully decoded track data. Mask selection changes eligibility,
+    /// not decoded channel presence. Measured variation compares source samples over the entire clip
+    /// (quaternion sign equivalent); it does not imply activity during a specific authored trim,
+    /// runtime layer weight, blend, or resulting pose. Optional unsupported profiles return unknown.</summary>
+    public StoredChannelCoverage? ProjectStoredChannelCoverage(MovieAnimationPlaybackProfile? profile,
+        SourceRevision current,CancellationToken token=default)
+    {
+        token.ThrowIfCancellationRequested();
+        if(current!=Revision)return null;
+        var mask=CinematicIntervalSweep.ProjectStoredMask(profile,Joints.Select(j=>new CinematicIntervalSweep.MaskRigJoint(j.Key,
+            j.ParentOrdinal is int p?(uint)p:uint.MaxValue)).ToArray(),token);
+        return mask is null?null:ProjectCoverage(profile!.AnimMask,mask,current,token);
+    }
+    /// <summary>Raw stored channels independently of authored action masks/retargeting.
+    /// Null Mask means no eligibility or action-binding claim. The exact source track/rig
+    /// key correspondence remains qualified by this binding, not by inferred names.</summary>
+    public StoredChannelCoverage? ProjectUnmaskedAuthoredCoverage(SourceRevision current,CancellationToken token=default)
+    {
+        token.ThrowIfCancellationRequested();
+        if(current!=Revision)return null;
+        return ProjectCoverage(null,new(Array.AsReadOnly(Enumerable.Range(0,rig.MatrixCount).ToArray()),true),current,token);
+    }
+    private StoredChannelCoverage? ProjectCoverage(uint? maskIndex,CinematicIntervalSweep.MaskEligibility mask,
+        SourceRevision current,CancellationToken token)
+    {
+        token.ThrowIfCancellationRequested();
+        if(current!=Revision||clip.Tracks.Count is <1 or >8193||(long)clip.Timing.Count*clip.Tracks.Count>AnimationWideSamples.MaximumSamples)return null;
+        var rows=new List<CoveredTrack>(Math.Min(mask.RigOrdinals.Count+1,clip.Tracks.Count));
+        var eligible=new bool[rig.MatrixCount];
+        foreach(var ordinal in mask.RigOrdinals)eligible[ordinal]=true;
+        foreach(var binding in Tracks)
+        {
+            token.ThrowIfCancellationRequested();
+            if(eligible[binding.NodeOrdinal])rows.Add(Project(binding.NodeOrdinal+1,binding.Key,binding.TrackOrdinal));
+        }
+        if(rootTrack>=0&&mask.SelectorZeroEligible)rows.Add(Project(0,0,rootTrack));
+        token.ThrowIfCancellationRequested();
+        return new(ClipIdentity,SkeletonIdentity,Revision,maskIndex,clip.Tracks.Count,
+            Array.AsReadOnly(rows.OrderBy(r=>r.Selector).ToArray()));
+
+        CoveredTrack Project(int selector,uint key,int track)
+        {
+            var encoded=(StoredChannel)(clip.Tracks[track].Flags&(byte)StoredChannel.All);
+            var initial=clip.RawSample(0,track);StoredChannel changing=StoredChannel.None;
+            for(int frame=1;frame<clip.Timing.Count;frame++)
+            {
+                if((frame&255)==0)token.ThrowIfCancellationRequested();
+                var next=clip.RawSample(frame,track);
+                if(next.Rotation!=initial.Rotation&&next.Rotation!=-initial.Rotation)changing|=StoredChannel.Rotation;
+                if(next.Translation.X!=initial.Translation.X||next.Translation.Y!=initial.Translation.Y||next.Translation.Z!=initial.Translation.Z)changing|=StoredChannel.Translation;
+                if(next.Scale.X!=initial.Scale.X||next.Scale.Y!=initial.Scale.Y||next.Scale.Z!=initial.Scale.Z)changing|=StoredChannel.Scale;
+                if(changing==StoredChannel.All)break;
+            }
+            return new(selector,key,encoded,changing);
+        }
+    }
+    /// <summary>Intersect authored TRS channels on the exact same current rig only. Never
+    /// equates eligibility or measured variation with native blend precedence.</summary>
+    public static StoredChannelOverlap? CompareStoredChannelCoverage(StoredChannelCoverage? a,StoredChannelCoverage? b,
+        SourceRevision current,CancellationToken token=default)
+    {
+        token.ThrowIfCancellationRequested();
+        if(a is null||b is null||current is null||a.SkeletonIdentity is null||b.SkeletonIdentity is null||a.ClipIdentity is null||b.ClipIdentity is null||a.Revision!=current||b.Revision!=current||a.SkeletonIdentity!=b.SkeletonIdentity||
+            a.SkeletonIdentity.IndexContentId!=current.IndexContentId||a.ClipIdentity.IndexContentId!=current.IndexContentId||
+            b.ClipIdentity.IndexContentId!=current.IndexContentId||!Valid(a)||!Valid(b))return null;
+        var right=b.CoveredTracks.ToDictionary(r=>r.Selector);int shared=0,dynamic=0,changing=0;
+        foreach(var left in a.CoveredTracks)
+        {
+            token.ThrowIfCancellationRequested();
+            if(!right.TryGetValue(left.Selector,out var match))continue;
+            if(left.Key!=match.Key)return null;
+            shared++;
+            dynamic+=BitOperations.PopCount((uint)(left.EncodedDynamic&match.EncodedDynamic));
+            changing+=BitOperations.PopCount((uint)(left.MeasuredChanging&match.MeasuredChanging));
+        }
+        return new(shared,shared*3,dynamic,changing,a.Mask is not null&&b.Mask is not null);
+
+        bool Valid(StoredChannelCoverage value)
+        {
+            if(value.Mask is not (null or 0 or 2 or 8)||value.CoveredTracks is null||value.AvailableTrackCount is <1 or >8193||
+                value.CoveredTracks.Count>value.AvailableTrackCount||value.Mask is null&&value.CoveredTracks.Count!=value.AvailableTrackCount)return false;
+            int previous=-1;var keys=new HashSet<uint>();
+            foreach(var row in value.CoveredTracks)
+            {
+                token.ThrowIfCancellationRequested();
+                if(row is null||row.Selector<=previous||row.Selector>8192||!keys.Add(row.Key)||
+                    (row.Selector==0)!=(row.Key==0)||row.Selector==0&&value.Mask is not (null or 0)||
+                    (row.EncodedDynamic&~StoredChannel.All)!=0||(row.MeasuredChanging&~row.EncodedDynamic)!=0)return false;
+                previous=row.Selector;
+            }
+            return true;
+        }
+    }
     public AnimationVersion14Timing Timing => clip.Timing;
     public float TranslationScale => translationScale;
 
