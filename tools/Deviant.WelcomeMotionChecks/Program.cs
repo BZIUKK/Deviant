@@ -73,12 +73,33 @@ Check(WelcomeMotionMath.ShouldAnimate(true,true,true,false,false,false),"visible
 Check(WelcomeMotionMath.ShouldDrawPattern(false,false)&&!WelcomeMotionMath.ShouldDrawPattern(true,false)&&!WelcomeMotionMath.ShouldDrawPattern(false,true),"disabled, saver, reduced-motion and high-contrast show solid background");
 Check(Math.Abs(WelcomeMotionMath.FrameInterval(true).TotalMilliseconds-1000d/60)<.001&&WelcomeMotionMath.FrameInterval(true)==WelcomeMotionMath.FrameInterval(false),"shared 60Hz target cadence for all visible surfaces");
 Check(!WelcomeMotionMath.ShouldAnimate(false,true,true,false,false,false)&&!WelcomeMotionMath.ShouldAnimate(true,false,true,false,false,false)&&!WelcomeMotionMath.ShouldAnimate(true,true,false,false,false,false)&&!WelcomeMotionMath.ShouldAnimate(true,true,true,true,false,false)&&!WelcomeMotionMath.ShouldAnimate(true,true,true,false,true,false)&&!WelcomeMotionMath.ShouldAnimate(true,true,true,false,false,true),"manual, unloaded, hidden, minimized, accessibility, saver stop");
+Check(WelcomeMotionMath.EffectiveFrameRate(165,0)==165&&WelcomeMotionMath.EffectiveFrameRate(144,120)==120&&WelcomeMotionMath.EffectiveFrameRate(60,240)==60,"Automatic and manual maximum are bounded by monitor mode");
+Check(WelcomeMotionMath.EffectiveFrameRate(null,0)==60&&WelcomeMotionMath.EffectiveFrameRate(1,30)==30&&WelcomeMotionMath.EffectiveFrameRate(1001,240)==60,"unknown or invalid display mode uses 60Hz fallback");
+Check(WelcomeMotionMath.FrameInterval(165).TotalSeconds>=1d/165&&WelcomeMotionMath.FrameInterval(144).TotalSeconds>=1d/144,"timer interval rounds up, never targets above cap");
+var refresh=new WelcomeMonitorRate();int queries=0;int? actualRate=60;
+int? ReadRate(nint id){queries++;return actualRate;}
+Check(refresh.Update(1,ReadRate)&&refresh.Effective(0)==60&&queries==1,"initial monitor mode queried");
+Check(!refresh.Update(1,ReadRate)&&queries==1,"moving within same monitor avoids repeat mode query");
+actualRate=165;Check(refresh.Update(2,ReadRate)&&refresh.Effective(0)==165&&refresh.Effective(90)==90&&queries==2,"mixed-Hz monitor move changes cap");
+actualRate=144;Check(refresh.Update(2,ReadRate,true)&&refresh.Effective(0)==144&&queries==3,"display mode invalidation refreshes same monitor");
+actualRate=null;Check(refresh.Update(2,ReadRate,true)&&refresh.Effective(240)==60&&refresh.Effective(30)==30&&queries==4,"display failure falls back without exceeding manual cap");
+Check(refresh.Update(0,ReadRate)&&refresh.Effective(0)==60&&queries==4,"missing monitor does not call native reader");
 var root=Directory.CreateTempSubdirectory("Deviant-welcome-motion-");var settings=root.CreateSubdirectory("settings").FullName;var cache=root.CreateSubdirectory("cache").FullName;
 File.WriteAllText(Path.Combine(settings,"cache.json"),JsonSerializer.Serialize(new {Location=cache,AssetMemoryMiB=768,FuturePreference=42}));
 using(var model=new CacheManager(settings)){Check(model.AnimatedBackground,"legacy default enabled");await model.SetAnimatedBackgroundAsync(false);Check(!model.AnimatedBackground&&model.AssetMemoryMiB==768,"manual toggle preserves budget");}
 using(var model=new CacheManager(settings)){Check(!model.AnimatedBackground,"manual toggle persists");await model.SetAnimatedBackgroundAsync(true);}
-using(var model=new CacheManager(settings))Check(model.AnimatedBackground,"manual re-enable persists");
+using(var model=new CacheManager(settings)){Check(model.AnimatedBackground,"manual re-enable persists");Check(model.BackgroundFrameRateCap==0,"legacy configuration defaults Automatic");await model.SetBackgroundFrameRateCapAsync(144);Check(model.BackgroundFrameRateCap==144&&model.AssetMemoryMiB==768,"manual frame cap persisted without budget change");try{await model.SetBackgroundFrameRateCapAsync(123);throw new Exception("invalid cap accepted");}catch(ArgumentOutOfRangeException){Check(model.BackgroundFrameRateCap==144,"invalid requested cap refuses without change");}}
+using(var model=new CacheManager(settings)){Check(model.BackgroundFrameRateCap==144,"manual cap persists between sessions");await model.SetBackgroundFrameRateCapAsync(0);}
+using(var model=new CacheManager(settings))Check(model.BackgroundFrameRateCap==0,"Automatic selection persists");
 using(var document=JsonDocument.Parse(File.ReadAllText(Path.Combine(settings,"cache.json"))))Check(document.RootElement.GetProperty("FuturePreference").GetInt32()==42,"unknown preferences preserved");
+var unknown=System.Text.Json.Nodes.JsonNode.Parse(File.ReadAllText(Path.Combine(settings,"cache.json")))!.AsObject();unknown["BackgroundFrameRateCap"]=123;
+File.WriteAllText(Path.Combine(settings,"cache.json"),unknown.ToJsonString());
+using(var model=new CacheManager(settings))Check(model.BackgroundFrameRateCap==0,"unrecognized saved cap degrades to Automatic");
+var coordinatorType=typeof(WelcomeMotionMath).Assembly.GetType("Deviant.Desktop.WelcomeMotionCoordinator",true)!;
+const System.Reflection.BindingFlags native=System.Reflection.BindingFlags.NonPublic|System.Reflection.BindingFlags.Static;
+var primary=(nint)coordinatorType.GetMethod("MonitorFromWindow",native)!.Invoke(null,[IntPtr.Zero,1u])!;
+var reported=primary==0?null:(int?)coordinatorType.GetMethod("ReadMonitorRate",native)!.Invoke(null,[primary]);
+Check(WelcomeMotionMath.EffectiveFrameRate(reported,0)==(reported??60),$"read-only native primary-monitor nominal refresh: {reported?.ToString()??"unavailable; fallback 60"}");
 
 var phaseType=typeof(WelcomeMotionMath).Assembly.GetType("Deviant.Desktop.WelcomeIndexTransition");
 Check(phaseType is not null,"index-state color controller exists");

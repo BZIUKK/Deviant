@@ -156,7 +156,7 @@ internal sealed class AudioCacheWindow : Window
 
     public AudioCacheWindow(CacheManager cache, string? sourceRoot,
         Func<CancellationToken, Task> drain, Func<CancellationToken, Task> reopen,
-        Func<AssetViewportService?>? renderer = null, AssetMemoryBudget? assets = null, Action<bool>? animationChanged = null)
+        Func<AssetViewportService?>? renderer = null, AssetMemoryBudget? assets = null, Action<bool>? animationChanged = null, Action<int>? frameCapChanged = null)
     {
         this.cache = cache; this.sourceRoot = sourceRoot; this.drain = drain; this.reopen = reopen;
         ThemePalette.ApplyWindow(this);
@@ -187,6 +187,20 @@ internal sealed class AudioCacheWindow : Window
             finally { animated.IsEnabled = true; }
         };
         panel.Children.Add(animated); panel.Children.Add(motionStatus);
+        var frameCapPanel=new StackPanel{Orientation=Orientation.Horizontal,Margin=new Thickness(0,0,0,5)};
+        frameCapPanel.Children.Add(new TextBlock{Text="Background frame rate",VerticalAlignment=VerticalAlignment.Center,Margin=new Thickness(0,0,8,0)});
+        var rates=CacheManager.BackgroundFrameRateCaps.Select(value=>new {Value=value,Label=value==0?"Automatic (monitor)":$"{value} FPS max"}).ToArray();
+        var frameCap=new ComboBox{ItemsSource=rates,DisplayMemberPath="Label",SelectedValuePath="Value",SelectedValue=cache.BackgroundFrameRateCap,MinWidth=155};
+        frameCap.SelectionChanged+=async(_,_)=>
+        {
+            if(frameCap.SelectedValue is not int selected||selected==cache.BackgroundFrameRateCap)return;
+            frameCap.IsEnabled=false;
+            try{await cache.SetBackgroundFrameRateCapAsync(selected);frameCapChanged?.Invoke(selected);}
+            catch(Exception error){frameCap.SelectedValue=cache.BackgroundFrameRateCap;MessageBox.Show(this,error.Message,"Appearance");}
+            finally{frameCap.IsEnabled=true;}
+        };
+        frameCapPanel.Children.Add(frameCap);panel.Children.Add(frameCapPanel);
+        panel.Children.Add(new TextBlock{Text="Automatic follows the monitor refresh rate. Manual limits never exceed the current monitor. Drawing speed is best effort.",TextWrapping=TextWrapping.Wrap,Margin=new Thickness(0,0,0,12)});
         var actions = new StackPanel { Orientation = Orientation.Horizontal };
         var move = new Button { Content = "Move cache" }; move.Click += async (_, _) => await MoveAsync();
         var clear = new Button { Content = "Clear cache" }; clear.Click += async (_, _) => await ClearAsync();

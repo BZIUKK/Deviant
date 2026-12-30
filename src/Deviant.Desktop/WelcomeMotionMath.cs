@@ -44,7 +44,10 @@ public static class WelcomeMotionMath
             Math.Max(x + w + (z - x - w) * lo, x + w + (z - x - w) * hi) > r.Left;
     }
     public static double RailFade(double height, double occupied) => Math.Max(1, Math.Min(165, (height - occupied) * .68));
-    public static TimeSpan FrameInterval(bool homeVisible) => TimeSpan.FromMilliseconds(1000d / 60);
+    public static int EffectiveFrameRate(int? monitorHz,int manualCap)
+    { int current=monitorHz is >= 10 and <= 1000?monitorHz.Value:60;return manualCap>0?Math.Min(current,manualCap):current; }
+    public static TimeSpan FrameInterval(int refreshHz) => TimeSpan.FromTicks((long)Math.Ceiling(TimeSpan.TicksPerSecond/(double)Math.Clamp(refreshHz,10,1000)));
+    public static TimeSpan FrameInterval(bool homeVisible) => FrameInterval(60);
     public static bool ShouldDrawPattern(bool staticFrame,bool highContrast) => !staticFrame && !highContrast;
     public static bool ShouldAnimate(bool enabled, bool loaded, bool visible, bool minimized, bool reduced, bool saver) =>
         enabled && loaded && visible && !minimized && !reduced && !saver;
@@ -63,4 +66,20 @@ public sealed class WelcomeMotionClock
         Time += dt; Travel += dt * WelcomeMotionMath.GridSpeed * .0011; LightTime += dt * WelcomeMotionMath.FlickerSpeed / 100;
         return dt;
     }
+}
+
+/// <summary>Best-effort monitor mode snapshot. Queries only on invalidation or monitor change, never per frame.</summary>
+public sealed class WelcomeMonitorRate
+{
+    private nint monitor;
+    private bool initialized;
+    public int? ReportedHz { get; private set; }
+    public bool Update(nint current,Func<nint,int?> read,bool force=false)
+    {
+        if(initialized&&!force&&current==monitor)return false;
+        monitor=current;initialized=true;
+        ReportedHz=current==0?null:read(current);
+        return true;
+    }
+    public int Effective(int manualCap)=>WelcomeMotionMath.EffectiveFrameRate(ReportedHz,manualCap);
 }

@@ -10,6 +10,7 @@ public sealed record CacheSettings(string Location, long LimitBytes = CacheSetti
     [System.Text.Json.Serialization.JsonExtensionData] public Dictionary<string, JsonElement>? AdditionalSettings { get; init; }
     public int? AssetMemoryMiB { get; init; }
     public bool AnimatedBackground { get; init; } = true;
+    public int BackgroundFrameRateCap { get; init; }
 }
 public sealed class CacheLease(string path, Func<ValueTask> release) : IAsyncDisposable, IDisposable
 {
@@ -50,6 +51,8 @@ public sealed partial class CacheManager : IDisposable
     public int GraphicsMaximumMiB => settings.GraphicsMaximumMiB is >= 512 and <= 131072 ? settings.GraphicsMaximumMiB : 0;
     public int AssetMemoryMiB => settings.AssetMemoryMiB ?? AssetMemorySettings.MinimumMiB;
     public bool AnimatedBackground => settings.AnimatedBackground;
+    public static IReadOnlyList<int> BackgroundFrameRateCaps { get; } = Array.AsReadOnly(new[] {0,30,60,90,120,144,165,240,360});
+    public int BackgroundFrameRateCap => BackgroundFrameRateCaps.Contains(settings.BackgroundFrameRateCap) ? settings.BackgroundFrameRateCap : 0;
     public int Workers => settings.Workers;
     public int EffectiveWorkers => Workers == 0 ? Math.Clamp(Environment.ProcessorCount / 4, 1, 2) : Workers;
     public IReadOnlyList<string> PreviousLocations => settings.PreviousLocations??[];
@@ -101,6 +104,13 @@ public sealed partial class CacheManager : IDisposable
     {
         await operation.WaitAsync(token).ConfigureAwait(false);
         try { await SaveSettingsAsync(settings with { AnimatedBackground = enabled }, token).ConfigureAwait(false); }
+        finally { operation.Release(); }
+    }
+    public async Task SetBackgroundFrameRateCapAsync(int cap, CancellationToken token = default)
+    {
+        if(!BackgroundFrameRateCaps.Contains(cap))throw new ArgumentOutOfRangeException(nameof(cap));
+        await operation.WaitAsync(token).ConfigureAwait(false);
+        try { await SaveSettingsAsync(settings with { BackgroundFrameRateCap = cap }, token).ConfigureAwait(false); }
         finally { operation.Release(); }
     }
     public async Task SetWorkersAsync(int workers, CancellationToken token = default)

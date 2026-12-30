@@ -19,6 +19,8 @@ internal sealed class WelcomeMotionCoordinator : IDisposable
     private readonly WelcomeMotionClock clock = new();
     private readonly WelcomeIndexTransition colors = new();
     private readonly Stopwatch stopwatch = new();
+    private readonly WelcomeMonitorRate monitorRate=new();
+    private int frameCap;
     private readonly DispatcherTimer timer;
     private bool enabled, disposed, watching, saver;
     private HwndSource? source;
@@ -29,13 +31,13 @@ internal sealed class WelcomeMotionCoordinator : IDisposable
     internal bool IsRunning => timer.IsEnabled;
     internal bool Saver => saver;
     internal WelcomeMotionCoordinator(Window owner,FrameworkElement workspace,FrameworkElement rail,WelcomeMotionSurface home,
-        WelcomeMotionSurface sidebar,TreeView tree,Panel launchers,Panel setup,bool enabled)
+        WelcomeMotionSurface sidebar,TreeView tree,Panel launchers,Panel setup,bool enabled,int frameCap=0)
     {
-        this.owner=owner;this.workspace=workspace;this.rail=rail;this.home=home;this.sidebar=sidebar;this.tree=tree;this.launchers=launchers;this.setup=setup;this.enabled=enabled;
+        this.owner=owner;this.workspace=workspace;this.rail=rail;this.home=home;this.sidebar=sidebar;this.tree=tree;this.launchers=launchers;this.setup=setup;this.enabled=enabled;this.frameCap=frameCap;
         timer=new DispatcherTimer(DispatcherPriority.Background,owner.Dispatcher){Interval=WelcomeMotionMath.FrameInterval(true)};
         timer.Tick+=Tick;
         owner.Loaded+=Loaded;owner.ContentRendered+=ContentRendered;owner.Unloaded+=Unloaded;owner.Closed+=Closed;
-        owner.IsVisibleChanged+=VisibilityChanged;owner.StateChanged+=StateChanged;
+        owner.IsVisibleChanged+=VisibilityChanged;owner.StateChanged+=StateChanged;owner.LocationChanged+=LocationChanged;
         home.IsVisibleChanged+=VisibilityChanged;sidebar.IsVisibleChanged+=VisibilityChanged;
         workspace.SizeChanged+=LayoutSizeChanged;home.SizeChanged+=LayoutSizeChanged;sidebar.SizeChanged+=LayoutSizeChanged;
         home.StaticInvalidated=sidebar.StaticInvalidated=StaticInvalidate;
@@ -56,11 +58,19 @@ internal sealed class WelcomeMotionCoordinator : IDisposable
     internal void SetEnabled(bool value)
     { if(disposed||enabled==value)return;enabled=value;home.ClearHeat();sidebar.ClearHeat();graph?.ClearHeat();Refresh(); }
     private void Loaded(object sender,RoutedEventArgs e)=>Refresh();
-    private void ContentRendered(object? sender,EventArgs e){Refresh();if(!disposed)Render(0,!timer.IsEnabled);}
+    private void ContentRendered(object? sender,EventArgs e){if(watching&&source is null){Unwatch();}Refresh();if(!disposed)Render(0,!timer.IsEnabled);}
     private void Unloaded(object sender,RoutedEventArgs e){Stop();Unwatch();}
     private void Closed(object? sender,EventArgs e)=>Dispose();
     private void VisibilityChanged(object sender,DependencyPropertyChangedEventArgs e)=>Refresh();
-    private void StateChanged(object? sender,EventArgs e)=>Refresh();
+    private void StateChanged(object? sender,EventArgs e){UpdateMonitorRate();Refresh();}
+    private void LocationChanged(object? sender,EventArgs e)=>UpdateMonitorRate();
+    internal void SetFrameCap(int cap){if(disposed)return;frameCap=cap;UpdateInterval();}
+    private void UpdateInterval(){var interval=WelcomeMotionMath.FrameInterval(monitorRate.Effective(frameCap));if(timer.Interval!=interval)timer.Interval=interval;}
+    private void UpdateMonitorRate(bool force=false)
+    {
+        if(disposed||!watching||source is null)return;
+        if(monitorRate.Update(MonitorFromWindow(source.Handle,2),ReadMonitorRate,force))UpdateInterval();
+    }
     private void LayoutSizeChanged(object sender,SizeChangedEventArgs e)=>StaticInvalidate();
     private void StaticInvalidate(){if(!disposed&&owner.IsLoaded&&!timer.IsEnabled)Render(0,true);}
     private void Refresh()
@@ -73,7 +83,7 @@ internal sealed class WelcomeMotionCoordinator : IDisposable
         bool animate=WelcomeMotionMath.ShouldAnimate(enabled,owner.IsLoaded,visible,owner.WindowState==WindowState.Minimized,reduced,saver);
         if(animate)
         {
-            timer.Interval=WelcomeMotionMath.FrameInterval(home.IsVisible||graph?.IsVisible==true);
+            UpdateInterval();
             if(!timer.IsEnabled){Render(0,false);stopwatch.Restart();timer.Start();}
         }
         else
@@ -134,7 +144,7 @@ internal sealed class WelcomeMotionCoordinator : IDisposable
         SystemParameters.StaticPropertyChanged+=SystemChanged;
         source=PresentationSource.FromVisual(owner) as HwndSource;
         if(source is null)return;
-        source.AddHook(PowerHook);
+        source.AddHook(PowerHook);UpdateMonitorRate(true);
         Guid old=batteryGuid,newGuid=energyGuid;
         batteryNotification=RegisterPowerSettingNotification(source.Handle,ref old,0);
         energyNotification=RegisterPowerSettingNotification(source.Handle,ref newGuid,0);
@@ -152,7 +162,8 @@ internal sealed class WelcomeMotionCoordinator : IDisposable
     { if(e.PropertyName is nameof(SystemParameters.HighContrast) or nameof(SystemParameters.ClientAreaAnimation)) { if(owner.Dispatcher.CheckAccess())Refresh();else if(!owner.Dispatcher.HasShutdownStarted)_=owner.Dispatcher.BeginInvoke(DispatcherPriority.Background,new Action(Refresh)); } }
     private IntPtr PowerHook(IntPtr hwnd,int msg,IntPtr wParam,IntPtr lParam,ref bool handled)
     {
-        const int PowerBroadcast=0x218,SettingChange=0x8013;
+        const int PowerBroadcast=0x218,SettingChange=0x8013,DisplayChange=0x007E;
+        if(msg==DisplayChange)UpdateMonitorRate(true);
         if(msg==PowerBroadcast&&wParam.ToInt64()==SettingChange&&lParam!=IntPtr.Zero)
         {
             var guid=Marshal.PtrToStructure<Guid>(lParam);int length=Marshal.ReadInt32(lParam,16);
@@ -162,6 +173,29 @@ internal sealed class WelcomeMotionCoordinator : IDisposable
         else if(msg==PowerBroadcast&&!energyKnown){saver=ReadSaver();Refresh();}
         return IntPtr.Zero;
     }
+    // Native current display mode, queried solely on window monitor/display changes. Frequency is the OS-reported nominal Hz.
+    private static int? ReadMonitorRate(nint monitor)
+    {
+        var info=new MonitorInfoEx { Size=(uint)Marshal.SizeOf<MonitorInfoEx>(),DeviceName=string.Empty };
+        if(!GetMonitorInfo(monitor,ref info)||string.IsNullOrWhiteSpace(info.DeviceName))return null;
+        var mode=new DisplayMode { Size=(ushort)Marshal.SizeOf<DisplayMode>() };
+        if(!EnumDisplaySettings(info.DeviceName,-1,ref mode)||(mode.Fields&0x00400000)==0||mode.Frequency is <10 or >1000)return null;
+        return (int)mode.Frequency;
+    }
+    [StructLayout(LayoutKind.Sequential)]private struct NativeRect { public int Left,Top,Right,Bottom; }
+    [StructLayout(LayoutKind.Sequential,CharSet=CharSet.Unicode)]private struct MonitorInfoEx
+    {
+        public uint Size;public NativeRect Monitor,Work;public uint Flags;
+        [MarshalAs(UnmanagedType.ByValTStr,SizeConst=32)]public string DeviceName;
+    }
+    // DEVMODEW has a fixed 220-byte display mode ABI; only size, field mask and display frequency are consumed.
+    [StructLayout(LayoutKind.Explicit,Size=220)]private struct DisplayMode
+    {
+        [FieldOffset(68)]public ushort Size;[FieldOffset(72)]public uint Fields;[FieldOffset(184)]public uint Frequency;
+    }
+    [DllImport("user32.dll")]private static extern nint MonitorFromWindow(nint hwnd,uint flags);
+    [DllImport("user32.dll",EntryPoint="GetMonitorInfoW",CharSet=CharSet.Unicode,ExactSpelling=true)][return:MarshalAs(UnmanagedType.Bool)]private static extern bool GetMonitorInfo(nint monitor,ref MonitorInfoEx info);
+    [DllImport("user32.dll",EntryPoint="EnumDisplaySettingsW",CharSet=CharSet.Unicode,ExactSpelling=true)][return:MarshalAs(UnmanagedType.Bool)]private static extern bool EnumDisplaySettings(string device,int mode,ref DisplayMode data);
     private static bool ReadSaver()=>GetSystemPowerStatus(out var status)&&status.SystemStatusFlag!=0;
     [StructLayout(LayoutKind.Sequential)]private struct PowerStatus
     { public byte AcLineStatus,BatteryFlag,BatteryLifePercent,SystemStatusFlag;public uint BatteryLifeTime,BatteryFullLifeTime; }
@@ -171,7 +205,7 @@ internal sealed class WelcomeMotionCoordinator : IDisposable
     public void Dispose()
     {
         if(disposed)return;disposed=true;Stop();Unwatch();timer.Tick-=Tick;
-        owner.Loaded-=Loaded;owner.ContentRendered-=ContentRendered;owner.Unloaded-=Unloaded;owner.Closed-=Closed;owner.IsVisibleChanged-=VisibilityChanged;owner.StateChanged-=StateChanged;
+        owner.Loaded-=Loaded;owner.ContentRendered-=ContentRendered;owner.Unloaded-=Unloaded;owner.Closed-=Closed;owner.IsVisibleChanged-=VisibilityChanged;owner.StateChanged-=StateChanged;owner.LocationChanged-=LocationChanged;
         home.IsVisibleChanged-=VisibilityChanged;sidebar.IsVisibleChanged-=VisibilityChanged;
         workspace.SizeChanged-=LayoutSizeChanged;home.SizeChanged-=LayoutSizeChanged;sidebar.SizeChanged-=LayoutSizeChanged;
         home.StaticInvalidated=sidebar.StaticInvalidated=null;if(graph is not null){graph.IsVisibleChanged-=VisibilityChanged;graph.SizeChanged-=LayoutSizeChanged;graph.StaticInvalidated=null;}graph=null;graphGlow=null;graphAppearance=null;
