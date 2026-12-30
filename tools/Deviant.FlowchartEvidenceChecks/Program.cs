@@ -9,10 +9,16 @@ if (args is ["--pinned-groups", var directory])
     PinnedGroupChecks.Run(directory);
     return;
 }
+if (args is ["--pinned-scripts", var scriptDirectory])
+{
+    PinnedScriptChecks.Run(scriptDirectory);
+    return;
+}
 if (args.Length != 0)
-    throw new ArgumentException("Run without arguments for synthetic checks or use --pinned-groups <directory>.");
+    throw new ArgumentException("Use no arguments for synthetic checks, --pinned-groups <directory> or --pinned-scripts <directory>.");
 
-// Default checks use only synthetic NOCHK v1 groups.
+// Default checks use only synthetic Lua chunks and NOCHK v1 groups.
+LuaOperandChecks.Run();
 const ulong ownerId = 0xFE00000000000042, targetId = 0xAB00000000000042;
 const string first = "11111111-2222-4333-8444-555555555555";
 const string second = "aaaabbbb-cccc-4ddd-8eee-ffffffffffff";
