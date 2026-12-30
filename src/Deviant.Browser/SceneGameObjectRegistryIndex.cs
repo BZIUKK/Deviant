@@ -18,7 +18,10 @@ public sealed record SceneScriptGameObjectLink(ResourceIdentity Script,SourceRev
     // A script object's QdTransform path is not a qualified native NODE/ENTITY identity.
     public ResourceIdentity? NodeIdentity=>null;
     public bool UsedNegativeMarkerCoverage{get;init;}
-    public bool IsChildPath=>Declaration?.ChildPath is not null&&RootDeclaration?.Guid!=Declaration.Guid;
+    // Existing independently resolved declarations/memberships; no additional source read.
+    public GameObjectRegistryResolution? TargetRegistryResolution {get;init;}
+    public GameObjectRegistryResolution? MeshRegistryResolution {get;init;}
+    public bool IsChildPath=>Declaration is {} child&&(child.ChildPath is not null||child.AuthoredPath is not null)&&RootDeclaration?.Guid!=child.Guid;
 }
 public sealed record GameObjectRegistryUnqualifiedGroup(ResourceIdentity Identity,SourceExtent Source,int PotentialGuidMarkers,string Diagnostic);
 public sealed record SceneGameObjectRegistryProgress(string Stage,int Completed,int Total);
@@ -289,19 +292,27 @@ public sealed class SceneGameObjectRegistryIndex:IDisposable
                     ?graph!.Resolve(key,alias.NestedKey.Context,Revision)
                     :new GameObjectRegistryResolution(GameObjectRegistryStatus.ContextUnavailable,null,null,null,null);
                 GameObjectRegistryObject? rootDeclaration=null;GameObjectSceneRoot? root=null;
+                GameObjectRegistryResolution? meshResolution=null;
                 bool negativeCoverage=resolution.UsedNegativeMarkerCoverage;
                 if(resolution is {Status:GameObjectRegistryStatus.Unique,Declaration:{} declaration})
                 {
-                    if(declaration.Catalog is {} catalog&&sceneRoots.TryGetValue(catalog.CatalogId,out root))rootDeclaration=declaration;
+                    if(declaration.Catalog is {} catalog&&sceneRoots.TryGetValue(catalog.CatalogId,out root)){rootDeclaration=declaration;meshResolution=resolution;}
+                    else if(declaration.AuthoredPath is {} authored&&declaration.AuthoredPathStatus==GameObjectAuthoredPathStatus.Qualified)
+                    {
+                        var mesh=graph!.Resolve(authored.MeshGuid,authored.Context,Revision);
+                        if(mesh is {Status:GameObjectRegistryStatus.Unique,Declaration:{Catalog:{} parentCatalog} parent}&&
+                            sceneRoots.TryGetValue(parentCatalog.CatalogId,out root)){rootDeclaration=parent;meshResolution=mesh;negativeCoverage|=mesh.UsedNegativeMarkerCoverage;}
+                    }
                     else if(declaration.ChildPath is {} child)
                     {
                         var mesh=graph!.Resolve(child.MeshGuid,child.Context,Revision);
                         if(mesh is {Status:GameObjectRegistryStatus.Unique,Declaration:{Catalog:{} parentCatalog} parent}&&
-                            sceneRoots.TryGetValue(parentCatalog.CatalogId,out root)){rootDeclaration=parent;negativeCoverage|=mesh.UsedNegativeMarkerCoverage;}
+                            sceneRoots.TryGetValue(parentCatalog.CatalogId,out root)){rootDeclaration=parent;meshResolution=mesh;negativeCoverage|=mesh.UsedNegativeMarkerCoverage;}
                     }
                 }
                 links.Add(new(id,Revision,scriptHash,start,trailerHash,alias,resolution.Status,resolution.Declaration,resolution.Group,
-                    resolution.Collection,rootDeclaration,root){UsedNegativeMarkerCoverage=negativeCoverage});
+                    resolution.Collection,rootDeclaration,root){UsedNegativeMarkerCoverage=negativeCoverage,
+                    TargetRegistryResolution=resolution,MeshRegistryResolution=meshResolution});
             }
             return(links.AsReadOnly(),true);
         }
@@ -346,7 +357,7 @@ public sealed class SceneGameObjectRegistryIndex:IDisposable
                 foreach(var link in found.Where(l=>l.Root is not null))
                 {
                     if(links.Count>=MaximumLinks)throw new InvalidDataException("Registry script scene link cap reached.");
-                    long bytes=checked(768L+Text(link.Alias.StoredName)+Text(link.Alias.NestedKey.Context.StoredText));
+                    long bytes=checked(1024L+Text(link.Alias.StoredName)+Text(link.Alias.NestedKey.Context.StoredText));
                     if(RetainedBytes+localBytes>MaximumRetainedBytes-bytes)throw new InvalidDataException("Registry retained link cap reached.");
                     localHeld.Add(budget.Reserve(bytes,"game object scene script links"));localBytes+=bytes;links.Add(link);
                 }

@@ -114,7 +114,7 @@ public static class SceneStoredTargetCensusReader
             if(path.Entries.Count<2||path.Entries[0].Type!=2064||path.Entries.Skip(1).Any(e=>e.Type!=2207))
             {unsupported++;continue;}
             if(!observed)continue;
-            var result=SceneAuthoredPathProjection.Project(link.Group!,child.Guid,link.Root!,evidence!,token);
+            var result=SceneAuthoredPathProjection.Project(link,evidence!,token);
             if(result.Receipt is {} receipt&&receipt.TerminalExtents.All(verifiedExtents!.Contains))verified++;
         }
         token.ThrowIfCancellationRequested();
@@ -127,7 +127,7 @@ public static class SceneStoredTargetCensusReader
     {
         authored=null;
         if(!TryKey(link,scene,revision,out _)||link.Group is not {Complete:true} group||link.RootDeclaration is not {} mesh||
-            !group.Objects.Contains(mesh)||link.Declaration is not {AuthoredPathStatus:GameObjectAuthoredPathStatus.Qualified,AuthoredPath:{} path}||
+            SceneAuthoredPathProjection.ResolveLinkedMeshGroup(link,revision,out _,out _)!=SceneAuthoredPathStatus.QualifiedObservedPath||link.Declaration is not {AuthoredPathStatus:GameObjectAuthoredPathStatus.Qualified,AuthoredPath:{} path}||
             path.Context.Identifier!=0||path.Context.ValueOffset is null||
             !(path.Context.Status==MovieAliasTargetContextStatus.Numeric||path.Context.Status==MovieAliasTargetContextStatus.Text&&path.Context.StoredText=="")||
             path.Entries.Count is <2 or >GameObjectRegistryReader.MaximumAuthoredPathEntries||
@@ -154,6 +154,7 @@ public static class SceneStoredTargetCensusReader
         key=new(group.Identity,revision,child.Guid,root.Catalog,root.CatalogId,root.Scene,mesh.Guid);return true;
     }
     private static bool SameDeclaration(SceneScriptGameObjectLink a,SceneScriptGameObjectLink b)=>
-        a.Group?.Source==b.Group?.Source&&a.Declaration==b.Declaration&&a.RootDeclaration==b.RootDeclaration&&a.Root==b.Root;
+        a.Group?.Source==b.Group?.Source&&a.Declaration==b.Declaration&&a.RootDeclaration==b.RootDeclaration&&a.Root==b.Root&&
+        a.TargetRegistryResolution==b.TargetRegistryResolution&&a.MeshRegistryResolution==b.MeshRegistryResolution;
     private static SceneStoredTargetCensus Unavailable(int count,string reason)=>new(count,0,0,0,0,0,0,0,null,0,true,reason);
 }

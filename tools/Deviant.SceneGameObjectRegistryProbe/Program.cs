@@ -8,6 +8,7 @@ using Deviant.Formats.Containers;
 using Deviant.Formats.Narrative;
 using Deviant.Formats.Scenes;
 
+if(args.Length==2&&args[1]=="--cross-group"){await CrossGroupActualChecks.RunAsync(args[0]);return;}
 int passed=0;
 void Check(bool test,string name){if(!test)throw new InvalidOperationException(name);Console.WriteLine("PASS "+name);passed++;}
 void Reject(Action a,string name){try{a();}catch(InvalidDataException){Check(true,name);return;}throw new InvalidOperationException(name);}
@@ -268,6 +269,41 @@ Reject(()=>GameObjectRegistryReader.ReadCollection(collectionBytes[..^1],new("fi
 var localContext=new MovieAliasTargetContextEvidence(MovieAliasTargetContextStatus.Text,0,"",1);
 var unavailable=new MovieAliasTargetContextEvidence(MovieAliasTargetContextStatus.Unavailable);
 var roleRootReceipt=rootReceipt with{DependencyPairExtent=rootReceipt.DependencyPairExtent with{Length=20}};
+var childRaw=Group(Entity(childGuid,Child(rootGuid,"",PathAttr(PathEntry(1,2064,12095,2),PathEntry(2,2207,34332),PathEntry(3,2207,34333)))));
+var meshRaw=Group(Entity(rootGuid,Catalog()));
+var separateChild=GameObjectRegistryReader.ReadGroup(childRaw,new("fixture",31),rev,124,new("game.dat",1000,childRaw.Length));
+var separateMesh=GameObjectRegistryReader.ReadGroup(meshRaw,new("fixture",32),rev,125,new("game.dat",2000,meshRaw.Length));
+var childCollRaw=Collection((19000,124));var meshCollRaw=Collection((19000,125));
+var separateChildCollection=GameObjectRegistryReader.ReadCollection(childCollRaw,new("fixture",33),rev,11,new("game.dat",3000,childCollRaw.Length));
+var separateMeshCollection=GameObjectRegistryReader.ReadCollection(meshCollRaw,new("fixture",34),rev,12,new("game.dat",4000,meshCollRaw.Length));
+var separateGraph=new GameObjectRegistryGraph(rev,[separateChild,separateMesh],[separateChildCollection,separateMeshCollection]);
+var separateContext=new MovieAliasTargetContextEvidence(MovieAliasTargetContextStatus.Text,0,"",1);
+var childResolution=separateGraph.Resolve(childGuid,separateContext,rev);
+var meshResolution=separateGraph.Resolve(rootGuid,separateContext,rev);
+var crossLink=new SceneScriptGameObjectLink(new("fixture",35),rev,new string('a',64),0,new string('b',64),CensusAlias(childGuid),
+    GameObjectRegistryStatus.Unique,childResolution.Declaration,separateChild,separateChildCollection,meshResolution.Declaration,roleRootReceipt)
+    {TargetRegistryResolution=childResolution,MeshRegistryResolution=meshResolution};
+var cross=SceneAuthoredPathProjection.Project(crossLink,captured);
+Check(cross.Receipt is {} crossReceipt&&crossReceipt.Group==separateChild.Identity&&crossReceipt.MeshGroup==separateMesh.Identity&&
+    crossReceipt.RegistryBinding?.Root?.Mesh.Collection==separateMeshCollection.Identity&&crossReceipt.RegistryBinding.Child.Collection==separateChildCollection.Identity&&
+    crossReceipt.StoredWorld==terminalLocal*secondLocal*firstLocal,"cross-group separate exact child and mesh memberships produce same stored world");
+Check(SceneAuthoredCaptureManifest.Create([crossLink],scene,rev) is {PrefixCount:2,TerminalCount:1} crossManifest&&
+    crossManifest.IncludesTerminal([first,second],2064,12095),"cross-group exact typed target qualifies existing capture manifest");
+Check(Census([crossLink],captured).VerifiedTargets==1,"cross-group existing census qualifies exact settled target");
+Check(SceneAuthoredPathProjection.Project(crossLink with{TargetRegistryResolution=null,MeshRegistryResolution=null},captured).Status==SceneAuthoredPathStatus.Unavailable&&
+    SceneAuthoredCaptureManifest.Create([crossLink with{TargetRegistryResolution=null}],scene,rev)==null,"cross-group missing receipts never fall back to same-group guess");
+Check(SceneAuthoredPathProjection.Project(crossLink with{MeshRegistryResolution=meshResolution with{Status=GameObjectRegistryStatus.Ambiguous}},captured).Status==SceneAuthoredPathStatus.Ambiguous,"independent mesh ambiguity refused");
+Check(SceneAuthoredPathProjection.Project(crossLink with{TargetRegistryResolution=childResolution with{Status=GameObjectRegistryStatus.Ambiguous}},captured).Status==SceneAuthoredPathStatus.Ambiguous,"independent child ambiguity refused");
+Check(SceneAuthoredPathProjection.Project(crossLink with{MeshRegistryResolution=meshResolution with{Collection=separateChildCollection}},captured).Status!=SceneAuthoredPathStatus.QualifiedObservedPath,"wrong independent mesh collection refused");
+Check(SceneAuthoredPathProjection.Project(crossLink with{MeshRegistryResolution=meshResolution with{Group=separateMesh with{Revision=new("fixture","foreign")}}},captured).Status!=SceneAuthoredPathStatus.QualifiedObservedPath,"foreign mesh group revision refused");
+Check(SceneAuthoredPathProjection.Project(crossLink with{Root=roleRootReceipt with{CatalogId=43}},captured).Status!=SceneAuthoredPathStatus.QualifiedObservedPath&&
+    SceneAuthoredPathProjection.Project(crossLink with{Revision=new("fixture","stale")},captured).Status!=SceneAuthoredPathStatus.QualifiedObservedPath,"wrong root and stale link refused");
+Check(SceneAuthoredCaptureManifest.Create([crossLink with{Alias=CensusAlias(childGuid,1,7)}],scene,rev)==null,"nonlocal alias cannot qualify cross-group target");
+Check(SceneAuthoredPathProjection.Project(crossLink,captured with{AuthoredTerminals=[compactTerminal,compactTerminal]}).Status==SceneAuthoredPathStatus.Ambiguous,"duplicate terminal remains ambiguous across groups");
+var cachedCross=RestoreWitness(PackWitness(captured with{TargetedOnly=true}));
+Check(cachedCross is not null&&SceneAuthoredPathProjection.Project(crossLink,cachedCross).Receipt?.StoredWorld==cross.Receipt?.StoredWorld,"prepared cached evidence reopens cross-group exact stored target");
+foreach(var held in witnessOwners)held.Dispose();witnessOwners.Clear();
+Check(witnessBudget.UsedBytes==0,"cross-group cache witness ownership releases");
 var authoredGraph=new GameObjectRegistryGraph(rev,[projectionGroup],[coll]);
 var roleAlias=CensusAlias(childGuid);
 CinematicAuthoredPathResult RolePath(MovieAliasEntry a,GameObjectRegistryGraph g,SourceRevision revision,GameObjectSceneRoot? root)

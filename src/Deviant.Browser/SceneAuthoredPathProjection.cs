@@ -11,7 +11,12 @@ public sealed record SceneAuthoredPathReceipt(ResourceIdentity Group,ulong Child
     ResourceIdentity Scene,IReadOnlyList<ResourceIdentity> InstancePath,ResourceIdentity Terminal,ResourceIdentity Node,
     Matrix4x4 StoredWorld,SourceExtent GroupExtent,IReadOnlyList<SourceExtent> TerminalExtents,DecodedExtent NodeExtent,
     bool ObservedScopeComplete,GameObjectSceneRoot Root,IReadOnlyList<SceneCatalogOccurrence> CatalogOccurrences,
-    IReadOnlyList<GameObjectAuthoredPathEntry> AuthoredEntries,DecodedExtent TerminalNodeReferenceExtent);
+    IReadOnlyList<GameObjectAuthoredPathEntry> AuthoredEntries,DecodedExtent TerminalNodeReferenceExtent)
+{
+    public ResourceIdentity? MeshGroup {get;init;}
+    public SourceExtent? MeshGroupExtent {get;init;}
+    public CinematicAuthoredPathEvidence? RegistryBinding {get;init;}
+}
 public sealed record SceneAuthoredPathResult(SceneAuthoredPathStatus Status,SceneAuthoredPathReceipt? Receipt=null);
 
 /// <summary>Projects the exact authored QdTransform Path into an already observed scene branch.
@@ -22,21 +27,85 @@ public static class SceneAuthoredPathProjection
     public static SceneAuthoredPathResult Project(GameObjectRegistryGroup group,ulong childGuid,GameObjectSceneRoot root,
         SettledSceneCatalogEvidence evidence,NativeObjectDirectoryDocument terminalDirectory,SceneHierarchy terminalHierarchy,
         IReadOnlyList<SourceExtent> terminalExtents,CancellationToken token=default)=>
-        ProjectCore(group,childGuid,root,evidence,terminalDirectory,terminalHierarchy,terminalExtents,token);
+        ProjectCore(group,group,childGuid,root,evidence,terminalDirectory,terminalHierarchy,terminalExtents,token,null);
 
     /// <summary>Only already-settled compact receipts. Missing/capped data never triggers a read.</summary>
     public static SceneAuthoredPathResult Project(GameObjectRegistryGroup group,ulong childGuid,GameObjectSceneRoot root,
         SettledSceneCatalogEvidence evidence,CancellationToken token=default)=>
-        ProjectCore(group,childGuid,root,evidence,null,null,null,token);
+        ProjectCore(group,group,childGuid,root,evidence,null,null,null,token,null);
 
-    private static SceneAuthoredPathResult ProjectCore(GameObjectRegistryGroup group,ulong childGuid,GameObjectSceneRoot root,
+    /// <summary>Uses the independently resolved registry declarations and membership receipts
+    /// retained on a current script link. Separate groups never become a synthetic merged group.</summary>
+    public static SceneAuthoredPathResult Project(SceneScriptGameObjectLink link,SettledSceneCatalogEvidence evidence,
+        CancellationToken token=default)=>ProjectLinked(link,evidence,null,null,null,token);
+
+    public static SceneAuthoredPathResult Project(SceneScriptGameObjectLink link,SettledSceneCatalogEvidence evidence,
+        NativeObjectDirectoryDocument terminalDirectory,SceneHierarchy terminalHierarchy,IReadOnlyList<SourceExtent> terminalExtents,
+        CancellationToken token=default)=>ProjectLinked(link,evidence,terminalDirectory,terminalHierarchy,terminalExtents,token);
+
+    private static SceneAuthoredPathResult ProjectLinked(SceneScriptGameObjectLink link,SettledSceneCatalogEvidence evidence,
+        NativeObjectDirectoryDocument? directory,SceneHierarchy? hierarchy,IReadOnlyList<SourceExtent>? extents,CancellationToken token)
+    {
+        token.ThrowIfCancellationRequested();
+        var status=ResolveLinkedMeshGroup(link,evidence.Revision,out var meshGroup,out var binding);
+        if(status!=SceneAuthoredPathStatus.QualifiedObservedPath)return new(status);
+        return ProjectCore(link.Group!,meshGroup!,link.Declaration!.Guid,link.Root!,evidence,directory,hierarchy,extents,token,binding);
+    }
+
+    internal static SceneAuthoredPathStatus ResolveLinkedMeshGroup(SceneScriptGameObjectLink link,SourceRevision revision,
+        out GameObjectRegistryGroup? meshGroup,out CinematicAuthoredPathEvidence? binding)
+    {
+        meshGroup=null;binding=null;
+        if(link.Revision!=revision||link.RegistryStatus!=GameObjectRegistryStatus.Unique||
+            link.Group is not {Complete:true} group||group.Revision!=revision||link.Declaration is not {} child||
+            link.RootDeclaration is not {} mesh||link.Root is not {} root||
+            link.Alias.NestedKey is not {Status:MovieAliasNestedKeyStatus.Unique,Key:{} key,Context:{} aliasContext}||key!=child.Guid||
+            aliasContext.Identifier!=0||aliasContext.ValueOffset is null||
+            !(aliasContext.Status==MovieAliasTargetContextStatus.Numeric||aliasContext.Status==MovieAliasTargetContextStatus.Text&&aliasContext.StoredText=="")||
+            child.GroupIdentity!=group.Identity||!group.Objects.Contains(child)||mesh.Catalog?.CatalogId!=root.CatalogId||
+            child.AuthoredPath is not {} path||path.MeshGuid!=mesh.Guid)
+            return SceneAuthoredPathStatus.Foreign;
+        if(group.Objects.Count(o=>o.Guid==child.Guid)!=1)return SceneAuthoredPathStatus.Ambiguous;
+        // Existing direct same-group fixtures have no retained resolution envelopes. Keep that
+        // evidence path only for exactly the same declared group; never fall back across groups.
+        if(link.TargetRegistryResolution is null&&link.MeshRegistryResolution is null)
+        {
+            if(mesh.GroupIdentity!=group.Identity||!group.Objects.Contains(mesh))return SceneAuthoredPathStatus.Unavailable;
+            if(group.Objects.Count(o=>o.Guid==mesh.Guid)!=1)return SceneAuthoredPathStatus.Ambiguous;
+            meshGroup=group;return SceneAuthoredPathStatus.QualifiedObservedPath;
+        }
+        if(link.TargetRegistryResolution is not {} target||link.MeshRegistryResolution is not {} meshResolution)
+            return SceneAuthoredPathStatus.Unavailable;
+        if(target.Status==GameObjectRegistryStatus.Ambiguous||meshResolution.Status==GameObjectRegistryStatus.Ambiguous)
+            return SceneAuthoredPathStatus.Ambiguous;
+        if(target.Declaration!=child||target.Group!=group||target.Collection!=link.Collection||
+            meshResolution.Declaration!=mesh||meshResolution.Group is not {Complete:true} parent||
+            parent.Revision!=revision||mesh.GroupIdentity!=parent.Identity||!parent.Objects.Contains(mesh))
+            return SceneAuthoredPathStatus.Foreign;
+        if(parent.Objects.Count(o=>o.Guid==mesh.Guid)!=1)return SceneAuthoredPathStatus.Ambiguous;
+        if(parent.Identity!=group.Identity&&(parent.Objects.Any(o=>o.Guid==child.Guid)||group.Objects.Any(o=>o.Guid==mesh.Guid)))
+            return SceneAuthoredPathStatus.Ambiguous;
+        var result=CinematicAuthoredPathEvidenceReader.Resolve(link.Alias,target,revision,
+            (guid,context,rev)=>guid==mesh.Guid&&context==path.Context&&rev==revision?meshResolution:
+                new(GameObjectRegistryStatus.ContextUnavailable,null,null,null,null),
+            id=>id==root.CatalogId?root:null);
+        if(result.Status==CinematicAuthoredPathStatus.Ambiguous)return SceneAuthoredPathStatus.Ambiguous;
+        if(result.Status!=CinematicAuthoredPathStatus.QualifiedSceneRoot||result.Evidence is not {Root:{} proof} valid||
+            proof.Mesh.Group!=parent.Identity||valid.Child.Group!=group.Identity||proof.Scene!=root)
+            return SceneAuthoredPathStatus.Unavailable;
+        meshGroup=parent;binding=valid;return SceneAuthoredPathStatus.QualifiedObservedPath;
+    }
+
+    private static SceneAuthoredPathResult ProjectCore(GameObjectRegistryGroup group,GameObjectRegistryGroup meshGroup,ulong childGuid,GameObjectSceneRoot root,
         SettledSceneCatalogEvidence evidence,NativeObjectDirectoryDocument? terminalDirectory,SceneHierarchy? terminalHierarchy,
-        IReadOnlyList<SourceExtent>? terminalExtents,CancellationToken token)
+        IReadOnlyList<SourceExtent>? terminalExtents,CancellationToken token,CinematicAuthoredPathEvidence? binding)
     {
         token.ThrowIfCancellationRequested();
         if(terminalDirectory is null&&(evidence.Capped||evidence.AuthoredTerminalsCapped||evidence.AuthoredTerminals.Count>SceneCatalogTraversalCapture.MaximumTerminalCapture))
             return new(SceneAuthoredPathStatus.Unavailable);
-        if(!group.Complete||group.Identity.MemberPath is not null||group.Revision!=evidence.Revision||
+        if(!group.Complete||!meshGroup.Complete||meshGroup.Revision!=evidence.Revision||meshGroup.Identity.MemberPath is not null||
+           meshGroup.Identity.IndexContentId!=evidence.Revision.IndexContentId||!ValidExtent(meshGroup.Source)||
+           group.Identity.MemberPath is not null||group.Revision!=evidence.Revision||
            group.Identity.IndexContentId!=evidence.Revision.IndexContentId||root.Scene!=evidence.SceneOwner||
            root.Catalog.IndexContentId!=evidence.Revision.IndexContentId||root.Catalog.MemberPath is not null||
            terminalDirectory is not null&&(terminalDirectory.Revision!=evidence.Revision||terminalDirectory.Identity.MemberPath is not null||
@@ -51,10 +120,10 @@ public static class SceneAuthoredPathProjection
         if(child.AuthoredPathStatus==GameObjectAuthoredPathStatus.Ambiguous)return new(SceneAuthoredPathStatus.Ambiguous);
         if(child.AuthoredPathStatus==GameObjectAuthoredPathStatus.Malformed)return new(SceneAuthoredPathStatus.Malformed);
         if(child.AuthoredPathStatus!=GameObjectAuthoredPathStatus.Qualified||child.AuthoredPath is not {} path)return new(SceneAuthoredPathStatus.Unavailable);
-        var meshes=group.Objects.Where(o=>o.Guid==path.MeshGuid).Take(2).ToArray();
+        var meshes=meshGroup.Objects.Where(o=>o.Guid==path.MeshGuid).Take(2).ToArray();
         if(meshes.Length!=1)return new(meshes.Length==0?SceneAuthoredPathStatus.Missing:SceneAuthoredPathStatus.Ambiguous);
         if(meshes[0].Catalog?.CatalogId!=root.CatalogId||child.GroupIdentity!=group.Identity||
-            meshes[0].GroupIdentity!=group.Identity||path.Context.Identifier!=0||path.Context.ValueOffset is null||
+            meshes[0].GroupIdentity!=meshGroup.Identity||path.Context.Identifier!=0||path.Context.ValueOffset is null||
             !(path.Context.Status==MovieAliasTargetContextStatus.Numeric||path.Context.Status==MovieAliasTargetContextStatus.Text&&path.Context.StoredText=="")||
             path.Entries.Count is <2 or >GameObjectRegistryReader.MaximumAuthoredPathEntries||
             path.Entries.Select(e=>e.Guid).Distinct().Count()!=path.Entries.Count||
@@ -136,7 +205,8 @@ public static class SceneAuthoredPathProjection
             DecodedExtent nodeExtent,DecodedExtent nodeReference,Matrix4x4 composedWorld)=>
             new(SceneAuthoredPathStatus.QualifiedObservedPath,new(group.Identity,childGuid,path.MeshGuid,evidence.Revision,evidence.SceneOwner,
                 Array.AsReadOnly(previous),terminalIdentity,nodeIdentity,composedWorld,group.Source,Array.AsReadOnly(extents.ToArray()),
-                nodeExtent,evidence.ScopeComplete,root,accepted.AsReadOnly(),Array.AsReadOnly(path.Entries.ToArray()),nodeReference));
+                nodeExtent,evidence.ScopeComplete,root,accepted.AsReadOnly(),Array.AsReadOnly(path.Entries.ToArray()),nodeReference)
+                {MeshGroup=meshGroup.Identity,MeshGroupExtent=meshGroup.Source,RegistryBinding=binding});
         bool InGroup(DecodedExtent e)=>e.Container==group.Identity&&e.Offset>=27&&e.Length>0&&e.Offset<=group.Source.Length-e.Length;
     }
 
