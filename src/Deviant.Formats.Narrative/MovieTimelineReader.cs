@@ -97,6 +97,7 @@ public sealed record MovieTimelineAction(int Index,int StartOffset,int EndOffset
 {
     public MoviePhysicalTiming PhysicalTiming=>MoviePhysicalTiming.FromRaw(StoredStart,StoredMiddleUnknown,StoredEnd);
     public MovieAnimationTiming? AnimationTiming { get; init; }
+    public MovieAnimationPlaybackProfile? AnimationPlaybackProfile { get; init; }
     public string? StoredScriptName { get; init; }
     public MovieTimeControl? TimeControl { get; init; }
     public MovieSoundControl? SoundControl { get; init; }
@@ -232,7 +233,7 @@ public sealed class MovieTimelineReader
         c.Take(44);
         var optional=c.Count("MOVIEABC optional");
         for(var i=0;i<optional;i++){token.ThrowIfCancellationRequested();c.Take(28);c.String();}
-        (MovieTypedReference Reference,MovieAnimationAliasKeys Keys,MovieTypedReference? Graph,int? GraphOffset,MovieAnimationTiming Timing)? animation=cls==0xfba?ReadAnimation(c):null;
+        (MovieTypedReference Reference,MovieAnimationAliasKeys Keys,MovieTypedReference? Graph,int? GraphOffset,MovieAnimationTiming Timing,MovieAnimationPlaybackProfile Profile)? animation=cls==0xfba?ReadAnimation(c):null;
         var timeControl=cls==0xfd8?ReadTimeControl(c):null;
         var soundControl=cls==0xfbd?ReadSoundControl(c,token):null;
         var scriptTop=cls==0x1195?ReadScriptTop(c):null;
@@ -248,7 +249,7 @@ public sealed class MovieTimelineReader
         float? duration=from>=0&&to>=from&&float.IsFinite(dur)?dur:null;
         return new(index,start,c.Position,cls,label,sections,from,middle,to,duration,animation?.Reference,
                 data.AsMemory(start,c.Position-start))
-                {StoredScriptName=scriptName,AnimationTiming=animation?.Timing,StoredAliasKeys=animation?.Keys,MotionGraphSource=animation?.Graph,MotionGraphSourceOffset=animation?.GraphOffset,TimeControl=timeControl,SoundControl=soundControl,ScriptTop=scriptTop,ScriptCondition=scriptCondition,ParameterControl=parameterControl,CameraSystemEvent=cameraEvent,InvokeFxEvent=fxEvent,ClothState=clothState,Shot=shot,CameraQuake=quake,CameraSmoothing=smoothing};
+                {StoredScriptName=scriptName,AnimationTiming=animation?.Timing,AnimationPlaybackProfile=animation?.Profile,StoredAliasKeys=animation?.Keys,MotionGraphSource=animation?.Graph,MotionGraphSourceOffset=animation?.GraphOffset,TimeControl=timeControl,SoundControl=soundControl,ScriptTop=scriptTop,ScriptCondition=scriptCondition,ParameterControl=parameterControl,CameraSystemEvent=cameraEvent,InvokeFxEvent=fxEvent,ClothState=clothState,Shot=shot,CameraQuake=quake,CameraSmoothing=smoothing};
 
     }
     private static MovieCameraSmoothing ReadCameraSmoothing(Cursor c,CancellationToken token)
@@ -466,7 +467,7 @@ public sealed class MovieTimelineReader
         }
         return new(reference,raw,parameters.AsReadOnly(),offset);
     }
-    private static (MovieTypedReference Reference,MovieAnimationAliasKeys Keys,MovieTypedReference? Graph,int? GraphOffset,MovieAnimationTiming Timing) ReadAnimation(Cursor c)
+    private static (MovieTypedReference Reference,MovieAnimationAliasKeys Keys,MovieTypedReference? Graph,int? GraphOffset,MovieAnimationTiming Timing,MovieAnimationPlaybackProfile Profile) ReadAnimation(Cursor c)
     {
         c.Tag("MPAA_CHK"u8,18);var raw=c.Take(30);
         var keys=new MovieAnimationAliasKeys(BinaryPrimitives.ReadUInt64LittleEndian(raw),BinaryPrimitives.ReadUInt64LittleEndian(raw[8..]),BinaryPrimitives.ReadUInt64LittleEndian(raw[16..]));
@@ -477,15 +478,25 @@ public sealed class MovieTimelineReader
         var result=new MovieTypedReference(c.Word(),c.Word());
         // Native property reader 0x140A358F0 names Loops/Speed/AnimStartFrame/AnimEndFrame.
         // Optional unusual values retain exact bits and never block the baseline framed action.
-        c.Take(2);
+        var initial=c.Take(2);
         var timing=new MovieAnimationTiming(c.Word(),BitConverter.UInt32BitsToSingle(c.Word()),
             BitConverter.UInt32BitsToSingle(c.Word()),BitConverter.UInt32BitsToSingle(c.Word()));
-        c.Take(25);c.String();c.Take(6);
+        // Native ANIM v15 0x140A34100 reader and 0x140A358F0 property dispatch:
+        // retained exact values, not layer precedence, mask channel weights or blend execution.
+        var options=c.Take(25);
+        var layer=MovieAnimationStoredText.Read(c.String());var layerOptions=c.Take(6);
         var graphOffset=c.Position;var graph=new MovieTypedReference(c.Word(),c.Word());
-        c.String();c.Take(1);
-        c.Zero(4,"ANIM_CHK embedded object");c.Take(16);
+        var maskName=MovieAnimationStoredText.Read(c.String());var graphBlend=c.Take(1)[0];
+        c.Zero(4,"ANIM_CHK embedded object");var tail=c.Take(16);
         c.Zero(4,"MPAA_CHK optional array");
-        return graph.Type==0&&graph.Id==0?(result,keys,null,null,timing):(result,keys,graph,graphOffset,timing);
+        var profile=new MovieAnimationPlaybackProfile(initial[0],initial[1],options[0],options[1],options[2],options[3],
+            BinaryPrimitives.ReadUInt32LittleEndian(options[4..]),BinaryPrimitives.ReadUInt32LittleEndian(options[8..]),
+            BinaryPrimitives.ReadUInt32LittleEndian(options[12..]),BinaryPrimitives.ReadUInt32LittleEndian(options[16..]),options[20],
+            BinaryPrimitives.ReadUInt32LittleEndian(options[21..]),layer,BinaryPrimitives.ReadInt32LittleEndian(layerOptions),
+            layerOptions[4],layerOptions[5],graph,maskName,graphBlend,BinaryPrimitives.ReadUInt32LittleEndian(tail),
+            new(BinaryPrimitives.ReadUInt32LittleEndian(tail[4..]),BinaryPrimitives.ReadUInt32LittleEndian(tail[8..])),
+            tail[12],tail[13],tail[14],tail[15],BinaryPrimitives.ReadUInt32LittleEndian(raw[24..]),raw[28],raw[29]);
+        return graph.Type==0&&graph.Id==0?(result,keys,null,null,timing,profile):(result,keys,graph,graphOffset,timing,profile);
     }
     public static MovieReferenceResolution ResolveAnimation(MovieTypedReference reference,string indexContentId,
         IEnumerable<MovieArchiveTarget> candidates)

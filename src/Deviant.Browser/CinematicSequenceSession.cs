@@ -156,9 +156,9 @@ public sealed partial class CinematicSequenceSession : IDisposable
             candidates=selected.OrderBy(c=>c.Spec.Clock.StartSeconds).ThenBy(c=>c.Request.Action.ActionStart).ToArray();
             var finite=doc.Actions.Select(a=>a.PhysicalTiming).Where(c=>c.StartSeconds is not null&&c.EndSeconds is not null&&c.EndSeconds>=c.StartSeconds).ToArray();
             if(finite.Length==0)throw new InvalidDataException("Known finite action extent unavailable.");
-            plan=CinematicIntervalSweep.Plan(doc.Actions.Where(a=>a.AnimationReference is not null).Select(a=>new CinematicIntervalSweep.Action(a.Index,a.StoredAliasKeys?.Primary??0,a.PhysicalTiming.StartSeconds,a.PhysicalTiming.EndSeconds)).ToArray(),finite.Min(c=>c.StartSeconds!.Value),finite.Max(c=>c.EndSeconds!.Value),token);
+            plan=CinematicIntervalSweep.Plan(doc.Actions.Where(a=>a.AnimationReference is not null).Select(a=>new CinematicIntervalSweep.Action(a.Index,a.StoredAliasKeys?.Primary??0,a.PhysicalTiming.StartSeconds,a.PhysicalTiming.EndSeconds){Playback=a.AnimationPlaybackProfile}).ToArray(),finite.Min(c=>c.StartSeconds!.Value),finite.Max(c=>c.EndSeconds!.Value),token);
         }
-        using var planning=budget.Reserve(checked(16384+plan.Sum(i=>(long)(i.UniqueActions.Count+i.AmbiguousRoles.Count)*128+256)+candidates.Length*1024L),"bounded interval sweep plan");
+        using var planning=budget.Reserve(checked(16384+plan.Sum(i=>(long)(i.UniqueActions.Count+i.AmbiguousRoles.Count)*160+256)+candidates.Length*1024L),"bounded interval sweep plan");
         var pairs=(from a in candidates from b in candidates where a.FullClear&&b.FullClear&&a.Request.Action.ActionStart<b.Request.Action.ActionStart&&a.Request.Action.Keys.Primary!=b.Request.Action.Keys.Primary&&a.Request.Role.ObjectGuid!=b.Request.Role.ObjectGuid
             let start=Math.Max(a.Spec.Clock.StartSeconds!.Value,b.Spec.Clock.StartSeconds!.Value)
             let end=Math.Min(a.Spec.Clock.EndSeconds!.Value,b.Spec.Clock.EndSeconds!.Value)
@@ -243,7 +243,7 @@ public sealed partial class CinematicSequenceSession : IDisposable
         return result.OrderBy(s=>s.Start).ThenBy(s=>s.End).ToArray();
         async Task<(Occurrence? Occurrence,string? Unavailable)> ResolveSlot(CinematicIntervalSweep.Interval interval,ulong role,Actor actor,Dictionary<int,Occurrence?> retained)
         {
-            if(interval.UnknownRoleActive||interval.AmbiguousRoles.Contains(role))return(null,"Overlapping or unknown stored actions; pose unresolved.");
+            if(interval.UnknownRoleActive||interval.AmbiguousRoles.Contains(role))return(null,CinematicIntervalSweep.DescribeOverlap(interval.UnknownRoleActive?CinematicIntervalSweep.OverlapKind.UncertainInterval:interval.OverlapReasons.GetValueOrDefault(role,CinematicIntervalSweep.OverlapKind.UnknownProperties)));
             if(!interval.UniqueActions.TryGetValue(role,out int index))return(null,"No active stored animation.");
             if(await Resolve(index,actor,retained).ConfigureAwait(false) is not {} occurrence||interval.Start<occurrence.Segment.TimelineStart||interval.End>occurrence.Segment.TimelineEnd)return(null,"Exact actor pose unavailable.");
             return(occurrence,null);

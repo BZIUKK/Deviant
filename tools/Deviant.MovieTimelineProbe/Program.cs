@@ -127,6 +127,39 @@ BinaryPrimitives.WriteSingleLittleEndian(special.AsSpan(animTag+34),-1f);
 Check(reader.Decode(4288,special,0).Actions[0].AnimationTiming is {Qualified:true,Loops:2,Speed:.75f,StartFrame:12,EndFrame:-1},"exact optional ANIM_CHK speed/trim/loop profile");
 BinaryPrimitives.WriteSingleLittleEndian(special.AsSpan(animTag+26),float.NaN);
 Check(reader.Decode(4288,special,0).Actions[0] is {AnimationReference:{Type:2033,Id:42},AnimationTiming:{Qualified:false}},"optional nonfinite speed does not invalidate baseline clip framing");
+byte[] PlaybackFixture(byte[] layer,byte[] mask)
+{
+    var b=Fixture(cls:0xfba,graphType:15000,graphId:93);int at=System.Text.Encoding.ASCII.GetString(b).IndexOf("ANIM_CHK",StringComparison.Ordinal)+12;
+    int mpaa=System.Text.Encoding.ASCII.GetString(b).IndexOf("MPAA_CHK",StringComparison.Ordinal)+12;
+    BinaryPrimitives.WriteUInt32LittleEndian(b.AsSpan(mpaa+24),0xAABBCCDD);b[mpaa+28]=0x91;b[mpaa+29]=0x72;
+    b[at+8]=1;b[at+9]=1;b[at+26]=1;b[at+27]=0;b[at+28]=1;b[at+29]=1;
+    BinaryPrimitives.WriteSingleLittleEndian(b.AsSpan(at+30),6);BinaryPrimitives.WriteSingleLittleEndian(b.AsSpan(at+34),12);
+    BinaryPrimitives.WriteUInt32LittleEndian(b.AsSpan(at+38),0xDEADBEEF);BinaryPrimitives.WriteUInt32LittleEndian(b.AsSpan(at+42),8);
+    b[at+46]=1;BinaryPrimitives.WriteUInt32LittleEndian(b.AsSpan(at+47),9);
+    BinaryPrimitives.WriteUInt32LittleEndian(b.AsSpan(at+51),(uint)layer.Length);
+    BinaryPrimitives.WriteInt32LittleEndian(b.AsSpan(at+55),-17);b[at+59]=1;b[at+60]=1;
+    BinaryPrimitives.WriteUInt32LittleEndian(b.AsSpan(at+69),(uint)mask.Length);
+    b[at+73]=1;BinaryPrimitives.WriteSingleLittleEndian(b.AsSpan(at+78),.75f);
+    BinaryPrimitives.WriteUInt32LittleEndian(b.AsSpan(at+82),2033);BinaryPrimitives.WriteUInt32LittleEndian(b.AsSpan(at+86),18);
+    b[at+90]=1;b[at+91]=0;b[at+92]=1;b[at+93]=0;
+    return [..b[..(at+55)],..layer,..b[(at+55)..(at+73)],..mask,..b[(at+73)..]];
+}
+var playbackBytes=PlaybackFixture("LayerA"u8.ToArray(),"ExactMask"u8.ToArray());
+var playbackAction=reader.Decode(4288,playbackBytes,0).Actions.Single();
+Check(playbackAction.AnimationPlaybackProfile is {MetadataQualified:true,Absolute:1,StartBlendEnabled:1,Mirror:1,BodyRetarget:0,ResetToStartAtEnd:1,EndBlendEnabled:1,
+    StartBlendFrames:6f,EndBlendFrames:12f,UnknownScalarBits:0xDEADBEEF,AnimMask:8,UseAnimOffset:1,SecondaryMaskRaw:9,
+    LayerName.Text:"LayerA",LayerPriority:-17,DisableEyes:1,EnableBlendMask:1,RawMotionGraph:{Type:15000,Id:93},BlendMaskName.Text:"ExactMask",
+    BlendToMotionGraph:1,RefPoseFraction:.75f,RefAnimData:{Type:2033,Id:18},AttachAtStart:1,DetachAtStart:0,AttachAtEnd:1,DetachAtEnd:0,
+    RawMpaaMode:0xAABBCCDD,RawMpaaFlag1:0x91,RawMpaaFlag2:0x72}&&playbackAction.EncodedAction.Length>0&&playbackAction.MotionGraphSource==new MovieTypedReference(15000,93),
+    "exact ANIM v15 stored layers, masks, blend frames, flags, additive, graph and unknown raw fields");
+var invalidText=reader.Decode(4288,PlaybackFixture([0xff,0xfe],[]),0).Actions.Single();
+Check(invalidText.AnimationPlaybackProfile is {MetadataQualified:false,LayerName:{Qualified:false,ByteLength:2}}&&invalidText.AnimationReference==new MovieTypedReference(2033,42),"invalid optional UTF8 remains raw/unknown without rejecting baseline");
+var largeText=reader.Decode(4288,PlaybackFixture(new byte[513],[]),0).Actions.Single();
+Check(largeText.AnimationPlaybackProfile is {MetadataQualified:false,LayerName:{Qualified:false,ByteLength:513}},"optional animation name retention cap does not change frame");
+var odd=PlaybackFixture([],[]);int oddAt=System.Text.Encoding.ASCII.GetString(odd).IndexOf("ANIM_CHK",StringComparison.Ordinal)+12;
+odd[oddAt+9]=7;BinaryPrimitives.WriteUInt32LittleEndian(odd.AsSpan(oddAt+30),0x7FC00001);
+var oddAction=reader.Decode(4288,odd,0).Actions.Single();
+Check(oddAction.AnimationReference==new MovieTypedReference(2033,42)&&oddAction.AnimationPlaybackProfile is {MetadataQualified:false,StartBlendEnabled:7,StartBlendFrameBits:0x7FC00001},"unfamiliar optional flags and nonfinite bits retained without interpreting");
 Check(!new MovieAnimationTiming(uint.MaxValue,1,0,2).Qualified&&!new MovieAnimationTiming(1,0,0,2).Qualified&&!new MovieAnimationTiming(1,1,3,2).Qualified,"unknown loops, zero speed and reversed trim are unqualified");
 sample=Fixture(optional:true);Check(reader.Decode(4288,sample,0).EncodedMovieList.Span.SequenceEqual(sample),"optional unknown bytes preserved");
 sample=Fixture(cls:0xfba);var action=reader.Decode(4288,sample,0).Actions[0];

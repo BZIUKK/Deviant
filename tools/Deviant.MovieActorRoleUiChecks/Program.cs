@@ -17,8 +17,52 @@ class Program
   var app=new Application();int exit=1;var dispatcher=Dispatcher.CurrentDispatcher;
   app.Resources.MergedDictionaries.Add(new ResourceDictionary{Source=new Uri("pack://application:,,,/Deviant;component/ControlStyles.xaml",UriKind.Absolute)});
   dispatcher.BeginInvoke(async()=>{try{
+   if(args.Length==2&&args[1]=="--animation-profiles")
+   {
+    using var cancel=new CancellationTokenSource(TimeSpan.FromSeconds(30));var token=cancel.Token;
+    var source=await new ArchiveReader().OpenAsync(args[0],cancellationToken:token);
+    if(source.IndexContentId!="e1a97a33ae8c9e651266dc2370aa5e18b64db697bc83b77f16c84031b62c36a4")throw new Exception("Unexpected exact source.");
+    var row=source.Records[232613];if(row.Type!=4288||row.StoredSize>MovieTimelineReader.MaximumBulkInputBytes)throw new Exception("Exact script unavailable");
+    var metadataBudget=new AssetMemoryBudget(512L*1024*1024);
+    using(var scratch=metadataBudget.Reserve(checked(row.StoredSize*4+16L*1024*1024),"exact animation property fixture"))
+    {
+      var bytes=await new ArchiveResourceResolver(source).ReadAsync(new(source.IndexContentId,232613),0,checked((int)row.StoredSize),token);
+      var doc=new MovieTimelineReader().DecodePrefix(row.Type,bytes,16919,60241,token);
+      if(!doc.Complete||doc.Actions.Count!=86||doc.ListEnd!=60241)throw new Exception("Exact retained FunFair list changed.");
+      var animations=doc.Actions.Where(a=>a.AnimationReference is not null).ToArray();
+      if(animations.Any(a=>a.AnimationPlaybackProfile is null))throw new Exception("Missing exact playback metadata");
+      var finite=doc.Actions.Select(a=>a.PhysicalTiming).Where(c=>c.StartSeconds is not null&&c.EndSeconds is not null&&c.EndSeconds>=c.StartSeconds).ToArray();
+      var intervals=CinematicIntervalSweep.Plan(animations.Select(a=>new CinematicIntervalSweep.Action(a.Index,a.StoredAliasKeys?.Primary??0,a.PhysicalTiming.StartSeconds,a.PhysicalTiming.EndSeconds){Playback=a.AnimationPlaybackProfile}).ToArray(),
+        finite.Min(c=>c.StartSeconds!.Value),finite.Max(c=>c.EndSeconds!.Value),token);
+      var overlapping=intervals.SelectMany(i=>i.OverlapReasons.Select(r=>(Interval:i,Role:r.Key,Reason:r.Value))).ToArray();
+      if(overlapping.Length==0||overlapping.Any(x=>x.Interval.UniqueActions.ContainsKey(x.Role)))throw new Exception("Overlapping actions must remain unresolved");
+      Console.WriteLine($"ACTUAL profiles={animations.Length} qualified={animations.Count(a=>a.AnimationPlaybackProfile!.MetadataQualified)} unresolved-role-spans={overlapping.Length} listSHA={doc.ListSha256}");
+      foreach(var g in overlapping.GroupBy(x=>x.Reason))Console.WriteLine($"REASON {g.Key}: {g.Count()}");
+      foreach(var x in overlapping.GroupBy(x=>x.Reason).Select(g=>g.First()))
+      {
+        var members=animations.Where(a=>a.StoredAliasKeys?.Primary==x.Role&&a.PhysicalTiming.StartSeconds<x.Interval.End&&a.PhysicalTiming.EndSeconds>x.Interval.Start).ToArray();
+        Console.WriteLine($"OVERLAP role={x.Role:X16} {x.Interval.Start:R}..{x.Interval.End:R} {x.Reason}");
+        foreach(var a in members.Take(4)){var q=a.AnimationPlaybackProfile!;Console.WriteLine($"  action={a.Index} clip={a.AnimationReference!.Value.Id} layer={q.LayerName.Text??"<unqualified>"} priority={q.LayerPriority} mask={q.AnimMask}/{q.SecondaryMaskRaw} enableMask={q.EnableBlendMask} namedMask={q.BlendMaskName.Text} blend={q.StartBlendEnabled}:{q.StartBlendFrames:R}/{q.EndBlendEnabled}:{q.EndBlendFrames:R} graph={q.RawMotionGraph.Type}/{q.RawMotionGraph.Id} additive={q.RefAnimData.Type}/{q.RefAnimData.Id}");}
+      }
+    }
+    if(metadataBudget.UsedBytes!=0)throw new Exception("Exact metadata fixture ledger leak.");
+    Console.WriteLine("PASS actual animation overlap properties retained; no new actor pose qualification.");
+    exit=0;return;
+   }
    if(args.Contains("--interval-sweep"))
    {
+    var p=new MovieAnimationPlaybackProfile(0,0,0,0,0,0,0,0,0,0,0,0,new("StoredA",7),2,0,0,new(0,0),new("",0),0,0,new(0,0),0,0,0,0,0,0,0);
+    if(CinematicIntervalSweep.ClassifyOverlap([p,p])!=CinematicIntervalSweep.OverlapKind.SameNamedLayer||
+       CinematicIntervalSweep.ClassifyOverlap([p,p with{LayerName=new("StoredB",7)}])!=CinematicIntervalSweep.OverlapKind.DifferentNamedLayers||
+       CinematicIntervalSweep.ClassifyOverlap([p,p with{LayerName=new("",0)}])!=CinematicIntervalSweep.OverlapKind.ContextSelectedLayer||
+       CinematicIntervalSweep.ClassifyOverlap([p,p with{EnableBlendMask=1}])!=CinematicIntervalSweep.OverlapKind.GraphMaskOrAdditive||
+       CinematicIntervalSweep.ClassifyOverlap([p,p with{RefAnimData=new(2033,42)}])!=CinematicIntervalSweep.OverlapKind.GraphMaskOrAdditive||
+       CinematicIntervalSweep.ClassifyOverlap([p,p with{StartBlendEnabled=7}])!=CinematicIntervalSweep.OverlapKind.UnknownProperties||
+       CinematicIntervalSweep.ClassifyOverlap([p,null])!=CinematicIntervalSweep.OverlapKind.UnknownProperties)throw new Exception("Exact stored overlap classification failed");
+    var profiled=CinematicIntervalSweep.Plan([new CinematicIntervalSweep.Action(1,1,0,5){Playback=p},new CinematicIntervalSweep.Action(2,1,1,3){Playback=p with{LayerName=new("StoredB",7)}}],0,5);
+    if(profiled.Single(i=>i.Start==1&&i.End==3) is not {} profileOverlap||profileOverlap.UniqueActions.ContainsKey(1)||profileOverlap.OverlapReasons[1]!=CinematicIntervalSweep.OverlapKind.DifferentNamedLayers||
+       !CinematicIntervalSweep.DescribeOverlap(profileOverlap.OverlapReasons[1]).Contains("unverified"))throw new Exception("Stored overlap must remain unresolved");
+    Console.WriteLine("PASS exact stored layer/mask/additive/unknown classification; no newly qualified blended action");
     var intervals=CinematicIntervalSweep.Plan([new CinematicIntervalSweep.Action(1,1,0,10),new CinematicIntervalSweep.Action(2,2,0,10),new CinematicIntervalSweep.Action(3,2,3,5),new CinematicIntervalSweep.Action(4,1,6,null),new CinematicIntervalSweep.Action(5,0,8,9),new CinematicIntervalSweep.Action(6,2,2,2)],0,10);
     var before=intervals.Single(i=>i.Start==0&&i.End==2);var overlap=intervals.Single(i=>i.Start==3);var clear=intervals.Single(i=>i.Start==5);var unknownEnd=intervals.Single(i=>i.Start==6);var unknownRole=intervals.Single(i=>i.Start==8);var after=intervals.Single(i=>i.Start==9);
     if(before.UniqueActions.Count!=2||overlap.UniqueActions.Count!=1||!overlap.AmbiguousRoles.Contains(2UL)||clear.UniqueActions.Count!=2||unknownEnd.UniqueActions.Count!=1||!unknownEnd.AmbiguousRoles.Contains(1UL)||!unknownRole.UnknownRoleActive||unknownRole.UniqueActions.Count!=0||after.UnknownRoleActive||after.UniqueActions.Count!=1)throw new Exception("Half-open activity multiplicity or unknown timing guard failed.");
