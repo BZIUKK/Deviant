@@ -16,6 +16,76 @@ using Deviant.Formats.Textures;
 internal sealed record ActualVisualFixture(FlowchartRenderProjection Projection,FlowchartMenuDocument Chart,IReadOnlyDictionary<string,string> Labels);
 internal static class ProductionProjectionChecks
 {
+    internal static IEnumerable<FlowchartMenuDocument> ChoiceFixtures(string? directory)
+    {
+        if(directory is null)
+        {
+            var xml=new FlowchartXmlElement("node",new Dictionary<string,string>(),[],"");
+            var nodes=new List<FlowchartMenuNode>
+            {
+                new("1","choice",0,0,0,null,null,null,xml),
+                new("2","action",500,0,0,"Follow",null,null,xml),
+                new("3","action",0,76,0,"Nearby",null,null,xml)
+            };
+            for(int i=0;i<8;i++)nodes.Add(new($"option-{i}","subchoice",null,null,null,
+                $"Choice number {i}",$"key_{i}","1",xml));
+            yield return new("MENU_FLOWCHART_FIXTURE.gfx","Fixture",0,0,0,0,0,0,0,"fixture","fixture",
+                xml,nodes,[new("1","2",null,null,null,null,xml)]);
+            yield break;
+        }
+
+        // Explicit opt-in. One index read and three bounded menu reads. No labels, images or audio.
+        using var index=File.OpenRead(Path.Combine(directory,"BigFile_PC.idx"));
+        Check(index.Length==10465049,"pinned index size");
+        var data=new byte[index.Length];
+        index.ReadExactly(data);
+        Check(Convert.ToHexStringLower(SHA256.HashData(data))=="e1a97a33ae8c9e651266dc2370aa5e18b64db697bc83b77f16c84031b62c36a4",
+            "pinned menu index");
+        (int Ordinal,uint Id,int Offset,int Size,string Sha,int Children)[] pins=[
+            (137557,136,293982208,932938,"124ce34fa512122b5f0ffb130e5c643ebc5096c9a657b8b04daf96cb56191a48",14),
+            (137603,181,314370048,1064775,"d987e4fd4cb5d96d21de384ece5930913a75c8f8e491df9805c6e5261195db4f",39),
+            (137591,163,308615168,688536,"73441704557ee1dd1e90c9325417941a745ce6c6962a82da95f33291ecfc7ee4",8)];
+        using var volume=File.OpenHandle(Path.Combine(directory,"BigFile_PC.d11"),FileMode.Open,FileAccess.Read,FileShare.Read);
+        foreach(var pin in pins)
+        {
+            var row=Deviant.Core.IndexLayout.ReadRecord(data.AsSpan(105+28*pin.Ordinal,28),pin.Ordinal,"BigFile_PC");
+            Check(row.Type==18002&&row.Id==pin.Id&&row.Package==11&&row.Offset==pin.Offset&&row.StoredSize==pin.Size,
+                $"exact menu locator {pin.Ordinal}");
+            var raw=new byte[pin.Size];
+            FlowchartMenuDocument doc;
+            try
+            {
+                for(int at=0;at<raw.Length;)
+                {
+                    int read=RandomAccess.Read(volume,raw.AsSpan(at),pin.Offset+at);
+                    if(read==0)throw new EndOfStreamException();
+                    at+=read;
+                }
+                Check(Convert.ToHexStringLower(SHA256.HashData(raw))==pin.Sha,"exact menu hash");
+                doc=new FlowchartMenuReader().Read(raw);
+            }
+            finally {Array.Clear(raw);}
+            Check(doc.Nodes.Count(n=>n.Type=="subchoice"&&!n.HasAuthoredPosition)==pin.Children,"pinned subchoice count");
+            yield return doc;
+        }
+    }
+
+    internal static (FlowchartRenderProjection Off,FlowchartRenderProjection On) ChoiceViews(FlowchartMenuDocument chart)
+    {
+        var empty=new Dictionary<string,string>();
+        var off=FlowchartProjection.Build(chart,empty,empty);
+        var on=FlowchartProjection.Build(chart,empty,empty,priorSession:off.Session,showHiddenNodes:true);
+        using var a=JsonDocument.Parse(off.Json);using var b=JsonDocument.Parse(on.Json);
+        Check(off.Session==on.Session&&off.NestedChoices.Count==0&&!a.RootElement.TryGetProperty("choices",out _)&&
+            a.RootElement.GetProperty("nodes").GetRawText()==b.RootElement.GetProperty("nodes").GetRawText()&&
+            a.RootElement.GetProperty("edges").GetRawText()==b.RootElement.GetProperty("edges").GetRawText(),
+            $"{chart.MenuName} identical authored geometry, endpoints and session");
+        var ids=chart.Nodes.Where(n=>n.Type=="subchoice"&&!n.HasAuthoredPosition).Select(n=>n.Id).ToArray();
+        Check(ids.SequenceEqual(on.NestedChoices.Select(n=>n.Id))&&ids.All(id=>!off.NodeIds.Contains(id)&&
+            on.NodeIds.Contains(id)&&!on.Placements.ContainsKey(id)),"child selection without invented placements");
+        return (off,on);
+    }
+
     internal static async Task<int> RunSelectedPreviewChecksAsync()
     {
         // Nine wholly synthetic BC3 image bindings. No retail source or pixels.

@@ -9,6 +9,10 @@
     <CheckBox x:Name="Sounds" DockPanel.Dock="Right" Content="Flowchart sounds" VerticalAlignment="Center"
               IsChecked="True" Click="SoundsChanged" AutomationProperties.Name="Flowchart sounds"
               ToolTip="Play local game sounds when opening a chart or dragging the canvas. The opening mix and loading cutoff are approximate. Native sound controls and random weights are not simulated."/>
+    <CheckBox x:Name="ShowHiddenNodes" DockPanel.Dock="Right" Margin="12,0,18,0" VerticalAlignment="Center"
+              Content="Show hidden nodes" IsChecked="False" Click="HiddenNodesChanged"
+              AutomationProperties.HelpText="Show the options the game hides when a choice is locked. This view does not read player progress."
+              ToolTip="Show the options the game hides when a choice is locked. This view does not read player progress."/>
     <TextBlock Text="Flowcharts" FontSize="23" FontWeight="Light"/>
    </DockPanel>
    <TextBlock x:Name="SoundNotice" Visibility="Collapsed" TextWrapping="Wrap" AutomationProperties.LiveSetting="Polite"/>
@@ -25,7 +29,7 @@
    <Grid.ColumnDefinitions><ColumnDefinition Width="*"/><ColumnDefinition Width="6"/><ColumnDefinition Width="285" MinWidth="200"/></Grid.ColumnDefinitions>
    <Grid x:Name="GraphCanvas" ClipToBounds="True" Background="{DynamicResource WindowBackground}">
     <local:WelcomeMotionSurface x:Name="Backdrop" ThemeBrush="{DynamicResource WindowBackground}" Opacity="0.22"/>
-    <ListBox x:Name="FallbackList" Margin="8" Background="{DynamicResource SurfaceBackground}" SelectionChanged="FallbackSelection" DisplayMemberPath="Label"/>
+    <ListBox x:Name="FallbackList" Margin="8" Background="{DynamicResource SurfaceBackground}" SelectionChanged="FallbackSelection" DisplayMemberPath="Label" IsTextSearchEnabled="True" TextSearch.TextPath="Label"/>
    </Grid>
    <GridSplitter Grid.Column="1" Width="6" HorizontalAlignment="Stretch"/>
    <Border Grid.Column="2" Background="{DynamicResource SurfaceBackground}" BorderBrush="{DynamicResource ControlBorder}" BorderThickness="1" Padding="12">

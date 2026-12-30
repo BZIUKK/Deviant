@@ -40,14 +40,15 @@ internal static class Program
         if(args.Length==1&&args[0]=="--selected-preview")return ProductionProjectionChecks.RunSelectedPreviewChecksAsync().GetAwaiter().GetResult();
         if(args.Length==2&&args[0]=="--actual-projection")return ProductionProjectionChecks.RunAsync(args[1]).GetAwaiter().GetResult();
         bool actualVisual=args.Length==4&&args[0]=="--actual-visual";
-        if(!actualVisual&&(args.Length != 1 || !Path.IsPathFullyQualified(args[0])))return 2;
-        string profile=actualVisual?args[2]:args[0];if(!Path.IsPathFullyQualified(profile))return 2;
+        bool nested=args is ["--nested",_] or ["--pinned-nested",_,_];
+        if(!actualVisual&&!nested&&(args.Length != 1 || !Path.IsPathFullyQualified(args[0])))return 2;
+        string profile=nested?args[^1]:actualVisual?args[2]:args[0];if(!Path.IsPathFullyQualified(profile))return 2;
         ActualVisualFixture? actual=actualVisual?ProductionProjectionChecks.LoadActualVisualAsync(args[1],args[3]).GetAwaiter().GetResult():null;
         var app = new Application { ShutdownMode = ShutdownMode.OnExplicitShutdown };
         app.Startup += async (_, _) =>
         {
             int result;
-            try { await RunAsync(Path.GetFullPath(profile),actual); result = 0; }
+            try { await RunAsync(Path.GetFullPath(profile),actual,nested,nested&&args.Length==3?args[1]:null); result = 0; }
             catch (Exception error) { Console.Error.WriteLine(error); result = 1; }
             app.Shutdown(result);
         };
@@ -243,7 +244,7 @@ internal static class Program
         Check(failed && stale.Starts==0,"missing media has no substitute");
     }
 
-    private static async Task RunAsync(string profile,ActualVisualFixture? actual=null)
+    private static async Task RunAsync(string profile,ActualVisualFixture? actual=null,bool nested=false,string? menuDirectory=null)
     {
         var window = new Window { ShowActivated = false, ShowInTaskbar = false, Left = -16000, Top = -16000,
             WindowStyle = WindowStyle.ToolWindow, ResizeMode = ResizeMode.NoResize, Width = actual is null?1000:1780, Height = actual is null?640:900 };
@@ -260,8 +261,10 @@ internal static class Program
         var ready = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
         var selected = new TaskCompletionSource<string>(TaskCreationOptions.RunContinuationsAsynchronously);
         var hover = new TaskCompletionSource<Rect>(TaskCreationOptions.RunContinuationsAsynchronously);
-        int localRequests = 0, deniedRequests = 0, rejectedMessages = 0;
+        int localRequests = 0, deniedRequests = 0, deniedFavicons = 0, rejectedMessages = 0;
         var chartSignals=new List<string>();
+        string activeSession=Session;
+        var allowed=Ids;
         string? selectedId = null;
         string? hoveredId = null;
         Rect hoverRect = Rect.Empty;
@@ -301,6 +304,7 @@ internal static class Program
                     e.Request.Method != "GET" || !Resources.TryGetValue(uri.AbsolutePath, out string? mime))
                 {
                     deniedRequests++;
+                    if(e.Request.Uri==Origin+"/favicon.ico"&&e.Request.Method=="GET")deniedFavicons++;
                     e.Response = environment.CreateWebResourceResponse(Stream.Null, 403, "Denied", "Content-Type: text/plain");
                     return;
                 }
@@ -323,9 +327,9 @@ internal static class Program
                     { rejectedMessages++; return; }
                     string? type = j.GetProperty("type").GetString();
                     if (type == "ready") { ready.TrySetResult(); return; }
-                    if (j.GetProperty("session").GetString() != Session) { rejectedMessages++; return; }
+                    if (j.GetProperty("session").GetString() != activeSession) { rejectedMessages++; return; }
                     string? id = j.GetProperty("id").GetString();
-                    if (id is not null && !Ids.Contains(id)) { rejectedMessages++; return; }
+                    if (id is not null && !allowed.Contains(id)) { rejectedMessages++; return; }
                     if (type is "chartReady" or "panStart" or "panEnd" or "panCancel")
                     {
                         if(id is null)chartSignals.Add(type);else rejectedMessages++;
@@ -361,6 +365,70 @@ internal static class Program
             core.Navigate(Origin + "/");
             await ready.Task.WaitAsync(TimeSpan.FromSeconds(20));
             Check(localRequests >= 3, "embedded-only page, script and stylesheet loaded");
+            if(nested)
+            {
+                foreach(var doc in ProductionProjectionChecks.ChoiceFixtures(menuDirectory))
+                {
+                    var (off,on)=ProductionProjectionChecks.ChoiceViews(doc);
+                    activeSession=off.Session;allowed=off.NodeIds.ToHashSet();chartSignals.Clear();selectedId=null;
+                    core.PostWebMessageAsJson(off.Json);
+                    await Task.Delay(550);
+                    Check(chartSignals.SequenceEqual(["chartReady"]) &&
+                        await core.ExecuteScriptAsync("document.querySelectorAll('.choice-options').length")=="0","starts collapsed");
+                    allowed=on.NodeIds.ToHashSet();core.PostWebMessageAsJson(on.Json);
+                    await Task.Delay(350);
+                    var optionCount=on.NestedChoices.Count.ToString(System.Globalization.CultureInfo.InvariantCulture);
+                    Check(await core.ExecuteScriptAsync("document.querySelectorAll('.choice-options button').length")==optionCount,
+                        $"inline option count {optionCount}");
+                    var child=on.NestedChoices.Last();
+                    var id=JsonSerializer.Serialize(child.Id);
+                    Check(await core.ExecuteScriptAsync($$"""
+                        (()=>{
+                          const jump=document.querySelector('[data-flow-jump]');
+                          jump.value={{id}};
+                          if(jump.value!=={{id}})return false;
+                          jump.dispatchEvent(new Event('change',{bubbles:true}));
+                          return true;
+                        })()
+                        """)=="true","jump includes child");
+                    await Task.Delay(300);
+                    Check(selectedId==child.Id&&await core.ExecuteScriptAsync("""
+                        (()=>{
+                          const row=document.querySelector('.choice-options button[aria-pressed=true]');
+                          if(!row)return false;
+                          const list=row.parentElement;
+                          return row.offsetTop>=list.scrollTop && row.offsetTop+row.offsetHeight<=list.scrollTop+list.clientHeight+1;
+                        })()
+                        """)=="true","selected child scrolls into view and emits child ID");
+                    await core.ExecuteScriptAsync("document.querySelector('.view-toggle button:last-child').click()");
+                    await Task.Delay(450);
+                    Check(await core.ExecuteScriptAsync("""
+                        (()=>{
+                          const rects=[...document.querySelectorAll('.story-card')].map(n=>n.getBoundingClientRect());
+                          return rects.length>1 && rects.every((r,i)=>rects.slice(i+1).every(s=>
+                            r.right<=s.left||r.left>=s.right||r.bottom<=s.top||r.top>=s.bottom));
+                        })()
+                        """)=="true","compact expanded cards do not intersect");
+                    var clicked=await core.ExecuteScriptAsync("""
+                        (()=>{
+                          const option=document.querySelector('.choice-options button');
+                          option.click();return option.dataset.storyId;
+                        })()
+                        """);
+                    await Task.Delay(120);
+                    Check(selectedId==JsonSerializer.Deserialize<string>(clicked),"inline selection reaches host");
+                    await core.ExecuteScriptAsync("document.querySelector('.view-toggle button:first-child').click()");
+                    await Task.Delay(250);
+                    allowed=off.NodeIds.ToHashSet();core.PostWebMessageAsJson(off.Json);
+                    await Task.Delay(300);
+                    Check(chartSignals.SequenceEqual(["chartReady"]) &&
+                        await core.ExecuteScriptAsync("document.querySelectorAll('.choice-options').length")=="0",
+                        "toggling and layout changes do not reopen the chart or signal panning");
+                }
+                Check(rejectedMessages==0&&deniedRequests==deniedFavicons,
+                    $"local nested view bridge, rejected messages {rejectedMessages}, denied requests {deniedRequests}, local favicons {deniedFavicons}");
+                return;
+            }
             if(actual is not null){await CheckActualVisualAsync(core,grid,canvas,surface,inspector,clock,actual,profile);return;}
             core.PostWebMessageAsJson(JsonSerializer.Serialize(new { version = 1, type = "graph", session = Session,
                 nodes = new object[] {

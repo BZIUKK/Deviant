@@ -214,15 +214,38 @@ public partial class FlowchartView : UserControl, IDisposable
         CancelActivity();chart=choice.Document;graphSession=null;labels.Clear();resolvedLanguage=resolvedMetadataId=null;imageHashes.Clear();imageBytes.Clear();imageFailures.Clear();selectedNode=null;BeginChapterPreviews();PublishChart();await RunAsync("Reading checkpoint images",DecodeCurrentImagesAsync);if(IsVisible&&!disposed&&ReferenceEquals(chart,choice.Document))await ResolveExistingLabelsAsync(true);
     }
 
+    private void HiddenNodesChanged(object sender,RoutedEventArgs e)
+    {
+        if(chart is not { } current || disposed)return;
+        if(ShowHiddenNodes.IsChecked!=true &&
+            current.Nodes.FirstOrDefault(n=>n.Id==selectedNode) is {Type:"subchoice",HasAuthoredPosition:false} child)
+            selectedNode=child.Parent;
+        PublishChart();
+    }
+
     private void PublishChart()
     {
         if(chart is not { } current)return;
         if(graphSession is null)soundActive=true;
         var positioned=current.Nodes.Where(n=>n.HasAuthoredPosition).ToArray();
-        var projection=FlowchartProjection.Build(current,labels,imageHashes,selectedNode,graphSession,imageFailures);graphSession=projection.Session;nativePlacements=projection.Placements;
+        var projection=FlowchartProjection.Build(current,labels,imageHashes,selectedNode,graphSession,imageFailures,
+            showHiddenNodes:ShowHiddenNodes.IsChecked==true);
+        graphSession=projection.Session;nativePlacements=projection.Placements;
         web?.SetGraph(projection.Session,projection.NodeIds,projection.Json,imageBytes);
         syncing=true;
-        try{var items=positioned.Select(n=>new NodeChoice(n,NodeLabel(n))).ToArray();FallbackList.ItemsSource=items;FallbackList.SelectedItem=items.SingleOrDefault(n=>n.Node.Id==selectedNode);}
+        try
+        {
+            var options=projection.NestedChoices.ToLookup(n=>n.Parent!,StringComparer.Ordinal);
+            var items=new List<NodeChoice>();
+            foreach(var parent in positioned)
+            {
+                items.Add(new(parent,NodeLabel(parent)));
+                foreach(var child in options[parent.Id])
+                    items.Add(new(child,$"{NodeLabel(child)}  ·  Option of {NodeLabel(parent)}"));
+            }
+            FallbackList.ItemsSource=items;
+            FallbackList.SelectedItem=items.SingleOrDefault(n=>n.Node.Id==selectedNode);
+        }
         finally{syncing=false;}
         ReportChartStatus();
         ShowInspector(selectedNode);
@@ -232,6 +255,7 @@ public partial class FlowchartView : UserControl, IDisposable
         if(chart is not { } current)return;
         int positioned=current.Nodes.Count(n=>n.HasAuthoredPosition);
         Status.Text=$"{nativePlacements.Count:N0} native placed events, {current.Nodes.Count-positioned:N0} nested choices, {current.Links.Count:N0} authored links. Read only.";if(nativePlacements.Count!=positioned)Status.Text+=$" {positioned-nativePlacements.Count:N0} unresolved positions remain in the source list.";
+        if(ShowHiddenNodes.IsChecked==true)Status.Text+=" Showing options the game hides when a choice is locked. No player progress is read.";
         if(resolvedLanguage is not null){int required=current.Nodes.Select(n=>n.LocalizationKey).OfType<string>().Distinct(StringComparer.Ordinal).Count();Status.Text+=$" {labels.Count:N0}/{required:N0} localized text keys ({resolvedLanguage}).";}
     }
     private string NodeLabel(FlowchartMenuNode node)=>chart is { } current?FlowchartProjection.DisplayLabel(current,node,labels):FlowchartProjection.Label(node,labels);

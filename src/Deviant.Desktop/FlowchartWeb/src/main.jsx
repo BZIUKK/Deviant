@@ -3,7 +3,7 @@ import { createRoot } from 'react-dom/client';
 import { ReactFlow, Controls, MiniMap, Panel, useReactFlow, Handle, Position, MarkerType, BaseEdge, getSmoothStepPath } from '@xyflow/react';
 import '@xyflow/react/dist/style.css';
 import './flowchart.css';
-import { emptyGraph, outbound, paneGesture, parseHostMessage, sides } from './contract.mjs';
+import { emptyGraph, navigationItems, outbound, paneGesture, parseHostMessage, sides } from './contract.mjs';
 import {projectedGuidePath,initialViewport} from './routing.mjs';
 import {compactGraph} from './compact.mjs';
 
@@ -19,6 +19,14 @@ function Thumb({data}) {
   const message=!failed&&data.imageState==='deferred'?'Preview not loaded':'Image unavailable'; return <div className="node-image missing" aria-label={message}><span>◇</span> {message}</div>;
 }
 const StoryNode = memo(function StoryNode({id,data,selected}) {
+  const list=useRef(null);
+  useEffect(()=>{
+    const group=list.current,row=group?.querySelector('[aria-pressed="true"]');
+    if(!row)return;
+    if(row.offsetTop<group.scrollTop)group.scrollTop=row.offsetTop;
+    else if(row.offsetTop+row.offsetHeight>group.scrollTop+group.clientHeight)
+      group.scrollTop=row.offsetTop+row.offsetHeight-group.clientHeight;
+  },[data.selectedChild,data.compact]);
   const mark = data.localized ? '' : data.labelOrigin==='stored'?'Stored label; translation not loaded':
     data.labelOrigin==='variable'?'Stored variable; translation not loaded':'Event identifier; translation not loaded';
   const handlers={onClick:()=>data.select(id),onMouseEnter:()=>data.hover(id),onMouseLeave:()=>data.hover(null),
@@ -37,6 +45,22 @@ const StoryNode = memo(function StoryNode({id,data,selected}) {
     <button data-story-id={id} className={'sandbox-label'+(selected?' selected':'')} type="button" {...handlers} title={data.label}>
       <span className="node-kind">Story section</span>{label}
     </button></div>;
+  if(data.choices?.length)return <article className={'story-card choice-card'+(data.compact?'':' native-glyph')+(selected?' selected':'')}
+    data-story-id={id} aria-label={data.label}>
+    {ports}
+    <button type="button" className="choice-heading nodrag" {...handlers} title={data.label}
+      aria-pressed={selected&&!data.selectedChild}>{label}</button>
+    <div ref={list} className="choice-options nodrag nopan nowheel" role="group" aria-label="Options"
+      onScroll={data.onScroll}>
+      {data.choices.map(c=><button type="button" key={c.id} data-story-id={c.id} title={c.label}
+        aria-pressed={c.id===data.selectedChild}
+        onPointerDown={e=>e.stopPropagation()}
+        onClick={e=>{e.stopPropagation();data.select(c.id);}}
+        onKeyDown={e=>{e.stopPropagation();if(e.key==='Escape')data.select(id);}}
+        onMouseEnter={()=>data.hover(c.id)} onMouseLeave={()=>data.hover(id)}
+        onFocus={()=>data.hover(c.id)} onBlur={()=>data.hover(null)}>{c.label}</button>)}
+    </div>
+  </article>;
   return <article className={'story-card '+data.variant+(data.nativeGeometry&&!data.compact?' native-glyph':'')+(data.nativeGeometry&&!data.compact&&data.kind==='Node'?' native-icon':'')+(selected?' selected':'')} style={nativeCheckpoint?{'--checkpoint-title':data.anchorWidth+'px'}:undefined} data-story-id={id} role="button" tabIndex={0}
     aria-label={data.kind+': '+data.label+(mark?' ('+mark+')':'')} aria-pressed={selected} title={data.label+(mark?' • '+mark:'')} {...handlers}>
     {ports}<Thumb data={data}/>
@@ -56,20 +80,19 @@ function GraphNavigator({nodes,selection,choose,reduced,mode,setMode}) {
   const [search,setSearch]=useState('');
   const ordered=nodes.slice().sort((a,b)=>a.position.x-b.position.x||a.position.y-b.position.y);
   const start=ordered.find(n=>n.data.variant!=='group');
-  const q=search.trim().toLocaleLowerCase();
-  const matches=ordered.filter(n=>!q||[n.data.label,n.data.kind,n.id].some(x=>String(x).toLocaleLowerCase().includes(q)));
+  const matches=navigationItems(ordered,search);
   const jump=id=>{
-    const n=ordered.find(n=>n.id===id);if(!n)return;
+    const n=matches.find(item=>item.id===id)?.parent??ordered.find(n=>n.id===id);if(!n)return;
     const group=n.data.variant==='group'&&!n.data.compactGroup;
     setCenter(n.position.x+(group?Math.min(n.width/2,320):n.width/2),
-      n.position.y+(group?Math.min(n.height/2,240):n.height/2),{zoom:mode==="authored"?nativeZoom(document.querySelector(".flowchart")?.clientWidth,document.querySelector(".flowchart")?.clientHeight):.85,duration:reduced?0:150});
+      n.position.y+(group?Math.min(n.height/2,240):n.height/2),{zoom:n.id!==id?1.25:mode==="authored"?nativeZoom(document.querySelector(".flowchart")?.clientWidth,document.querySelector(".flowchart")?.clientHeight):.85,duration:reduced?0:150});
     choose(id);
   };
   return <Panel position="top-center" className="graph-nav"><div className="view-toggle" role="group" aria-label="Layout mode"><button type="button" aria-pressed={mode==="authored"} title="Original game positions and link guides, with derived turns to reach card ports" onClick={()=>setMode("authored")}>Authored</button><button type="button" aria-pressed={mode==="compact"} title="Derived arrangement for browsing only; original positions remain unchanged" onClick={()=>setMode("compact")}>Compact</button></div>
     <input aria-label="Find event" type="search" placeholder="Find event…" value={search} onChange={e=>setSearch(e.target.value)}/>
     <select aria-label="Jump to event" data-flow-jump value="" onChange={e=>jump(e.target.value)}>
       <option value="">Jump to event ({matches.length})</option>
-      {matches.map(n=><option key={n.id} value={n.id}>{n.data.label} · {n.data.kind}</option>)}
+      {matches.map(n=><option key={n.id} value={n.id}>{n.label} · {n.kind}{n.parent.id!==n.id?' · '+n.parent.data.label:''}</option>)}
     </select>
     <div className="graph-nav-buttons">
       <button type="button" onClick={()=>start&&jump(start.id)} disabled={!start}>Start</button>
@@ -141,7 +164,8 @@ function App() {
   const hover=useCallback(id=>{hovered.current=id;scheduleBounds();},[scheduleBounds]);
   const display=useMemo(()=>mode==="compact"?compactGraph(graph):graph,[mode,graph]);
   const width=root.current?.clientWidth,height=root.current?.clientHeight;
-  const focused=selection&&display.nodes.find(n=>n.id===selection),zoom=mode==="compact"?.85:display.nodes.some(n=>n.data.nativeGeometry)?nativeZoom(width,height):.9;
+  const focused=selection&&display.nodes.find(n=>n.id===selection||n.data.choices?.some(c=>c.id===selection)),zoom=mode==="compact"?.85:display.nodes.some(n=>n.data.nativeGeometry)?nativeZoom(width,height):.9;
+  const parentSelection=focused?.id??null;
   const defaultViewport=focused?{x:(width||740)/2-(focused.position.x+Math.min(focused.width/2,320))*zoom,y:(height||600)/2-(focused.position.y+Math.min(focused.height/2,240))*zoom,zoom}:initialViewport(display.nodes,display.edges,width,height,zoom);
   const edgeColor=appearance.theme==='light'?'#376b98':'#8dbbdf';
   const style={};
@@ -150,7 +174,9 @@ function App() {
     onPointerDownCapture={e=>gesture.down(e,e.target.classList.contains('react-flow__pane'),flow.current?.getViewport())}>
     {graph.session===null ? <div className="empty">Select a chapter to browse its flowchart.</div> : <ReactFlow
       key={graph.session+"-"+mode} colorMode={appearance.theme==='light'?'light':'dark'}
-      nodes={display.nodes.map(n=>({...n,style:n.data.variant==='group'&&!n.data.compactGroup?{pointerEvents:'none'}:undefined,data:{...n.data,select:choose,hover},selected:n.id===selection}))}
+      nodes={display.nodes.map(n=>({...n,style:n.data.variant==='group'&&!n.data.compactGroup?{pointerEvents:'none'}:undefined,
+        data:{...n.data,select:choose,hover,onScroll:scheduleBounds,selectedChild:n.id===parentSelection&&selection!==n.id?selection:null},
+        selected:n.id===parentSelection}))}
       edges={display.edges.map(e=>({...e,markerEnd:{type:MarkerType.ArrowClosed,color:edgeColor},className:(e.data.compact?'compact-edge':e.data.anchorResolved?'authored-edge':'unresolved-edge')+(selection?(e.source===selection||e.target===selection)?' related-edge':' dim-edge':'')}))}
       nodeTypes={nodeTypes} edgeTypes={edgeTypes} nodesDraggable={false} nodesConnectable={false} nodesFocusable={false}
       edgesFocusable={false} edgesReconnectable={false} zIndexMode="manual" elevateNodesOnSelect={false} elementsSelectable selectionOnDrag={false}
@@ -169,7 +195,7 @@ function App() {
           }
         });
       }} proOptions={{hideAttribution:false}}>
-      <GraphNavigator nodes={display.nodes} selection={selection} choose={choose} reduced={appearance.reducedMotion} mode={mode} setMode={setMode}/><Controls showInteractive={false} position="bottom-left"/>
+      <GraphNavigator nodes={display.nodes} selection={parentSelection} choose={choose} reduced={appearance.reducedMotion} mode={mode} setMode={setMode}/><Controls showInteractive={false} position="bottom-left"/>
       <MiniMap pannable zoomable position="bottom-right" nodeColor={n=>n.data.variant==='group'?'#63758a':edgeColor} nodeStrokeWidth={1}/>
     </ReactFlow>}
   </section>;

@@ -1,6 +1,6 @@
 import test from 'node:test'; import assert from 'node:assert/strict';
 import {normalizeSide,parseGuide,projectedGuidePath,initialViewport} from '../src/routing.mjs';
-import {parseHostMessage,outbound,paneGesture} from '../src/contract.mjs';
+import {parseHostMessage,outbound,paneGesture,navigationItems} from '../src/contract.mjs';
 test('flowchart signals are session scoped and carry no media or node commands',()=>{
  for(const type of ['chartReady','panStart','panEnd','panCancel']){
    assert.deepEqual(outbound(type,'graph',null),{version:1,type,session:'graph',id:null});
@@ -114,6 +114,27 @@ test('initial viewport favors first connected readable cluster, not isolated roo
 });
 
 import {compactGraph} from '../src/compact.mjs';
+test('nested choice rows are searchable and selectable without adding nodes or link endpoints',()=>{
+ const base={version:1,type:'graph',session:'fixture',nodes:[
+   {id:'a',x:77,y:12,kind:'Choice',width:340,height:50},{id:'b',x:100,y:500,kind:'Event'}],
+   edges:[{id:'1',source:'a',target:'b'}],selectedId:'c7'};
+ const choices=Array.from({length:8},(_,i)=>({id:'c'+i,parentId:'a',label:'Option '+i,variable:'KEY_'+i}));
+ const off=parseHostMessage(base),on=parseHostMessage({...base,choices});
+ assert.equal(off.selectedId,null);assert.equal(on.selectedId,'c7');
+ assert.deepEqual(on.edges,off.edges);
+ assert.deepEqual(on.nodes.map(({data,...n})=>n),off.nodes.map(({data,...n})=>n));
+ assert.equal(navigationItems(off.nodes,'key_7').length,0);
+ assert.equal(navigationItems(on.nodes,'KEY_7')[0].id,'c7');
+ assert.equal(navigationItems(on.nodes,'option 7')[0].parent.id,'a');
+ assert.deepEqual(navigationItems(on.nodes,'').map(i=>i.id),['a',...choices.map(c=>c.id),'b']);
+ const compact=compactGraph({...on,edges:[]});
+ assert.equal(compact.nodes[0].height,222);
+ assert.ok(compact.nodes[0].position.y+222<=compact.nodes[1].position.y);
+ assert.equal(on.nodes[0].height,50);
+ for(const bad of [null,{},[null],[...choices,choices[0]],...[{id:'a'},{parentId:'b'},{parentId:'missing'},{label:''}].map(p=>[{...choices[0],...p}])])
+   assert.equal(parseHostMessage({...base,choices:bad}),null);
+ assert.equal(parseHostMessage({...base,choices,edges:[{id:'2',source:'c1',target:'a'}]}),null);
+});
 test('compact preserves all IDs and exact story direction, deterministic in cycles and disconnected groups',()=>{
  const parsed=parseHostMessage({version:1,type:'graph',session:'fixture',nodes:[
   {id:'a',x:0,y:0},{id:'b',x:100,y:0,parentId:'g'},{id:'c',x:200,y:30,parentId:'g'},

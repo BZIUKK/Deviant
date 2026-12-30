@@ -50,7 +50,8 @@ export function compactGraph(graph){
  // its visual midpoint; fixed display extents ensure zero card intersection.
  for(const [rank,list] of cols){
   list.sort((a,b)=>a.position.y-b.position.y||cmp(a,b));
-  const sizes=list.map(n=>n.data.variant==='checkpoint'?{width:220,height:128}:n.data.variant==='group'?{width:192,height:62}:{width:192,height:62});
+  const sizes=list.map(n=>n.data.variant==='checkpoint'?{width:220,height:128}:
+   {width:192,height:62+Math.min(5,n.data.choices?.length??0)*32});
   const total=sizes.reduce((s,n)=>s+n.height,0)+rowGap*(sizes.length-1);
   let y=-total/2;
   for(let i=0;i<list.length;i++){

@@ -38,7 +38,27 @@ function graph(message) {
       data:{anchorResolved:valid,sourceSide,targetSide,guides,originOffset,targetOffset,
         sourceWidth:sourceNode.data.anchorWidth,sourceHeight:sourceNode.data.anchorHeight,targetWidth:targetNode.data.anchorWidth,targetHeight:targetNode.data.anchorHeight}});
   }
+  // Validate children only after all graph endpoints. They are selectable rows,
+  // never React Flow nodes or routing targets.
+  if(message.choices!==undefined){
+    if(!Array.isArray(message.choices)||message.choices.length+nodes.length>20000)return null;
+    for(const c of message.choices){
+      const parent=byId.get(c?.parentId);
+      if(!parent||parent.data.kind!=='Choice'||parent.data.variant!=='event'||
+        !token(c.id)||ids.has(c.id)||!text(c.label))return null;
+      ids.add(c.id);
+      (parent.data.choices??=[]).push({id:c.id,label:c.label,variable:text(c.variable)});
+    }
+  }
   return {session:message.session,nodes,edges,selectedId:ids.has(message.selectedId)?message.selectedId:null};
+}
+export function navigationItems(nodes,search){
+  const q=search.trim().toLocaleLowerCase(),items=[];
+  for(const n of nodes){
+    items.push({id:n.id,label:n.data.label,kind:n.data.kind,parent:n});
+    for(const c of n.data.choices??[])items.push({...c,kind:'Choice option',parent:n});
+  }
+  return items.filter(n=>!q||[n.label,n.kind,n.id,n.variable??''].some(x=>x.toLocaleLowerCase().includes(q)));
 }
 export function parseHostMessage(m) {
   if (!m || m.version !== VERSION) return null;
