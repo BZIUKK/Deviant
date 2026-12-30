@@ -21,7 +21,7 @@ public partial class StringsView
     {
         using var own = CancellationTokenSource.CreateLinkedTokenSource(token);
         localizationRetryCancellation = own;
-        var activity = BeginActivity("Indexing text", 80, current.CompletedResources, current.Resources.Count);
+        var activity = BeginActivity("Scanning localization resources", 80, current.CompletedResources, current.Resources.Count);
         enrichmentActivityId = activity;
         string? terminal = null;
         try

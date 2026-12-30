@@ -79,7 +79,7 @@ public partial class StringsView:UserControl,IAsyncDisposable
   if(!current.EnrichmentTask.IsCompleted)
   {
    var initial=current.CompletedResources;var total=current.Resources.Count;
-   activity=BeginActivity("Indexing strings",80,initial,total);
+   activity=BeginActivity("Scanning localization resources",80,initial,total);
    if(ReferenceEquals(current,session))enrichmentActivityId=activity;
   }
   try
@@ -98,7 +98,7 @@ public partial class StringsView:UserControl,IAsyncDisposable
   finally{if(enrichmentActivityId==activity)enrichmentActivityId=0;if(ReferenceEquals(current,session))EnrichmentFinished?.Invoke(this,EventArgs.Empty);}
  }
  private void Updated(object? sender,LocalizationSessionUpdate update)
- {_=Dispatcher.InvokeAsync(()=>{if(!ReferenceEquals(sender,session))return;choicesPending=true;Status.Text=$"{update.RecordCount:N0} strings · {update.CompletedResources:N0} / {update.TotalResources:N0} sources";if(enrichmentActivityId!=0)UpdateActivity(enrichmentActivityId,"Indexing strings",update.CompletedResources,update.TotalResources);if(!debounce.IsEnabled)debounce.Start();});}
+ {_=Dispatcher.InvokeAsync(()=>{if(!ReferenceEquals(sender,session))return;choicesPending=true;Status.Text=$"{update.RecordCount:N0} localized record occurrences | {update.CompletedResources:N0} / {update.TotalResources:N0} resources scanned";if(enrichmentActivityId!=0)UpdateActivity(enrichmentActivityId,"Scanning localization resources",update.CompletedResources,update.TotalResources);if(!debounce.IsEnabled)debounce.Start();});}
  private void UpdateChoices()
  {
   if(session is null)return;refreshing=true;
@@ -120,7 +120,7 @@ public partial class StringsView:UserControl,IAsyncDisposable
    if(offset>0&&offset>=page.Total){offset=Math.Max(0,(page.Total-1)/100*100);await RefreshAsync();return;}
    var previous=(Rows.SelectedItem as LocalizationRecord)?.Identity;
    refreshing=true;try{Rows.ItemsSource=page.Records;foreach(var row in page.Records.Where(r=>selected.Contains(r.Identity)))Rows.SelectedItems.Add(row);if(previous is not null&&page.Records.FirstOrDefault(r=>r.Identity==previous) is{}restored)Rows.SelectedItem=restored;}finally{refreshing=false;}
-   Page.Text=$"{(page.Total==0?0:offset+1):N0}–{Math.Min(offset+page.Records.Count,page.Total):N0} / {page.Total:N0}";Status.Text=current.IsEnrichmentComplete?$"{page.Total:N0} strings":$"{page.Total:N0} strings · indexing";UpdateChoices();await UpdateDetailsAsync();}
+   Page.Text=$"{(page.Total==0?0:offset+1):N0}–{Math.Min(offset+page.Records.Count,page.Total):N0} / {page.Total:N0}";Status.Text=current.IsEnrichmentComplete?$"{page.Total:N0} matching records | {current.RecordCount:N0} total localized record occurrences":$"{page.Total:N0} matches so far | {current.RecordCount:N0} localized record occurrences | {current.CompletedResources:N0} / {current.Resources.Count:N0} resources scanned";UpdateChoices();await UpdateDetailsAsync();}
   catch(OperationCanceledException){if(generation==queryGeneration)terminal="Cancelled";}catch(Exception e){Deviant.Assets.WorkflowDiagnostics.Failure("Strings.Operation",e);if(generation==queryGeneration){Status.Text=e.Message;terminal="Failed";}}
   finally{EndActivity(activity,terminal);}
  }
