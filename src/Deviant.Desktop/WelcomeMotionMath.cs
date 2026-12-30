@@ -44,7 +44,7 @@ public static class WelcomeMotionMath
             Math.Max(x + w + (z - x - w) * lo, x + w + (z - x - w) * hi) > r.Left;
     }
     public static double RailFade(double height, double occupied) => Math.Max(1, Math.Min(165, (height - occupied) * .68));
-    public static TimeSpan FrameInterval(bool homeVisible) => TimeSpan.FromMilliseconds(1000d / (homeVisible ? 30 : 15));
+    public static TimeSpan FrameInterval(bool homeVisible) => TimeSpan.FromMilliseconds(1000d / 60);
     public static bool ShouldDrawPattern(bool staticFrame,bool highContrast) => !staticFrame && !highContrast;
     public static bool ShouldAnimate(bool enabled, bool loaded, bool visible, bool minimized, bool reduced, bool saver) =>
         enabled && loaded && visible && !minimized && !reduced && !saver;

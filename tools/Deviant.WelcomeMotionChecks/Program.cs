@@ -3,6 +3,42 @@ using System.Text.Json;
 using System.Windows;
 using Deviant.Catalog;
 using Deviant.Desktop;
+if(args is ["--render-prep"])
+{
+    Exception? failure=null;
+    var thread=new System.Threading.Thread(()=>
+    {
+        try
+        {
+            var render=typeof(WelcomeMotionSurface).GetMethod("Render",System.Reflection.BindingFlags.Instance|System.Reflection.BindingFlags.NonPublic|System.Reflection.BindingFlags.DeclaredOnly)!;
+            var viewport=new Size(2048,1110);
+            foreach(bool dark in new[]{false,true})foreach(var mode in new[]{"home","graph","sidebar"})
+            {
+                var surface=new WelcomeMotionSurface{ThemeBrush=new System.Windows.Media.SolidColorBrush(dark?System.Windows.Media.Colors.Black:System.Windows.Media.Colors.White)};
+                var size=mode=="sidebar"?new Size(220,1110):new Size(1820,1110);
+                surface.Measure(size);surface.Arrange(new Rect(size));surface.UpdateLayout();
+                var clock=new WelcomeMotionClock(WelcomeMotionMath.DriftSeed);var colors=new WelcomeIndexTransition();colors.Request(WelcomeIndexPhase.Indexing);
+                var origin=mode=="sidebar"?new Point():new Point(228,0);var hover=mode=="sidebar"?Rect.Empty:new Rect(900,400,188,54);
+                double? occupied=mode=="sidebar"?420:null;
+                void Frame(){var dt=clock.Advance(1d/60);colors.Advance(dt);render.Invoke(surface,[clock,viewport,origin,hover,dt,false,colors.Blend.Quantized(),colors.Pulse,occupied,220d]);}
+                for(int i=0;i<8;i++)Frame();
+                var shapeField=typeof(WelcomeMotionSurface).GetField("shapes",System.Reflection.BindingFlags.Instance|System.Reflection.BindingFlags.NonPublic)!;
+                var first=(System.Windows.Media.StreamGeometry[][])shapeField.GetValue(surface)!;
+                var elapsed=new List<double>();long before=GC.GetAllocatedBytesForCurrentThread();
+                for(int i=0;i<60;i++){var t=System.Diagnostics.Stopwatch.GetTimestamp();Frame();elapsed.Add(System.Diagnostics.Stopwatch.GetElapsedTime(t).TotalMilliseconds);}
+                long allocated=GC.GetAllocatedBytesForCurrentThread()-before;elapsed.Sort();
+                if(!ReferenceEquals(first,shapeField.GetValue(surface))||first.Length!=2||first.Any(s=>s.Length!=5||s.Any(g=>!g.IsFrozen)))throw new Exception("frozen shapes not reused");
+                if(elapsed[56]>=1000d/60)throw new Exception("CPU render preparation p95 missed 60Hz budget");
+                var bitmap=new System.Windows.Media.Imaging.RenderTargetBitmap((int)size.Width,(int)size.Height,96,96,System.Windows.Media.PixelFormats.Pbgra32);bitmap.Render(surface);
+                var pixels=new byte[(int)size.Width*(int)size.Height*4];bitmap.CopyPixels(pixels,(int)size.Width*4,0);
+                if(pixels.Length==0||pixels.All(b=>b==0))throw new Exception("render blank");
+                Console.WriteLine($"PREP {mode} {(dark?"dark":"light")} median={elapsed[30]:F3}ms p95={elapsed[56]:F3}ms alloc/frame={allocated/60} rasterSHA={Convert.ToHexString(System.Security.Cryptography.SHA256.HashData(pixels))}");
+            }
+        }
+        catch(Exception ex){failure=ex;}
+    });thread.SetApartmentState(System.Threading.ApartmentState.STA);thread.Start();thread.Join();if(failure is not null)throw failure;
+    return;
+}
 void Check(bool result,string label){if(!result)throw new Exception(label);Console.WriteLine($"PASS {label}");}
 Check(WelcomeMotionMath.Width(800)==152&&WelcomeMotionMath.Width(1600)==240&&WelcomeMotionMath.Width(4000)==276,"approved 200% cell sizing");
 Check(Math.Abs(WelcomeMotionMath.Hash(1)-.19197247340343893)<1e-12&&Math.Abs(WelcomeMotionMath.DriftFor(1)-42.7994368923828)<1e-12,"reference seeded row hash");
@@ -35,7 +71,7 @@ Check(WelcomeMotionMath.Light(42,0,false,true)==1&&WelcomeMotionMath.Light(42,99
 Check(WelcomeMotionMath.RailFade(1000,400)==165&&Math.Abs(WelcomeMotionMath.RailFade(500,400)-68)<1e-10&&WelcomeMotionMath.RailFade(500,500)==1,"navigation extent bounded fade");
 Check(WelcomeMotionMath.ShouldAnimate(true,true,true,false,false,false),"visible eligible motion");
 Check(WelcomeMotionMath.ShouldDrawPattern(false,false)&&!WelcomeMotionMath.ShouldDrawPattern(true,false)&&!WelcomeMotionMath.ShouldDrawPattern(false,true),"disabled, saver, reduced-motion and high-contrast show solid background");
-Check(WelcomeMotionMath.FrameInterval(true).TotalMilliseconds < WelcomeMotionMath.FrameInterval(false).TotalMilliseconds && WelcomeMotionMath.FrameInterval(false).TotalMilliseconds > 60,"sidebar rendering throttled to protect editing surface");
+Check(Math.Abs(WelcomeMotionMath.FrameInterval(true).TotalMilliseconds-1000d/60)<.001&&WelcomeMotionMath.FrameInterval(true)==WelcomeMotionMath.FrameInterval(false),"shared 60Hz target cadence for all visible surfaces");
 Check(!WelcomeMotionMath.ShouldAnimate(false,true,true,false,false,false)&&!WelcomeMotionMath.ShouldAnimate(true,false,true,false,false,false)&&!WelcomeMotionMath.ShouldAnimate(true,true,false,false,false,false)&&!WelcomeMotionMath.ShouldAnimate(true,true,true,true,false,false)&&!WelcomeMotionMath.ShouldAnimate(true,true,true,false,true,false)&&!WelcomeMotionMath.ShouldAnimate(true,true,true,false,false,true),"manual, unloaded, hidden, minimized, accessibility, saver stop");
 var root=Directory.CreateTempSubdirectory("Deviant-welcome-motion-");var settings=root.CreateSubdirectory("settings").FullName;var cache=root.CreateSubdirectory("cache").FullName;
 File.WriteAllText(Path.Combine(settings,"cache.json"),JsonSerializer.Serialize(new {Location=cache,AssetMemoryMiB=768,FuturePreference=42}));

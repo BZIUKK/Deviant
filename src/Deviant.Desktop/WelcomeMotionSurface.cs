@@ -7,7 +7,9 @@ namespace Deviant.Desktop;
 public sealed class WelcomeMotionSurface : FrameworkElement
 {
     private readonly DrawingVisual visual = new();
-    private Dictionary<int, double> hot = [];
+    private Dictionary<int, double> hot = [], next = [];
+    private readonly List<(double X,double Y,double Glow)> dots=[];
+    private double cachedCell; private StreamGeometry[][] shapes=[];
     private WelcomeIndexBlend? lastBlend;
     private readonly Dictionary<(Color, byte), SolidColorBrush> brushes = [];
     private readonly Dictionary<(Color, byte, double), Pen> pens = [];
@@ -42,8 +44,8 @@ public sealed class WelcomeMotionSurface : FrameworkElement
         dc.DrawRectangle(B(field,1),null,new Rect(RenderSize));
         dc.PushTransform(new TranslateTransform(-origin.X, -origin.Y));
         double cell = WelcomeMotionMath.Width(viewport.Width), rowHeight = cell * .73;
-        var dots = new List<(double X,double Y,double Glow)>();
-        var next = new Dictionary<int,double>();
+        dots.Clear();next.Clear();
+        if(cachedCell!=cell||shapes.Length!=2){cachedCell=cell;shapes=[Shape(cell,rowHeight),Shape(cell,-rowHeight)];}
         double left = origin.X, right = origin.X + ActualWidth;
         int firstRow = Math.Max(0, (int)Math.Floor(origin.Y / rowHeight)-1), lastRow = (int)Math.Ceiling((origin.Y+ActualHeight)/rowHeight);
         for(int j=firstRow;j<lastRow;j++)
@@ -60,24 +62,26 @@ public sealed class WelcomeMotionSurface : FrameworkElement
                     int k=unchecked(key+inv);
                     if(Math.Max(X+cell,tipX)<left||Math.Min(X,tipX)>right)continue;
                     double intensity=WelcomeMotionMath.Light(k,clock.LightTime,false,staticFrame),a=(.11+.59*WelcomeMotionMath.Hash(k+172))*intensity*pulse;
-                    Face(dc,X,bas,cell,tipX,tip,face,a,P(rim,.17+intensity*.16,.85));
+                    dc.PushTransform(new TranslateTransform(X,bas));
+                    Face(dc,shapes[inv][0],face,a,P(rim,.17+intensity*.16,.85));
                     if(a>.005) foreach(var f in Facets(X,bas,cell,tipX,tip))
-                    { int id=unchecked(k*4+f.Part);Face(dc,f.X,f.Y,f.W,f.Z,f.T,WelcomeMotionMath.Hash(id+821)>.46?Colors.White:facet,.47*a*WelcomeMotionMath.Hash(id+312)); }
+                    { int id=unchecked(k*4+f.Part);Face(dc,shapes[inv][f.Part],WelcomeMotionMath.Hash(id+821)>.46?Colors.White:facet,.47*a*WelcomeMotionMath.Hash(id+312)); }
                     if(!staticFrame&&(!hover.IsEmpty||hot.Count>0))
                     {
                         foreach(var f in Facets(X,bas,cell,tipX,tip))
                         {
                             int id=unchecked(k*128+4+f.Part); double heat=WelcomeMotionMath.Heat(hot.GetValueOrDefault(id),WelcomeMotionMath.Touches(f.X,f.Z,f.Y,f.T,f.W,hover),dt);
                             if(heat<=.002)continue; next[id]=heat;
-                            Face(dc,f.X,f.Y,f.W,f.Z,f.T,hotFace,heat*(.56+.29*WelcomeMotionMath.Hash(id)),P(glow,heat*.25,4));
-                            Face(dc,f.X,f.Y,f.W,f.Z,f.T,Colors.Transparent,0,P(hotRim,heat,f.W<60?1:1.6));
+                            Face(dc,shapes[inv][f.Part],hotFace,heat*(.56+.29*WelcomeMotionMath.Hash(id)),P(glow,heat*.25,4));
+                            Face(dc,shapes[inv][f.Part],Colors.Transparent,0,P(hotRim,heat,f.W<60?1:1.6));
                         }
                     }
+                    dc.Pop();
                 }
                 if(x>=left-12&&x<right+12)dots.Add((x,y,WelcomeMotionMath.Light(key+5,clock.LightTime,true,staticFrame)));
             }
         }
-        hot=next;
+        (hot,next)=(next,hot);
         var center = new Point((viewport.Width+railWidth)/2,viewport.Height*.44);
         double radius=Math.Max(340,Math.Min(viewport.Width*.49,640));
         var veil=new RadialGradientBrush {MappingMode=BrushMappingMode.Absolute,Center=center,GradientOrigin=center,RadiusX=radius,RadiusY=radius};
@@ -114,11 +118,12 @@ public sealed class WelcomeMotionSurface : FrameworkElement
     }
     private Pen P(Color color,double alpha,double thickness)
     { byte a=(byte)Math.Round(Math.Clamp(alpha,0,1)*255);var key=(color,a,thickness);if(!pens.TryGetValue(key,out var pen)){pen=new Pen(B(color,alpha),thickness);pen.Freeze();pens[key]=pen;}return pen; }
-    private void Face(DrawingContext dc,double x,double y,double w,double z,double t,Color color,double alpha,Pen? pen=null)
+    private void Face(DrawingContext dc,StreamGeometry g,Color color,double alpha,Pen? pen=null)=>dc.DrawGeometry(alpha>0?B(color,alpha):null,pen,g);
+    private static StreamGeometry Geometry(double x,double y,double w,double z,double t)
     {
-        var g=new StreamGeometry();using(var c=g.Open()){c.BeginFigure(new Point(x,y),true,true);c.LineTo(new Point(x+w,y),true,false);c.LineTo(new Point(z,t),true,false);}g.Freeze();
-        dc.DrawGeometry(alpha>0?B(color,alpha):null,pen,g);
+        var g=new StreamGeometry();using(var c=g.Open()){c.BeginFigure(new Point(x,y),true,true);c.LineTo(new Point(x+w,y),true,false);c.LineTo(new Point(z,t),true,false);}g.Freeze();return g;
     }
+    private static StreamGeometry[] Shape(double width,double tip)=>[Geometry(0,0,width,width*.5,tip),..Facets(0,0,width,width*.5,tip).Select(f=>Geometry(f.X,f.Y,f.W,f.Z,f.T))];
     private static IEnumerable<(double X,double Y,double W,double Z,double T,int Part)> Facets(double x,double y,double w,double z,double t)
     {
         double m=(x+z)/2,h=(y+t)/2,v=w/2;
