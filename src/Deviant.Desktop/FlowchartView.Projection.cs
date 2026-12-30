@@ -51,6 +51,16 @@ internal static class FlowchartProjection
         if(output.Length>512*1024)throw new InvalidDataException("Preview PNG exceeds memory cap.");
         return output.ToArray();
     }
+    internal static string? ChooseLanguage(IReadOnlyList<string> available,string? explicitCode,CultureInfo locale)
+    {
+        if(explicitCode is not null&&available.Contains(explicitCode,StringComparer.Ordinal))return explicitCode;
+        // Detroit normalizes its stored language keys to uppercase ISO-like three-letter
+        // codes (JAP -> JPN). Never substitute another language if the locale is absent.
+        string code=locale.ThreeLetterISOLanguageName.ToUpperInvariant();
+        return available.Contains(code,StringComparer.Ordinal)?code:null;
+    }
+    internal static bool CanAcceptLocalizationGeneration(bool complete,string? metadataId) =>
+        complete&&!string.IsNullOrWhiteSpace(metadataId);
     internal static string? ResolveExactLabel(string key,string language,long total,
         IEnumerable<(string? Key,string Language,string? Text,bool Complete)> rows)
     {

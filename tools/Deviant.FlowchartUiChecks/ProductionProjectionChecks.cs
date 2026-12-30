@@ -1,3 +1,4 @@
+using System.Globalization;
 using System.Security.Cryptography;
 using System.Text.Json;
 using Deviant.Archives;
@@ -8,6 +9,29 @@ using Deviant.Formats.Textures;
 
 internal static class ProductionProjectionChecks
 {
+    internal static int RunLabelPolicyChecks()
+    {
+        string[] languages=["ENG","JPN","FRA","RUS"];
+        Check(FlowchartProjection.ChooseLanguage(languages,null,CultureInfo.GetCultureInfo("en-US"))=="ENG","system en-US selects exact game ENG code");
+        Check(FlowchartProjection.ChooseLanguage(languages,null,CultureInfo.GetCultureInfo("ja-JP"))=="JPN","system ja-JP selects exact normalized JPN code");
+        Check(FlowchartProjection.ChooseLanguage(languages,"RUS",CultureInfo.GetCultureInfo("en-US"))=="RUS","explicit existing locale wins over system default");
+        Check(FlowchartProjection.ChooseLanguage(["FRA"],null,CultureInfo.GetCultureInfo("en-US")) is null,"single unrelated language is never substituted");
+        Check(FlowchartProjection.ChooseLanguage(["UND"],null,CultureInfo.GetCultureInfo("en-US")) is null,"unknown locale stays unresolved");
+        Check(FlowchartProjection.ChooseLanguage(["English"],null,CultureInfo.GetCultureInfo("en-US")) is null,"display name is never mistaken for native ENG code");
+        Check(!FlowchartProjection.CanAcceptLocalizationGeneration(false,"partial-head"),"unique-looking staged partial generation is never accepted");
+        Check(!FlowchartProjection.CanAcceptLocalizationGeneration(true,null),"missing metadata identity refused even if reported complete");
+        Check(FlowchartProjection.CanAcceptLocalizationGeneration(true,"verified-head"),"complete catalog with exact generation identity can be queried");
+        string key="fixture_key";
+        var rows=new[]{(Key:(string?)key,Language:"ENG",Text:(string?)"Verified English fixture",Complete:true),
+            (Key:(string?)key,Language:"JPN",Text:(string?)"Different language",Complete:true)};
+        Check(FlowchartProjection.ResolveExactLabel(key,"ENG",2,rows)=="Verified English fixture","exact key and selected code only");
+        Check(FlowchartProjection.ResolveExactLabel(key,"RUS",2,rows) is null,"absent selected language remains unresolved");
+        Check(FlowchartProjection.ResolveExactLabel(key,"ENG",3,rows) is null,"partial page remains unresolved");
+        Check(FlowchartProjection.ResolveExactLabel(key,"ENG",2,new[]{
+            (Key:(string?)key,Language:"ENG",Text:(string?)"one",Complete:true),
+            (Key:(string?)key,Language:"ENG",Text:(string?)"two",Complete:true)}) is null,"conflicting complete occurrences unresolved");
+        return 0;
+    }
     internal static async Task<int> RunAsync(string index)
     {
         const string IndexSha="e1a97a33ae8c9e651266dc2370aa5e18b64db697bc83b77f16c84031b62c36a4";

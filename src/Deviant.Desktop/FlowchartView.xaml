@@ -11,7 +11,7 @@
     <ComboBox x:Name="ChapterPicker" MinWidth="160" DisplayMemberPath="Label" SelectionChanged="ChapterChanged"/>
     <TextBlock Text="Chart" VerticalAlignment="Center" Margin="12,0,6,0"/>
     <ComboBox x:Name="ChartPicker" MinWidth="150" DisplayMemberPath="Label" SelectionChanged="ChartChanged"/>
-    <ComboBox x:Name="LanguagePicker" MinWidth="100" Margin="12,0,0,0"/><Button x:Name="ResolveLabelsButton" Content="Resolve game text" Margin="12,0,0,0" Click="ResolveLabels"/>
+    <ComboBox x:Name="LanguagePicker" SelectionChanged="LanguageChanged" MinWidth="100" Margin="12,0,0,0"/><Button x:Name="ResolveLabelsButton" Content="Load localized labels" Margin="12,0,0,0" Click="ResolveLabels"/>
    </WrapPanel>
    <TextBlock Margin="0,6,0,0" TextWrapping="Wrap" Foreground="{DynamicResource ControlDisabledForeground}">Authored story topology, not player progress or proof that a route is playable. Connector routes are illustrative.</TextBlock>
   </StackPanel>

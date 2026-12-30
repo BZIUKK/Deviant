@@ -25,6 +25,7 @@ internal static class Program
     [STAThread]
     private static int Main(string[] args)
     {
+        if(args.Length==1&&args[0]=="--labels")return ProductionProjectionChecks.RunLabelPolicyChecks();
         if(args.Length==2&&args[0]=="--actual-projection")return ProductionProjectionChecks.RunAsync(args[1]).GetAwaiter().GetResult();
         if (args.Length != 1 || !Path.IsPathFullyQualified(args[0])) return 2;
         var app = new Application { ShutdownMode = ShutdownMode.OnExplicitShutdown };
