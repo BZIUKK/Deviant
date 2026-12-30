@@ -72,6 +72,12 @@ jobs:
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
           dotnet build tools/Deviant.FlowchartUiChecks/Deviant.FlowchartUiChecks.csproj -c Release -p:GenerateDesktopArtifacts=false
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          dotnet run --project tools/Deviant.FlowchartLocalizationChecks -c Release
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          dotnet run --project tools/Deviant.FlowchartUiChecks -c Release --no-build -- --layout
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          dotnet run --project tools/Deviant.FlowchartUiChecks -c Release --no-build -- --labels
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
           dotnet run --project tools/Deviant.WelcomeMotionChecks -c Release -p:GenerateDesktopArtifacts=false
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
 
