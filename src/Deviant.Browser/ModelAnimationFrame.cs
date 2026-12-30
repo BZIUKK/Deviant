@@ -12,6 +12,8 @@ public sealed class ModelAnimationFrame : IDisposable
     private ModelAnimationFrame(SourceRevision revision, Dictionary<string, MeshPrimitive> primitives, IDisposable memory)
     { Revision = revision; this.primitives = primitives; this.memory = memory; }
     public SourceRevision Revision { get; }
+    public ResourceIdentity? StoredRootMotionSource { get; private set; }
+    public string? StoredRootMotionRefusal { get; private set; }
     public IReadOnlyDictionary<string, MeshPrimitive> Primitives => primitives ?? throw new ObjectDisposedException(nameof(ModelAnimationFrame));
     public void Dispose() { primitives = null; Interlocked.Exchange(ref memory, null)?.Dispose(); }
 
@@ -27,18 +29,74 @@ public sealed class ModelAnimationFrame : IDisposable
             throw new InvalidDataException("AnimationFrameSourceMismatch");
         return CreateCore(geometry,skeleton,binding,jointKeysBySourceOrdinal,()=>binding.GlobalPose(seconds,inPlace,token),budget,token);
     }
-    internal static ModelAnimationFrame CreateExperimental(GeometryAsset geometry,FbxSkeletonExportInput skeleton,NativeAnimationRigBinding binding,
-        IReadOnlyDictionary<int,string> keys,NativeAnimationRigBinding.ExperimentalReferenceOverlay overlay,AssetMemoryBudget budget,CancellationToken token)
+    // An isolated actor must move as a whole. An unsupported owner must never invalidate
+    // the underlying pose or turn into a remembered refusal of the overlap itself.
+    private static ModelAnimationFrame WithStoredRoot(GeometryAsset geometry, FbxSkeletonExportInput skeleton,
+        ResourceIdentity? source, Func<Matrix4x4> sample, Func<Matrix4x4?, ModelAnimationFrame> create, CancellationToken token)
     {
+        token.ThrowIfCancellationRequested();
+        if (source is null) return InPlace("No verified root track.");
+        // CreateCore also checks the exact key join, influence rows and weights before publication.
+        if (skeleton.Skins.Count != geometry.Primitives.Count)
+            return InPlace("Some mesh parts lack skinning.");
+        try
+        {
+            var m = sample();
+            if (m.M14 == 0 && m.M24 == 0 && m.M34 == 0 && m.M44 == 1 &&
+                Finite(new(m.M11,m.M12,m.M13)) && Finite(new(m.M21,m.M22,m.M23)) &&
+                Finite(new(m.M31,m.M32,m.M33)) && Finite(m.Translation))
+            {
+                var moved = create(m);
+                moved.StoredRootMotionSource = source;
+                return moved;
+            }
+        }
+        catch (InvalidDataException)
+        {
+            // Even finite owner components can overflow when composed. Retry the unchanged
+            // pose once, letting any independent hierarchy or skin error propagate.
+            return InPlace("Stored root motion could not be sampled safely.");
+        }
+        return InPlace("Stored root transform is invalid.");
+
+        ModelAnimationFrame InPlace(string reason)
+        {
+            token.ThrowIfCancellationRequested();
+            var frame = create(null);
+            frame.StoredRootMotionRefusal = reason;
+            return frame;
+        }
+    }
+
+    internal static ModelAnimationFrame CreateIsolated(GeometryAsset geometry, FbxSkeletonExportInput skeleton,
+        NativeAnimationRigBinding binding, IReadOnlyDictionary<int,string> keys, float seconds, bool hasOwnerTrack,
+        AssetMemoryBudget budget, CancellationToken token, bool inPlace = true)
+    {
+        if (inPlace) return Create(geometry,skeleton,binding,keys,seconds,true,budget,token);
+        return WithStoredRoot(geometry,skeleton,hasOwnerTrack ? binding.ClipIdentity : null,
+            () => binding.RootLocalAt(seconds),
+            owner => Create(geometry,skeleton,binding,keys,seconds,owner is null,budget,token),token);
+    }
+
+    internal static ModelAnimationFrame CreateExperimental(GeometryAsset geometry,FbxSkeletonExportInput skeleton,NativeAnimationRigBinding binding,
+        IReadOnlyDictionary<int,string> keys,NativeAnimationRigBinding.ExperimentalReferenceOverlay overlay,AssetMemoryBudget budget,CancellationToken token,
+        bool inPlace=true)
+    {
+        token.ThrowIfCancellationRequested();
         if(overlay.Revision!=binding.Revision||overlay.SkeletonIdentity!=binding.SkeletonIdentity||skeleton.Identity!=binding.SkeletonIdentity||skeleton.Revision!=binding.Revision||skeleton.Joints.Count!=binding.Joints.Count||keys.Count!=binding.Joints.Count||overlay.LocalMatrices.Count!=binding.Joints.Count)
             throw new InvalidDataException("ExperimentalFrameSourceMismatch");
-        return CreateCore(geometry,skeleton,binding,keys,()=>{
+        if(inPlace)return Compose(null);
+        var source=overlay.OwnerSource;
+        if(source?.IndexContentId!=binding.Revision.IndexContentId||overlay.Sources.Count(s=>s.ClipIdentity==source)!=1)source=null;
+        return WithStoredRoot(geometry,skeleton,source,()=>overlay.OwnerLocal,Compose,token);
+
+        ModelAnimationFrame Compose(Matrix4x4? owner)=>CreateCore(geometry,skeleton,binding,keys,()=>{
             var globals=new Matrix4x4[binding.Joints.Count];var state=new byte[globals.Length];var path=new Stack<int>();
             for(int i=0;i<globals.Length;i++){
                 token.ThrowIfCancellationRequested();int current=i;
                 while(current>=0){if((uint)current>=globals.Length||state[current]==1)throw new InvalidDataException("ExperimentalFrameHierarchyMismatch");if(state[current]==2)break;
                     var node=binding.Joints[current];if(node.NodeOrdinal!=current)throw new InvalidDataException("ExperimentalFrameOrdinalMismatch");state[current]=1;path.Push(current);current=node.ParentOrdinal??-1;}
-                while(path.TryPop(out current)){var parent=binding.Joints[current].ParentOrdinal;globals[current]=overlay.LocalMatrices[current]*(parent is int ordinal?globals[ordinal]:Matrix4x4.Identity);state[current]=2;}
+                while(path.TryPop(out current)){var parent=binding.Joints[current].ParentOrdinal;globals[current]=overlay.LocalMatrices[current]*(parent is int ordinal?globals[ordinal]:owner??Matrix4x4.Identity);state[current]=2;}
             }
             return globals;
         },budget,token);

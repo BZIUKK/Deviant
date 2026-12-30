@@ -24,6 +24,7 @@ public sealed class CompatibleArchiveClipSession : IDisposable
     private readonly AssetMemoryBudget budget;
     private readonly NativeAnimationReferencePose reference;
     private readonly IReadOnlyDictionary<int, string> jointKeys;
+    private bool HasOwnerTrack { get; init; }
     public CompatibleArchiveClipSelector Selector { get; }
     public AssetDescriptor Descriptor { get; }
     public NativeAnimationRigBinding Binding { get; }
@@ -112,7 +113,10 @@ public sealed class CompatibleArchiveClipSession : IDisposable
                 AssetCompleteness.Partial,AssetCapabilities.Preview|AssetCapabilities.Fbx,[],clipExtents,
                 DurationSeconds:motion.Timing.Duration,Reason:"Key-compatible with selected model; original actor assignment not established.");
             var ownerWitness=motion.FindOwnerOnlyMotionWitness(token);
-            var session=new CompatibleArchiveClipSession(owned,rigContainer,validateClip,rigLease,motion,skin,asset,keys,actualSelector,budget,ownerWitness,reference);
+            // RootLocalAt returns identity both for an absent track and an authored identity.
+            // AnimationWideSamples has already verified that the track keys are sorted and unique.
+            var session=new CompatibleArchiveClipSession(owned,rigContainer,validateClip,rigLease,motion,skin,asset,keys,actualSelector,budget,ownerWitness,reference)
+                {HasOwnerTrack=samples.Tracks[0].Key==0};
             session.EnsureUnchanged();
             // The owner-only default is optional. Validate its actual frame path
             // at the proven witness; an unsupported owner transform must not
@@ -144,6 +148,13 @@ public sealed class CompatibleArchiveClipSession : IDisposable
             Skin.Skeleton,Binding,jointKeys,seconds,inPlace,budget,token);
         try { EnsureUnchanged();return frame; }catch {frame.Dispose();throw;}
     }
+    internal ModelAnimationFrame CreateIsolatedFrame(float seconds,CancellationToken token,bool inPlace=true)
+    {
+        token.ThrowIfCancellationRequested();EnsureUnchanged();
+        var frame=ModelAnimationFrame.CreateIsolated(Skin.Geometry.Value??throw new InvalidDataException("CompatibleClipGeometryUnavailable"),
+            Skin.Skeleton,Binding,jointKeys,seconds,HasOwnerTrack,budget,token,inPlace);
+        try { EnsureUnchanged();return frame; }catch {frame.Dispose();throw;}
+    }
     internal NativeAnimationRigBinding.ExperimentalReferenceOverlay? ReconstructExperimental(IReadOnlyList<(NativeInlineAnimationClipSession Clip,Deviant.Formats.Narrative.MovieTimelineAction Action)> sources,double timeline,CancellationToken token)
     {
         EnsureUnchanged();var rig=rigLease.Binding??throw new InvalidDataException("Experimental rig unavailable.");var body=rigLease.NodeArray??throw new InvalidDataException("Experimental reference unavailable.");
@@ -153,9 +164,9 @@ public sealed class CompatibleArchiveClipSession : IDisposable
         foreach(var (clip,action) in sources){var projection=NativeAnimationRigBinding.ProjectSparseCompactSource(audit,rig,clip,action.AnimationPlaybackProfile,Binding.Revision,token);if(projection is null)return null;inputs.Add(new(projection,clip,action));}
         return NativeAnimationRigBinding.ReconstructExperimentalReferenceOverlay(rig,body,reference,inputs,timeline,Binding.Revision,token);
     }
-    internal ModelAnimationFrame CreateExperimentalFrame(NativeAnimationRigBinding.ExperimentalReferenceOverlay overlay,CancellationToken token)
+    internal ModelAnimationFrame CreateExperimentalFrame(NativeAnimationRigBinding.ExperimentalReferenceOverlay overlay,CancellationToken token,bool inPlace=true)
     {
-        EnsureUnchanged();var frame=ModelAnimationFrame.CreateExperimental(Skin.Geometry.Value??throw new InvalidDataException("Experimental geometry unavailable."),Skin.Skeleton,Binding,jointKeys,overlay,budget,token);
+        token.ThrowIfCancellationRequested();EnsureUnchanged();var frame=ModelAnimationFrame.CreateExperimental(Skin.Geometry.Value??throw new InvalidDataException("Experimental geometry unavailable."),Skin.Skeleton,Binding,jointKeys,overlay,budget,token,inPlace);
         try{EnsureUnchanged();return frame;}catch{frame.Dispose();throw;}
     }
     public Task<NativeModelAnimationFbxInputs> CreateFbxInputsAsync(CancellationToken token=default)=>

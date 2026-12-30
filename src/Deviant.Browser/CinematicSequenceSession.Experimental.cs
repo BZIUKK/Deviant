@@ -86,7 +86,7 @@ public sealed partial class CinematicSequenceSession
     private void DisposeExperimental(){ReleaseExperimentalAdmission();experimentalRetention?.Dispose();experimentalRetention=null;experimentalCandidates=[];experimentalRefusals.Clear();}
     /// <summary>Opt-in isolated joint-only prepared frame. Optional witness is valid only for the synchronous callback; not a renderer, world-placement or scalar receipt.</summary>
     public async Task<Frame> SampleExperimentalStoredClockAsync(double elapsed,CancellationToken token=default,
-        Action<NativeAnimationRigBinding.ExperimentalReferenceOverlay>? qualifiedReferenceWitness=null)
+        Action<NativeAnimationRigBinding.ExperimentalReferenceOverlay>? qualifiedReferenceWitness=null,bool inPlace=true)
     {
         token.ThrowIfCancellationRequested();ObjectDisposedException.ThrowIf(retention is null,this);
         if(Interlocked.CompareExchange(ref sampling,1,0)!=0)throw new InvalidOperationException("Stored cutscene sampling must be serialized.");
@@ -99,7 +99,7 @@ public sealed partial class CinematicSequenceSession
                 double time=elapsed==KnownDuration?KnownEnd:Math.Clamp(KnownStart+elapsed,KnownStart,KnownEnd);
                 if(UniqueActiveExperimentalOverlaps(ExperimentalOverlapCandidates,time,[true],token).Count!=0)Actors[0].ReleaseAlternate();else ReleaseExperimentalAdmission();
             }
-            baseline=await SampleStoredClockCoreAsync(elapsed,token,true).ConfigureAwait(false);
+            baseline=await SampleStoredClockCoreAsync(elapsed,token,true,inPlace).ConfigureAwait(false);
             // Ambiguity is resolved before consulting refusals. A remembered refusal does not occupy an admission slot.
             var unique=UniqueActiveExperimentalOverlaps(ExperimentalOverlapCandidates,baseline.TimelineSeconds,baseline.Slots.Select(slot=>slot is null).ToArray(),token);
             var selected=SelectUnrefused(unique,experimentalRefusals.Keys);
@@ -144,7 +144,7 @@ public sealed partial class CinematicSequenceSession
                     var admitted=experimentalAdmissions[actorIndex];using var frameScratch=sessionBudget.Reserve(checked(65536L+actor.Clip.Binding.Joints.Count*512L),"experimental overlay frame state");
                     var overlay=actor.Clip.ReconstructExperimental([(admitted.First,admitted.FirstAction),(admitted.Second,admitted.SecondAction)],baseline.TimelineSeconds,token);
                     if(overlay is null)throw new InvalidDataException("Experimental disjoint reference-local overlay unavailable.");
-                    var pose=actor.Clip.CreateExperimentalFrame(overlay,token);
+                    var pose=actor.Clip.CreateExperimentalFrame(overlay,token,inPlace);
                     try{admitted.First.EnsureUnchanged();admitted.Second.EnsureUnchanged();actor.Request.EnsureCurrent(sessionSource);token.ThrowIfCancellationRequested();qualifiedReferenceWitness?.Invoke(overlay);token.ThrowIfCancellationRequested();
                         var primary=overlay.Sources[0];ownedSlots[actorIndex]=new(primary.ActionIndex,primary.SourceSeconds,pose,primary.ClipIdentity){ExperimentalSources=overlay.Sources};reasons[actorIndex]=null;
                     }catch{pose.Dispose();throw;}

@@ -15,12 +15,462 @@ using Deviant.Formats.Models;
 using Deviant.Formats.Scenes;
 using Deviant.Formats.Animation;
 using System.Buffers.Binary;
+using Deviant.Export.Models;
+using Matrix4x4 = System.Numerics.Matrix4x4;
+using Vector3 = System.Numerics.Vector3;
+using OverlayPose = Deviant.Browser.NativeAnimationRigBinding.ExperimentalReferenceOverlay;
 class Program
 {
+ const System.Reflection.BindingFlags FrameMethods=System.Reflection.BindingFlags.Static|System.Reflection.BindingFlags.NonPublic;
+ static readonly Func<GeometryAsset,FbxSkeletonExportInput,NativeAnimationRigBinding,IReadOnlyDictionary<int,string>,float,bool,AssetMemoryBudget,CancellationToken,bool,ModelAnimationFrame>
+    StrictFrame=typeof(ModelAnimationFrame).GetMethod("CreateIsolated",FrameMethods)!.CreateDelegate<Func<GeometryAsset,FbxSkeletonExportInput,
+        NativeAnimationRigBinding,IReadOnlyDictionary<int,string>,float,bool,AssetMemoryBudget,CancellationToken,bool,ModelAnimationFrame>>();
+ static readonly Func<GeometryAsset,FbxSkeletonExportInput,NativeAnimationRigBinding,IReadOnlyDictionary<int,string>,OverlayPose,AssetMemoryBudget,CancellationToken,bool,ModelAnimationFrame>
+    OverlayFrame=typeof(ModelAnimationFrame).GetMethod("CreateExperimental",FrameMethods)!.CreateDelegate<Func<GeometryAsset,FbxSkeletonExportInput,
+        NativeAnimationRigBinding,IReadOnlyDictionary<int,string>,OverlayPose,AssetMemoryBudget,CancellationToken,bool,ModelAnimationFrame>>();
+
+ // Directed fixture only. The strict archive source and isolated production frame factories
+ // are real. No cinematic registry, inferred performer assignment, materials or renderer.
+ sealed record RootClip(int Ordinal,uint NativeId,int Bytes,string Sha);
+ sealed record RootActor(string Name,ulong Role,int Catalog,uint CatalogId,int Container,uint ModelId,
+    uint RigId,string SkeletonPath,int JointCount,string DirectoryHash,RootClip Primary,RootClip Secondary,
+    (int First,int Second)[] Pairs);
+
+ static string RootHash(ReadOnlySpan<byte> bytes)=>Convert.ToHexStringLower(System.Security.Cryptography.SHA256.HashData(bytes));
+
+ static async Task CheckFunFairStoredRootAsync(string[] args)
+ {
+    bool plan=args is [_, "--funfair-stored-root", "--metadata"];
+    if(!plan && (args is not [_, "--funfair-stored-root", {Length:64}, {Length:64}] ||
+        args.Skip(2).Any(hash=>!hash.All(Uri.IsHexDigit))))
+        throw new ArgumentException("Use <index> --funfair-stored-root --metadata, then replace --metadata with both reviewed mesh digests.");
+    RootActor[] actors=[
+        new("Alice",0x66C13C05F53E1BD0,177407,1250,177508,2724,356,"dc-object/269/2013/356",492,
+            "0eb04814c823e6619133bb7669ee7686e737cf2d8cdd8bf267f6145c2280fefa",
+            new(232627,28535,57434,"b691cf5ddc835f52408e0dad53f6b593e5fae49e5b0f73339a535e8c6d4e5040"),
+            new(232629,40797,736204,"284ad4bee1b366605a6374439a358e82c7671304cd02d9e05c9a2cab33bf2d94"),
+            [(33,35),(53,55),(66,68)]),
+        new("Luther",0x8005BFC839F67632,229453,1750,229454,3773,502,"dc-object/180/2013/502",400,
+            "fcf2a9e2df17643e863ecd0008b63e7c9d02e551b44217e0ee1196ef73ad598f",
+            new(232621,28532,57986,"be8fc8c84aea5566a9403385f1b83edc7734d5fc0ebe307eb55f6676cc767134"),
+            new(205303,37156,259212,"974fd118abe8983e8f329fd464e299c0ba57beb014530d45f864b13f7079fcfc"),
+            [(67,69)])];
+    using var deadline=new CancellationTokenSource(TimeSpan.FromSeconds(plan?90:180));
+    var token=deadline.Token;
+    long limit=(plan?64L:512L)*1024*1024,read=0,projected=0;
+    var budget=new AssetMemoryBudget(512L*1024*1024);
+    var gate=new object();
+    void Admit(string stage,long n)
+    {
+        lock(gate)
+        {
+            token.ThrowIfCancellationRequested();
+            if(n<0||n>limit-read)throw new InvalidDataException($"FunFair read cap at {stage}, {read}+{n}/{limit}.");
+            read+=n;
+        }
+    }
+    using var guard=AssetLoadDiagnostics.UseAdditionalArchiveReadAdmission(Admit);
+    var path=ArchiveReader.ResolveIndex(args[0]);
+    if(new FileInfo(path).Length!=10465049)throw new InvalidDataException("Unexpected index length.");
+    Admit("IndexOpen",2L*10465049);
+    var source=await new ArchiveReader().OpenAsync(path,cancellationToken:token);
+    if(source.IndexContentId!="e1a97a33ae8c9e651266dc2370aa5e18b64db697bc83b77f16c84031b62c36a4"||!source.IndexStamp.Reliable)
+        throw new InvalidDataException("Unexpected archive index.");
+    ResourceIdentity Id(int ordinal)=>new(source.IndexContentId,ordinal);
+    void Pin(int ordinal,uint type,uint id,long? bytes=null)
+    {
+        var row=source.Records[ordinal];
+        if(row.Ordinal!=ordinal||row.Type!=type||row.Id!=id||row.Validity!=Deviant.Core.ResourceValidity.Valid||
+            bytes is {} length&&length!=row.StoredSize||source.Records.Count(r=>r.Type==type&&r.Id==id)!=1)
+            throw new InvalidDataException($"Ambiguous or changed resource {ordinal}.");
+    }
+    Pin(232613,4288,16453,102333);
+    foreach(var p in actors)
+    {
+        Pin(p.Catalog,3,p.CatalogId);Pin(p.Container,29,p.ModelId);
+        if(source.Records[p.Catalog].StoredSize is <36 or >36884)throw new InvalidDataException("Catalog outside directed bounds.");
+        foreach(var clip in new[]{p.Primary,p.Secondary})Pin(clip.Ordinal,2033,clip.NativeId,clip.Bytes);
+    }
+    int witnesses=0;
+    try
+    {
+        using var shared=ArchiveSourceSession.Acquire(source,budget.Reserve);
+        await using var provider=new CatalogReferenceProvider(source,budget);
+        var resolver=new ArchiveResourceResolver(source);
+        using var actionMemory=budget.Reserve(18L*1024*1024,"directed FunFair script");
+        var script=await resolver.ReadAsync(Id(232613),0,102333,token);
+        if(RootHash(script)!="75e332e1cdffdc81d5a36cc1d48dde04626603a3c5c992fc456e8bec166ec71b")
+            throw new InvalidDataException("Script digest differs.");
+        var doc=new MovieTimelineReader().DecodePrefix(4288,script,16919,60241,token);
+        if(!doc.Complete||doc.Actions.Count!=86||doc.ListEnd!=60241||doc.ListSha256!="4983157d7a07eec34cedf84a10d2a209addd108df5a80c47503527d3d1a69dd6")
+            throw new InvalidDataException("FunFair list differs.");
+        for(int i=0;i<actors.Length;i++)
+        {
+            var p=actors[i];token.ThrowIfCancellationRequested();
+            foreach(var (first,second) in p.Pairs)
+            {
+                var a=doc.Actions.Single(x=>x.Index==first);var b=doc.Actions.Single(x=>x.Index==second);
+                if(a.StoredAliasKeys?.Primary!=p.Role||b.StoredAliasKeys?.Primary!=p.Role||
+                    a.AnimationReference!=new MovieTypedReference(2033,p.Primary.NativeId)||b.AnimationReference!=new MovieTypedReference(2033,p.Secondary.NativeId)||
+                    a.PhysicalTiming.StartSeconds is not double start||a.PhysicalTiming.EndSeconds is not double end||end<=start||
+                    b.PhysicalTiming.StartSeconds!=start||b.PhysicalTiming.EndSeconds!=end||
+                    !doc.Actions.Where(x=>x.AnimationReference!=null&&x.StoredAliasKeys?.Primary==p.Role&&
+                        x.PhysicalTiming.StartSeconds<end&&x.PhysicalTiming.EndSeconds>start).Select(x=>x.Index).SequenceEqual(new[]{first,second}))
+                    throw new InvalidDataException("FunFair action pair differs.");
+            }
+            var catalog=Id(p.Catalog);
+            var bytes=await resolver.ReadAsync(catalog,0,(int)source.Records[p.Catalog].StoredSize,token);
+            var links=MovieCinematicBulkIndex.ParseOuterReferences(bytes,out int last);
+            if(links.GetValueOrDefault((29u,p.ModelId))!=1||links.Keys.Count(k=>k.Item1==29)!=1||
+                last+16!=bytes.Length||!bytes.AsSpan(last,8).SequenceEqual("LOADCONT"u8))
+                throw new InvalidDataException("Catalog link differs.");
+            using var container=await NativeContainerLease.OpenMetadataAsync(source,Id(p.Container),budget,token);
+            if(!container.IsMetadataOnly||RootHash(container.Directory.RawDirectory)!=p.DirectoryHash)
+                throw new InvalidDataException("Model directory digest differs.");
+            var skeleton=container.Directory.FindNative(2013,p.RigId).Single();
+            if(skeleton.Identity.MemberPath!=p.SkeletonPath)throw new InvalidDataException("Wrong skeleton member.");
+            using var refs=await provider.ReadAsync(catalog,token);
+            var desc=new AssetDescriptor(skeleton.Identity,container.Revision,"Characters",p.Name,null,AssetAvailability.Available,
+                AssetCompleteness.Partial,AssetCapabilities.Preview,[],container.SourceExtents);
+            var binding=new CharacterModelBindingReader().Read(container,desc,catalog,refs.Result,new(),token);
+            if(binding.Diagnostic!=null||binding.SelectedIdentity!=skeleton.Identity||binding.CatalogIdentity!=catalog)
+                throw new InvalidDataException(binding.Diagnostic??"Unexpected model binding.");
+            var lod=binding.Lods.First(l=>l.Selection!=null&&l.Diagnostic==null);
+            var selection=lod.Selection!;
+            if(lod.MeshDataResolution.Status!=ReferenceStatus.Unique||lod.MeshDataResolution.Candidates.Single()!=selection.MeshIdentity||
+                lod.GroupIndex!=selection.GroupIndex||selection.MeshIdentity.Ordinal!=p.Container)
+                throw new InvalidDataException("Ambiguous mesh selection.");
+            using var session=await NativeSkeletonBindingSession.FromContainerAsync(container,binding,container.Revision,token);
+            using var rig=session.AcquireLease();
+            if(rig.Binding?.MatrixCount!=p.JointCount||rig.NodeArray?.Identity!=container.Directory.FindNative(2138,p.RigId).Single().Identity)
+                throw new InvalidDataException("Rig or node array differs.");
+            var frame=container.Directory.Objects.Single(x=>x.Identity==selection.MeshIdentity&&x.NativeType==2130);
+            if(!new NativeMeshDataReader().TryRead(frame,out var data,out var error,token)||data is null)
+                throw new InvalidDataException(error??"Mesh metadata unavailable.");
+            var parts=data.Groups[selection.GroupIndex].Parts;
+            var header=frame.RawHeader;
+            if(frame.WrapperFlag!=1||frame.WrapperCount!=1||header.Length is not (51 or 52)||container.Directory.DeclaredRemainderExtent is not {} remainder)
+                throw new InvalidDataException("Unsupported mesh package descriptor.");
+            uint stored=BinaryPrimitives.ReadUInt32LittleEndian(header.AsSpan()[^16..]);
+            uint decoded=BinaryPrimitives.ReadUInt32LittleEndian(header.AsSpan()[^12..]);
+            uint offset=BinaryPrimitives.ReadUInt32LittleEndian(header.AsSpan()[^8..]);
+            if(stored<16||decoded==0||offset>remainder.Length||stored>remainder.Length-offset)throw new InvalidDataException("Invalid mesh package range.");
+            long extra=2L*(stored+p.Primary.Bytes+p.Secondary.Bytes);
+            projected=checked(projected+extra);
+            string description=FormattableString.Invariant($"{p.Name} LOD={lod.LodOrdinal} member={selection.MeshIdentity.MemberPath} group={selection.GroupIndex} parts={parts.Count} skinParts={parts.Count(x=>x.TopologySelector!=0)} vertices={parts.Sum(x=>(long)x.VertexCount)} offset={offset} stored={stored} decoded={decoded} extraReads={extra}");
+            string digest=RootHash(System.Text.Encoding.UTF8.GetBytes($"{description}|{p.DirectoryHash}|{RootHash(frame.RawPayload.Span)}"));
+            Console.WriteLine($"{description} digest={digest} readsSoFar={read}");
+            if(plan)continue;
+            if(digest!=args[i+2]||extra>limit-read)throw new InvalidDataException("Reviewed mesh digest or available read allowance differs.");
+            witnesses+=await ProveActorAsync(p,doc.Actions,container,rig,selection,data,catalog,budget,token);
+            rig.EnsureUnchanged();container.EnsureUnchanged();
+        }
+        token.ThrowIfCancellationRequested();
+    }
+    finally{Console.WriteLine($"FunFair charged reads={read}/{limit}, peakMemory={budget.PeakBytes}, finalLedger={budget.UsedBytes}");}
+    if(budget.UsedBytes!=0)throw new Exception("FunFair ledger did not clear.");
+    if(plan)Console.WriteLine($"METADATA ONLY projected total including verification={read+projected} bytes. No mesh or clip payload opened.");
+    else if(witnesses==0)throw new Exception("No fully skinned nonidentity owner changed a vertex.");
+    else Console.WriteLine($"PASS {witnesses} independent moving owner witnesses. Isolated hidden playback only.");
+ }
+
+ static async Task<int> ProveActorAsync(RootActor actor,IReadOnlyList<MovieTimelineAction> actions,NativeContainerLease container,
+    NativeSkeletonBindingSession.NativeSkeletonBindingLease lease,NativeModelSelection selection,NativeMeshDataDocument data,
+    ResourceIdentity catalog,AssetMemoryBudget budget,CancellationToken token)
+ {
+    var source=container.Snapshot;var revision=container.Revision;var rig=lease.Binding!;var body=lease.NodeArray!;
+    Task<NativeInlineAnimationClipSession> Clip(RootClip clip)=>NativeInlineAnimationClipSession.OpenAsync(source,
+        new(source.IndexContentId,clip.Ordinal),clip.NativeId,budget,clip.Sha,token);
+    using var a=await Clip(actor.Primary);using var b=await Clip(actor.Secondary);
+    using var scratch=budget.Reserve(checked(4L*1024*1024+rig.MatrixCount*4096L),"directed owner and palette checks");
+    var audit=NativeAnimationRigBinding.AuditBoundCompactSelectors(rig,body,revision,token)??throw new Exception("No exact selectors.");
+    var raw=body.Nodes.Select(n=>Matrix4x4.CreateScale(n.Components.BasisScale())*Matrix4x4.CreateFromQuaternion(n.Components.QuaternionXyzw())*
+        Matrix4x4.CreateTranslation(n.Components.Translation())).ToArray();
+    Matrix4x4[] Globals(IReadOnlyList<Matrix4x4> locals,Matrix4x4 owner)
+    {
+        var result=new Matrix4x4[rig.MatrixCount];var state=new byte[result.Length];
+        Matrix4x4 Global(int i)
+        {
+            token.ThrowIfCancellationRequested();if(state[i]==2)return result[i];if(state[i]==1)throw new Exception("Reference cycle.");
+            state[i]=1;var parent=body.Nodes[i].StoredParent;
+            result[i]=locals[i]*(parent==uint.MaxValue?owner:Global((int)parent));state[i]=2;return result[i];
+        }
+        for(int i=0;i<result.Length;i++)Global(i);
+        return result;
+    }
+    var reference=NativeAnimationReferencePose.Create(body,Globals(raw,Matrix4x4.Identity),token:token);
+    var strict=new NativeAnimationRigBinding(rig,a.Samples,a.Identity,revision,reference);
+    var keys=strict.Joints.ToDictionary(j=>j.NodeOrdinal,j=>$"{rig.SkeletonIdentity.Key}/joint/{j.NodeOrdinal}");
+    int group=selection.GroupIndex;
+    var parts=data.Groups[group].Parts;
+    using var retained=budget.Reserve(parts.Sum(x=>checked(x.VertexCount*128L+x.IndexCount*4L+4096L)),"directed mesh");
+    using var gpu=await NativeGpuReader.ReadAsync(container,selection.MeshIdentity,token);
+    var decoded=gpu.Decoded.Value??throw new Exception("GPU package unavailable.");
+    var extent=new DecodedExtent(data.Identity,0,decoded.ActualDecodedLength);
+    using var attributes=new NativeSkinningAttributeDecoder().Decode(data,decoded.DecodedPrefix,group,budget.Reserve,gpuExtent:extent,token:token);
+    var geometry=new NativeMeshGeometryDecoder().DecodeSkinSource(data,decoded.DecodedPrefix,group,attributes.Document,token,extent);
+    if(!GeometryValidator.Validate(geometry,token).IsValid||geometry.Primitives.Count!=parts.Count)throw new Exception("Invalid geometry.");
+    var mesh=new RenderMesh(data.Identity,group,geometry){CatalogIdentity=catalog,SkinSourceGeometry=geometry,
+        SkinSourceMetadata=data,SkinAttributes=attributes.Document};
+    using var skin=NativeModelBindFbxInputs.Create(container,mesh,lease,budget,token);
+    var skeleton=skin.Skeleton;bool full=skeleton.Skins.Count==geometry.Primitives.Count;
+    Console.WriteLine($"{actor.Name} selected skin={skeleton.Skins.Count}/{geometry.Primitives.Count}, package={gpu.PhysicalExtent.Length}");
+    var ordinals=keys.ToDictionary(x=>x.Value,x=>x.Key,StringComparer.Ordinal);
+    static Matrix4x4 Bind(FbxBindMatrix m)
+    {
+        var e=m.Elements;
+        return new((float)e[0],(float)e[1],(float)e[2],(float)e[3],(float)e[4],(float)e[5],(float)e[6],(float)e[7],
+            (float)e[8],(float)e[9],(float)e[10],(float)e[11],(float)e[12],(float)e[13],(float)e[14],(float)e[15]);
+    }
+    var inverse=skeleton.Joints.Select(j=>Matrix4x4.Invert(Bind(j.BindWorld),out var inv)?inv:throw new Exception("Singular bind.")).ToArray();
+    long compared=0,changed=0;int witnesses=0,nonidentity=0;
+    void Verify(ModelAnimationFrame frame,IReadOnlyList<Matrix4x4> locals,Matrix4x4 owner,bool inPlace,ModelAnimationFrame? baseline=null)
+    {
+        bool applied=!inPlace&&full;
+        if(frame.StoredRootMotionSource!=(applied?a.Identity:null)||
+           (!inPlace&&!full?frame.StoredRootMotionRefusal?.Contains("skinning")!=true:frame.StoredRootMotionRefusal!=null))
+            throw new Exception("Wrong stored owner receipt or partial skin fallback.");
+        var globals=Globals(locals,applied?owner:Matrix4x4.Identity);
+        long delta=0;
+        foreach(var primitive in geometry.Primitives)
+        {
+            var actual=frame.Primitives[primitive.Key].Positions;
+            var before=baseline?.Primitives[primitive.Key].Positions;
+            var weights=skeleton.Skins.SingleOrDefault(s=>s.PrimitiveKey==primitive.Key);
+            if(weights is null){if(!actual.SequenceEqual(primitive.Positions))throw new Exception("Unskinned part moved.");continue;}
+            var palette=skeleton.Joints.Select((j,i)=>Bind(weights.MeshBindWorld)*inverse[i]*globals[ordinals[j.Key]]).ToArray();
+            for(int v=0;v<primitive.Positions.Count;v++)
+            {
+                if((v&511)==0)token.ThrowIfCancellationRequested();
+                Vector3 expected=default;double sum=0;
+                foreach(var w in weights.VertexInfluences[v])
+                {
+                    expected+=Vector3.Transform(primitive.Positions[v],palette[w.JointOrdinal])*(float)w.Weight;sum+=w.Weight;
+                }
+                expected/=(float)sum;
+                if(!float.IsFinite(expected.X)||!float.IsFinite(expected.Y)||!float.IsFinite(expected.Z)||expected!=actual[v])
+                    throw new Exception($"Independent vertex mismatch {primitive.Key} {v}.");
+                compared++;
+                if(before!=null&&before[v]!=actual[v])
+                {
+                    if(!applied||owner==Matrix4x4.Identity)throw new Exception("Unqualified movement.");
+                    if(Vector3.DistanceSquared(before[v],actual[v])>1e-12f)delta++;
+                }
+            }
+        }
+        if(delta>0){changed+=delta;witnesses++;}
+    }
+    foreach(var (first,second) in actor.Pairs)
+    {
+        var left=actions.Single(x=>x.Index==first);var right=actions.Single(x=>x.Index==second);
+        NativeAnimationRigBinding.ExperimentalTimedSource Input(NativeInlineAnimationClipSession clip,MovieTimelineAction action)=>
+            new(NativeAnimationRigBinding.ProjectSparseCompactSource(audit,rig,clip,action.AnimationPlaybackProfile,revision,token)
+                ??throw new Exception("Exact source projection unavailable."),clip,action);
+        var primary=Input(a,left);var secondary=Input(b,right);
+        var seg=AuthoredCinematicSegmentSpec.FromAction(left)?.Bind(a.Samples.Timing)??throw new Exception("Trim unavailable.");
+        int track=primary.Projection.Tracks.Single(x=>x is {TargetSelector:0,Status:NativeAnimationRigBinding.SparseCompactTrackStatus.Eligible}).SourceTrack;
+        if(a.Samples.Tracks[track].Key!=0||(a.Samples.Tracks[track].Flags&0x40)!=0||
+            secondary.Projection.Tracks.Any(x=>x is {TargetSelector:0,Status:NativeAnimationRigBinding.SparseCompactTrackStatus.Eligible}))
+            throw new Exception("Owner selector mismatch.");
+        (OverlayPose Pose,Matrix4x4 Owner,float Seconds) Sample(double elapsed,CancellationToken ct)
+        {
+            ct.ThrowIfCancellationRequested();
+            double t=Math.Min(seg.TimelineStart+elapsed,Math.BitDecrement(seg.TimelineEnd));
+            var pose=NativeAnimationRigBinding.ReconstructExperimentalReferenceOverlay(rig,body,reference,[primary,secondary],t,revision,ct)
+                ??throw new Exception("Exact pair refused.");
+            float seconds=seg.SourceSeconds(t-seg.TimelineStart);
+            var v=a.Samples.Sample(seconds,track);
+            var owner=Matrix4x4.CreateScale(v.Scale.X,v.Scale.Y,v.Scale.Z)*
+                Matrix4x4.CreateFromQuaternion(new(v.Rotation.X,v.Rotation.Y,v.Rotation.Z,v.Rotation.W))*
+                Matrix4x4.CreateTranslation(v.Translation.X,v.Translation.Y,v.Translation.Z);
+            if(pose.OwnerSource!=a.Identity||pose.OwnerLocal!=owner||strict.RootLocalAt(seconds)!=owner||
+                pose.Sources[0].SourceSeconds!=seconds||pose.Sources[0].ClipIdentity!=a.Identity||pose.Sources[1].ClipIdentity!=b.Identity)
+                throw new Exception("Independent selector-zero sample differs.");
+            return (pose,owner,seconds);
+        }
+        int grid=(int)Math.Round(seg.Duration*30);double best=0;float bestDistance=-1;
+        var origin=Sample(0,token).Owner;bool varies=false;
+        for(int n=0;n<=grid;n++)
+        {
+            double elapsed=seg.Duration*n/grid;
+            var m=Sample(elapsed,token).Owner;
+            if(m!=Matrix4x4.Identity)nonidentity++;
+            if(m!=origin)varies=true;
+            float d=m.Translation.LengthSquared()+new Vector3(m.M11-1,m.M22-1,m.M33-1).LengthSquared();
+            if(d>bestDistance){bestDistance=d;best=elapsed;}
+        }
+        var witness=Sample(best,token);
+        Console.WriteLine($"{actor.Name} pair {first}/{second} owner={a.Identity.Ordinal}, varies={varies}, time={witness.Pose.TimelineSeconds:R}, ownerMatrix={witness.Owner}");
+        var locals=strict.LocalPose(witness.Seconds);
+        using(var baseline=StrictFrame(geometry,skeleton,strict,keys,witness.Seconds,true,budget,token,true))
+        using(var original=ModelAnimationFrame.Create(geometry,skeleton,strict,keys,witness.Seconds,true,budget,token))
+        using(var moved=StrictFrame(geometry,skeleton,strict,keys,witness.Seconds,true,budget,token,false))
+        {
+            foreach(var (key,part) in original.Primitives)if(!baseline.Primitives[key].Positions.SequenceEqual(part.Positions))
+                throw new Exception("Strict default changed.");
+            Verify(baseline,locals,witness.Owner,true);Verify(moved,locals,witness.Owner,false,baseline);
+        }
+        long prior=changed;
+        await CheckHiddenClockAsync(seg,(elapsed,inPlace,ct)=>{
+            var (pose,owner,_)=Sample(elapsed,ct);
+            using var baseline=OverlayFrame(geometry,skeleton,strict,keys,pose,budget,ct,true);
+            Verify(baseline,pose.LocalMatrices,owner,true);
+            if(!inPlace)
+            {
+                using var moved=OverlayFrame(geometry,skeleton,strict,keys,pose,budget,ct,false);
+                Verify(moved,pose.LocalMatrices,owner,false,baseline);
+            }
+        },best,token);
+        if(full&&witness.Owner!=Matrix4x4.Identity&&changed==prior)throw new Exception("Nonidentity owner did not displace any overlay vertex.");
+        Console.WriteLine($"{actor.Name} pair {first}/{second}: hidden playback changed={changed-prior}, default/off, reverse and cancelled seek passed.");
+    }
+    a.EnsureUnchanged();b.EnsureUnchanged();lease.EnsureUnchanged();container.EnsureUnchanged();
+    Console.WriteLine($"{actor.Name}: nonidentity samples={nonidentity}, checked vertices={compared}, changed={changed}, moving frames={witnesses}.");
+    return witnesses;
+ }
+
+ static async Task CheckHiddenClockAsync(AuthoredCinematicSegment segment,Action<double,bool,CancellationToken> verify,
+     double witness,CancellationToken token)
+ {
+    await using var view=new AnimationPlaybackView();
+    var toggle=(CheckBox)view.FindName("InPlaceToggle");var slider=(Slider)view.FindName("PositionSlider");
+    var entered=new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+    var release=new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+    bool delay=false,cancelled=false;Exception? failure=null;
+    var published=new List<(double Time,bool InPlace)>();
+    view.PlaybackFailed+=(_,error)=>failure=error;
+    async Task Update(double elapsed,bool inPlace,CancellationToken ct)
+    {
+        token.ThrowIfCancellationRequested();verify(elapsed,inPlace,ct);
+        if(delay)
+        {
+            entered.TrySetResult();await release.Task.WaitAsync(token);
+            cancelled=ct.IsCancellationRequested;
+        }
+        ct.ThrowIfCancellationRequested();token.ThrowIfCancellationRequested();
+        published.Add((elapsed,inPlace));
+    }
+    async Task Expect(int prior,double elapsed,bool inPlace)
+    {
+        for(int i=0;i<500&&failure is null&&published.Count==prior;i++)await Task.Delay(10,token);
+        await view.Dispatcher.InvokeAsync(()=>{},DispatcherPriority.Background,token);
+        if(failure!=null)throw new Exception("Hidden playback failed.",failure);
+        if(published.Count!=prior+1||published[^1]!=(elapsed,inPlace)||toggle.IsChecked!=inPlace||slider.Value!=elapsed)
+            throw new Exception($"Unexpected hidden playback publication at {elapsed:R}.");
+    }
+    await view.SetClipAsync(segment.Duration,Update,storedSegment:segment);
+    if(view.IsVisible)throw new Exception("Unexpected visible view.");
+    await Expect(0,0,true);
+    toggle.IsChecked=false;await Expect(1,0,false);
+    foreach(double elapsed in new[]{witness,segment.Duration*.8,segment.Duration*.2})
+    {
+        if(slider.Value==elapsed)continue;
+        int prior=published.Count;slider.Value=elapsed;await Expect(prior,elapsed,false);
+    }
+    int before=published.Count;double late=segment.Duration*.6;
+    try
+    {
+        delay=true;slider.Value=late;await entered.Task.WaitAsync(TimeSpan.FromSeconds(5),token);
+        if(published.Count!=before)throw new Exception("Pending pose published early.");
+        delay=false;toggle.IsChecked=true;
+    }
+    finally{delay=false;release.TrySetResult();}
+    await Expect(before,late,true);
+    if(!cancelled)throw new Exception("Late moving pose survived switch-off.");
+ }
+
+ static void CheckStoredRootMotion()
+ {
+    var budget=new AssetMemoryBudget(16L*1024*1024);
+    var rev=new SourceRevision("root-fixture","revision");
+    ResourceIdentity Id(int n)=>new(rev.IndexContentId,n);
+    var extent=new DecodedExtent(Id(2),0,40);
+    NativeSkeletonNodeArrayBindingEntry Node(int i,uint parent,float y)
+    {
+        var bytes=new byte[40];
+        foreach(int lane in new[]{0,7,8,9})BinaryPrimitives.WriteSingleLittleEndian(bytes.AsSpan(lane*4),1);
+        BinaryPrimitives.WriteSingleLittleEndian(bytes.AsSpan(20),y);
+        uint key=(uint)i+1;
+        return new(i,new(i,extent,new byte[64]),new(i,0,new(bytes,extent),0,parent,[],0,extent),
+            new(key,0,0,0,extent),new(key,NativeSkeletonNodeNameMatchStatus.Missing,[]));
+    }
+    var rig=new NativeSkeletonNodeArrayBindingDocument(Id(1),Id(2),rev,new(IdentifierNamespace.Native,"2"),
+        extent,extent,extent,extent,[Node(0,uint.MaxValue,0),Node(1,0,3),Node(2,uint.MaxValue,-2)],0);
+    // Two wide frames. Key zero rotates 180 degrees around Z and translates by 5, then 11.
+    // Key one is a constant joint translation. The child and second root use reference locals.
+    byte[] header=new byte[91],stream=new byte[128];
+    header[0]=0x11;header[1]=0x10;header[2]=1;header[7]=5;
+    void F(int index,float value)=>BinaryPrimitives.WriteSingleLittleEndian(header.AsSpan(11+index*4),value);
+    F(2,1);F(11,1);F(12,2);
+    foreach(int lane in new[]{4,5,6,16,17,18})F(lane,1);
+    BinaryPrimitives.WriteSingleLittleEndian(stream,5);BinaryPrimitives.WriteSingleLittleEndian(stream.AsSpan(12),11);
+    AnimationScalarRow Row(int i,uint constant)=>new(i,0,[new(0,4,(uint)i),new(4,2,0),new(6,2,constant)]);
+    var layout=new AnimationVersion14Layout(2,1,1,0xA42,2,2,BitConverter.SingleToUInt32Bits(1),null,
+        [new("0x40",0,0,2,8,[Row(0,0),Row(1,2)])],0,0)
+        {PostTableBlocks=[new("0x2",0,2,[]),new("U32",2,4,[]),new("U8",6,1,[]),new("0x200",7,84,[])]};
+    var document=new AnimationDataDocument([new("ANIMDATA",14,0,0,(uint)header.Length,header)],[],header){Version14Layout=layout};
+    using(var samples=AnimationWideSamples.Read(document,stream,budget.Reserve))
+    {
+        var binding=new NativeAnimationRigBinding(rig,samples,Id(3),rev,1);
+        var keys=new Dictionary<int,string>{{0,"first"},{1,"child"},{2,"second"}};
+        var bind=new FbxBindMatrix([1,0,0,0,0,1,0,0,0,0,1,0,0,0,0,1]);
+        var local=new SourceTransform(bind.Elements.Select(x=>(float)x).ToArray(),MatrixLayout.RowMajor,VectorMultiplicationSide.Row);
+        MeshPrimitive Part(string name)=>new(name,PrimitiveTopology.Points,[Vector3.UnitX],[0],IndexElementFormat.UInt16,[],[Vector3.UnitY]);
+        var geometry=new GeometryAsset(new("fixture","1"),[],[Part("a"),Part("b")],new Dictionary<string,string>());
+        var full=new FbxSkeletonExportInput(Id(1),rev,
+            [new("first",null,null,bind,local),new("child","first",null,bind,local),new("second",null,null,bind,local)],
+            [new("a",bind,[[new(1,1)]]),new("b",bind,[[new(2,1)]])],_=>Task.CompletedTask);
+        var partial=full with{Skins=[full.Skins[0]]};
+        var strict=StrictFrame;var experimental=OverlayFrame;
+        NativeAnimationRigBinding.ExperimentalReferenceOverlay Overlay(float t)=>new(Id(1),Id(2),rev,1,t,binding.LocalPose(t),binding.RootLocalAt(t),
+            Id(4),[123],[0],[],[new(1,Id(3),t,1),new(2,Id(4),t,1)],[]);
+        void Check(ModelAnimationFrame frame,Vector3 a,Vector3 b,ResourceIdentity? source,string? refusal=null,bool rotated=true)
+        {
+            using(frame)
+            {
+                if(frame.Primitives["a"].Positions.Single()!=a||frame.Primitives["b"].Positions.Single()!=b||
+                   frame.Primitives["a"].Normals!.Single()!=(source is null||!rotated?Vector3.UnitY:-Vector3.UnitY)||
+                   frame.StoredRootMotionSource!=source||(refusal is null?frame.StoredRootMotionRefusal is not null:frame.StoredRootMotionRefusal?.Contains(refusal)!=true))
+                    throw new Exception($"Wrong isolated pose or owner receipt. {frame.StoredRootMotionSource} {frame.StoredRootMotionRefusal}");
+            }
+        }
+        var initial=Overlay(0);
+        foreach(var (time,inPlace) in new[]{(0f,true),(1f,false),(0f,false),(0f,true)})
+        {
+            var a=inPlace?new Vector3(3,3,0):new Vector3(time==0?2:8,-3,0);
+            var b=inPlace?new Vector3(1,-2,0):new Vector3(time==0?4:10,2,0);
+            Check(strict(geometry,full,binding,keys,time,true,budget,default,inPlace),a,b,inPlace?null:Id(3));
+            Check(experimental(geometry,full,binding,keys,Overlay(time),budget,default,inPlace),a,b,inPlace?null:Id(4));
+        }
+        Check(strict(geometry,partial,binding,keys,0,true,budget,default,false),new(3,3,0),Vector3.UnitX,null,"skinning");
+        Check(experimental(geometry,partial,binding,keys,initial,budget,default,false),new(3,3,0),Vector3.UnitX,null,"skinning");
+        Check(strict(geometry,full,binding,keys,0,false,budget,default,false),new(3,3,0),new(1,-2,0),null,"track");
+        Check(experimental(geometry,full,binding,keys,initial with{OwnerLocal=Matrix4x4.Identity},budget,default,false),
+            new(3,3,0),new(1,-2,0),Id(4),rotated:false);
+        Check(experimental(geometry,full,binding,keys,initial with{OwnerLocal=Matrix4x4.CreateScale(float.MaxValue)},budget,default,false),
+            new(3,3,0),new(1,-2,0),null,"safely");
+        foreach(var owner in new ResourceIdentity?[]{null,Id(99)})
+            Check(experimental(geometry,full,binding,keys,initial with{OwnerSource=owner},budget,default,false),new(3,3,0),new(1,-2,0),null,"track");
+        foreach(var invalid in new[]{Matrix4x4.Identity with{M14=0.001f},Matrix4x4.Identity with{M44=0},
+            Matrix4x4.Identity with{M33=float.NaN},Matrix4x4.Identity with{M41=float.PositiveInfinity}})
+            Check(experimental(geometry,full,binding,keys,initial with{OwnerLocal=invalid},budget,default,false),new(3,3,0),new(1,-2,0),null,"invalid");
+        var cancelled=new CancellationToken(true);
+        try{using var ignored=experimental(geometry,partial,binding,keys,initial,budget,cancelled,false);throw new Exception("Cancelled fallback accepted.");}catch(OperationCanceledException){}
+        try{using var ignored=strict(geometry,full,binding,keys,0,true,budget,cancelled,false);throw new Exception("Cancelled movement accepted.");}catch(OperationCanceledException){}
+        Check(experimental(geometry,full,binding,keys,initial,budget,default,false),new(2,-3,0),new(4,2,0),Id(4));
+    }
+    if(budget.UsedBytes!=0)throw new Exception("Isolated root frame leaked memory.");
+    Console.WriteLine("PASS isolated strict and experimental owner transforms, two roots, child, reverse seek, switch-off, missing/invalid owner, partial skin, cancellation and release.");
+ }
  [STAThread] static void Main(string[] args){
+  if(args is ["--stored-root-motion"]){CheckStoredRootMotion();return;}
   var app=new Application();int exit=1;var dispatcher=Dispatcher.CurrentDispatcher;
   app.Resources.MergedDictionaries.Add(new ResourceDictionary{Source=new Uri("pack://application:,,,/Deviant;component/ControlStyles.xaml",UriKind.Absolute)});
   dispatcher.BeginInvoke(async()=>{try{
+   if(args.Contains("--funfair-stored-root"))
+   {
+    await CheckFunFairStoredRootAsync(args);exit=0;return;
+   }
    if(args.Length==2&&args[1]=="--secondary-scalar-proof")
    {
     using var cancel=new CancellationTokenSource(TimeSpan.FromSeconds(90));var token=cancel.Token;
@@ -721,6 +1171,7 @@ class Program
    }
    if(args.Contains("--interval-sweep"))
    {
+    CheckStoredRootMotion();
     var p=new MovieAnimationPlaybackProfile(0,0,0,0,0,0,0,0,0,0,0,0,new("StoredA",7),2,0,0,new(0,0),new("",0),0,0,new(0,0),0,0,0,0,0,0,0);
     if(CinematicIntervalSweep.ClassifyOverlap([p,p])!=CinematicIntervalSweep.OverlapKind.SameNamedLayer||
        CinematicIntervalSweep.ClassifyOverlap([p,p with{LayerName=new("StoredB",7)}])!=CinematicIntervalSweep.OverlapKind.DifferentNamedLayers||
@@ -1117,6 +1568,8 @@ class Program
     try{_=corrected.SourceSeconds(Math.BitIncrement(corrected.Duration));throw new Exception("Out-of-window elapsed time accepted.");}catch(ArgumentOutOfRangeException){}
     var ordinaryGrid=new AuthoredCinematicSegmentSpec(MoviePhysicalTiming.FromRaw(0,0,1000),new MovieAnimationTiming(1,1,0,60)).Bind(new(61,period,61*period));
     if(ordinaryGrid is null||ordinaryGrid.UsesNativeGridTerminalNormalization||ordinaryGrid.SourceSeconds(.5)!=.5f)throw new Exception("Ordinary valid profile changed.");
+    await CheckHiddenClockAsync(ordinaryGrid,(_,_,ct)=>ct.ThrowIfCancellationRequested(),.5,CancellationToken.None);
+    Console.WriteLine("PASS archive-free hidden playback default, toggle, reverse and cancelled pending frame.");
     Console.WriteLine("PASS native grid terminal proof: exact integer frames/period/endpoints and ULP-only correction, interior unchanged, genuine and unsupported overflow still rejected.");
     Console.WriteLine("PASS alternate cache exact identity, single slot eviction-before-load, refusal, late cancellation, budget cleanup.");
     Console.WriteLine("PASS rank metadata: full-width roles, distinct GUID, exact half-open overlap, conflicting unknown/ineligible action, cap and ledger.");
@@ -1846,9 +2299,11 @@ class Program
           button.RaiseEvent(new RoutedEventArgs(Button.ClickEvent));var cancelTask=window.CoverageCheckTask??throw new Exception("Coverage button did not start check.");
           for(int i=0;i<500&&window.CoverageCheckActive&&(window.CoverageProgress?.CheckedIntervals??0)<1;i++)await Task.Delay(10,runToken);
           if(!window.CoverageCheckActive||(window.CoverageProgress?.CheckedIntervals??0)<1||!window.PublicationPending)throw new Exception("Coverage progress or pending barrier unavailable.");
+          if(window.StoredRootMotionCheckBox.IsEnabled||window.PublishedRootMotionSources.Count!=0)throw new Exception("Coverage retained the root control or published motion.");
           try{await window.SeekAsync(restoreTime-seq.KnownStart);throw new Exception("Concurrent preview seek accepted during coverage.");}catch(InvalidOperationException e)when(e.Message.Contains("coverage check")){}
           button.RaiseEvent(new RoutedEventArgs(Button.ClickEvent));await cancelTask.WaitAsync(TimeSpan.FromSeconds(30),runToken);
           var cancelled=window.LastCoverageCheck??throw new Exception("Cancelled coverage did not report partial result.");
+          if(!window.StoredRootMotionCheckBox.IsEnabled)throw new Exception("Root control unavailable after coverage cancellation.");
           if(cancelled.Complete||cancelled.CheckedIntervals<1||cancelled.CheckedIntervals>=26||cancelled.PartialReason!="Cancelled."||window.CoverageCheckActive||!button.IsEnabled||window.PublicationPending||window.PublishedTimelineSeconds!=restoreTime||!window.PublishedActorClips.SequenceEqual(priorClips)||!window.CoverageCheckStatus.Contains("Partial"))throw new Exception("Coverage cancel did not restore prior exact preview or label only checked intervals.");
           Console.WriteLine($"PASS WPF coverage cancel after {cancelled.CheckedIntervals}/26 intervals, restore exact prior time and clips, concurrent scrub refused.");
           button.RaiseEvent(new RoutedEventArgs(Button.ClickEvent));var retry=window.CoverageCheckTask??throw new Exception("Coverage retry did not start.");await retry.WaitAsync(TimeSpan.FromSeconds(180),runToken);
@@ -1857,6 +2312,7 @@ class Program
           Console.WriteLine($"PASS WPF Check animation coverage: {result.CheckedIntervals}/{result.TotalIntervals}, common {result.VerifiedCommonSeconds:R}s, actor-seconds {result.VerifiedActorSeconds:R}, rejected {result.RejectedSlots}, unbound {result.UnboundSlots}; exact prior time/clip restored, same models and cache bound.");
           failCoverageSource=true;
           try{await window.SeekAsync(restoreTime-seq.KnownStart);throw new Exception("Simulated source change accepted.");}catch(Deviant.Core.ArchiveException e)when(e.Code=="SourceChanged"){}
+          if(window.StoredRootMotionCheckBox.IsEnabled||window.PublishedRootMotionSources.Count!=0)throw new Exception("Source change retained root motion.");
           if(window.LastCoverageCheck is not null||button.IsEnabled||!window.ActorTilesBlank||!window.PublicationPending||window.PublishedActorClips.Any(c=>c is not null)||!window.CoverageCheckStatus.Contains("source changed")||budget.CategoryUsage.ContainsKey("cutscene coverage check metadata"))throw new Exception("Source change retained stale coverage summary, tile or ledger.");
           Console.WriteLine("PASS simulated source-changed receipt invalidates prior checked result/tiles and releases coverage ledger; original source untouched.");
         }
@@ -2178,13 +2634,24 @@ class Program
         (actor,model,ct)=>{ct.ThrowIfCancellationRequested();if(!ReferenceEquals(model,sequence.Actors[actor].Model))throw new Exception("Mismatched exact tiled model.");return Task.CompletedTask;},
         async(actor,pose,ct)=>{if(hold&&actor==lutherIndex||holdExperimental&&actor==aliceIndex){entered.TrySetResult();await release.Task;}ct.ThrowIfCancellationRequested();if(fail&&actor==lutherIndex)return false;uploaded.Add((actor,pose.Sequence));return true;});
       await window.InitializeAsync();if(window.IsVisible||window.PublicationPending||window.PublishedTimelineSeconds!=sequence.Start||window.PublishedSourceSeconds.Count!=3)throw new Exception("Hidden three-tile initial frame not jointly published.");
+      if(window.StoredRootMotionCheckBox.IsChecked!=false||!window.StoredRootMotionCheckBox.IsEnabled||
+         window.PublishedRootMotionSources.Any(x=>x is not null)||window.PublishedRootMotionRefusals.Any(x=>x is not null))
+          throw new Exception("Stored motion changed the initial in-place preview.");
+      await window.SetStoredRootMotionAsync(true);
+      if(window.PublishedTimelineSeconds!=sequence.Start||window.PublishedActorClips.Where((id,i)=>
+          window.PublishedRootMotionSources[i] is {} owner?owner!=id:window.PublishedRootMotionRefusals[i] is null).Any())
+          throw new Exception("Strict root request changed the clock or lacked a per-actor result.");
       hold=true;var forward=window.SeekAsync(actorOffset+sequence.Duration*.8);
       try{
         await entered.Task.WaitAsync(TimeSpan.FromSeconds(5));
-        if(!window.PublicationPending||window.PublishedTimelineSeconds is not null||window.PublishedSourceSeconds.Count!=0)throw new Exception("Actor frame published before all receipts.");
+        if(!window.PublicationPending||window.PublishedTimelineSeconds is not null||window.PublishedSourceSeconds.Count!=0||
+           window.PublishedRootMotionSources.Count!=0||window.PublishedRootMotionRefusals.Count!=0)throw new Exception("Actor frame published before all receipts.");
         hold=false;var backward=window.SeekAsync(actorOffset+sequence.Duration*.2);release.TrySetResult();await Task.WhenAll(forward,backward);
       }finally{release.TrySetResult();}
       using(var expected=sequence.Sample(sequence.Duration*.2))if(window.PublicationPending||window.PublishedTimelineSeconds!=expected.TimelineSeconds||!window.PublishedSourceSeconds.SequenceEqual(expected.SourceSeconds)||window.PublishedShot!=expected.Timeline?.Shot||uploaded.Where(a=>a.Sequence==window.PublishedSequence).Select(a=>a.Actor).Distinct().Count()!=3)throw new Exception("Backward seek published mixed actor/shot generations.");
+      await window.SetStoredRootMotionAsync(false);
+      if(window.PublishedRootMotionSources.Any(x=>x is not null)||window.PublishedRootMotionRefusals.Any(x=>x is not null))
+          throw new Exception("Stored root receipt survived switch-off.");
       fail=true;try{await window.SeekAsync(actorOffset+sequence.Duration*.4);throw new Exception("Partial tile rejection accepted.");}catch(InvalidOperationException e)when(e.Message.Contains("Not all actor tiles")){}
       if(!window.PublicationPending||window.PublishedTimelineSeconds is not null)throw new Exception("Rejected tile exposed partial publication.");
       fail=false;await window.SeekAsync(actorOffset+sequence.Duration*.3);if(window.PublicationPending||window.PublishedSourceSeconds.Count!=3)throw new Exception("Qualified shared preview did not recover after a rejected tile.");
@@ -2272,6 +2739,24 @@ class Program
       using(var endpoint=await sequence.SampleExperimentalStoredClockAsync(actorOffset,seqToken))if(endpoint.Slots[aliceIndex] is not {ExperimentalSources:null,ActionIndex:83}||sequence.RetainedExperimentalAlternateCount!=0)throw new Exception("Experimental overlap escaped endpoint or retained alternate during strict occurrence.");
       await window.SeekAsync(cutTime*.5);if(!window.TileIsBlank(aliceIndex))throw new Exception("Strict gap no longer blank before opt-in.");
       await window.SetExperimentalOverlapAsync(true);if(window.TileIsBlank(aliceIndex)||window.PublishedExperimentalSources[aliceIndex] is not {Count:2}||window.PublishedTimelineSeconds!=cutTime*.5)throw new Exception("Hidden WPF experimental joint-only slot did not publish.");
+      var originalShot=window.PublishedShot;var originalSources=window.PublishedSourceSeconds;
+      await window.SetStoredRootMotionAsync(true);
+      bool fullySkinned=alice.Clip.Skin.Skeleton.Skins.Count==alice.Clip.Skin.Geometry.Value!.Primitives.Count;
+      if(window.PublishedTimelineSeconds!=cutTime*.5||window.PublishedShot!=originalShot||!window.PublishedSourceSeconds.SequenceEqual(originalSources)||
+         (fullySkinned?window.PublishedRootMotionSources[aliceIndex]?.Ordinal!=232627||window.PublishedRootMotionRefusals[aliceIndex] is not null:
+          window.PublishedRootMotionSources[aliceIndex] is not null||window.PublishedRootMotionRefusals[aliceIndex]?.Contains("skinning")!=true))
+          throw new Exception("Experimental root toggle changed the clock, lost its exact owner or moved a partial skin.");
+      entered=new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);release=new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+      holdExperimental=true;var movingSeek=window.SeekAsync(cutTime);
+      try{
+          await entered.Task.WaitAsync(TimeSpan.FromSeconds(10));
+          if(!window.PublicationPending||window.PublishedRootMotionSources.Count!=0)throw new Exception("Pending root pose was published.");
+          holdExperimental=false;var switchOff=window.SetStoredRootMotionAsync(false);release.TrySetResult();await Task.WhenAll(movingSeek,switchOff);
+      }finally{holdExperimental=false;release.TrySetResult();}
+      if(window.PublicationPending||window.PublishedTimelineSeconds!=cutTime||window.PublishedRootMotionSources.Any(x=>x is not null)||
+         window.PublishedRootMotionRefusals.Any(x=>x is not null)||window.PublishedExperimentalSources[aliceIndex] is not {Count:2})
+          throw new Exception("Late stored root frame survived switch-off or cleared the overlap.");
+      Console.WriteLine("PASS hidden stored root toggle, clock, pending receipts and late switch-off.");
       await window.SeekAsync(cutTime);if(window.TileIsBlank(aliceIndex)||window.PublishedExperimentalSources[aliceIndex]?.Select(r=>r.ActionIndex).SequenceEqual(new[]{53,55})!=true)throw new Exception("Experimental WPF half-open boundary stale pose.");
       entered=new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);release=new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
       hold=true;var simultaneous=window.SeekAsync(alicePairs[2].Start);

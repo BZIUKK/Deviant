@@ -349,14 +349,14 @@ public sealed partial class CinematicSequenceSession : IDisposable
         }
         finally{clip?.Dispose();model?.Dispose();}
     }
-    public Frame Sample(double elapsed,CancellationToken token=default)
+    public Frame Sample(double elapsed,CancellationToken token=default,bool inPlace=true)
     {
         ObjectDisposedException.ThrowIf(retention is null,this);token.ThrowIfCancellationRequested();
         if(!double.IsFinite(elapsed)||elapsed<0||elapsed>Duration)throw new ArgumentOutOfRangeException(nameof(elapsed));
-        return SampleAt(Math.Min(Start+elapsed,Math.BitDecrement(End)),primary,token);
+        return SampleAt(Math.Min(Start+elapsed,Math.BitDecrement(End)),primary,token,inPlace);
     }
     /// <summary>Whole known stored clock; outside the proven actor interval publish no poses.</summary>
-    public Frame SampleStoredClock(double elapsed,CancellationToken token=default)
+    public Frame SampleStoredClock(double elapsed,CancellationToken token=default,bool inPlace=true)
     {
         ObjectDisposedException.ThrowIf(retention is null,this);token.ThrowIfCancellationRequested();
         if(!double.IsFinite(elapsed)||elapsed<0||elapsed>KnownDuration)throw new ArgumentOutOfRangeException(nameof(elapsed));
@@ -364,7 +364,7 @@ public sealed partial class CinematicSequenceSession : IDisposable
         foreach(var span in spans)
         {
             double start=span.Start-KnownStart,end=span.End-KnownStart;
-            if(elapsed>=start&&elapsed<end)return SampleAt(elapsed==start?span.Start:Math.Clamp(time,span.Start,Math.BitDecrement(span.End)),span,token);
+            if(elapsed>=start&&elapsed<end)return SampleAt(elapsed==start?span.Start:Math.Clamp(time,span.Start,Math.BitDecrement(span.End)),span,token,inPlace);
             if(elapsed==end)time=span.End;
         }
 
@@ -373,7 +373,7 @@ public sealed partial class CinematicSequenceSession : IDisposable
         var stored=timeline?.SampleStored(time);token.ThrowIfCancellationRequested();
         return new(time,new SlotFrame?[Actors.Count],Enumerable.Repeat<string?>("No qualified actor pose at this time.",Actors.Count).ToArray(),null,stored);
     }
-    private Frame SampleAt(double time,Span span,CancellationToken token)
+    private Frame SampleAt(double time,Span span,CancellationToken token,bool inPlace)
     {
         var slots=new SlotFrame?[Actors.Count];var occurrences=new[]{span.First,span.Second,span.Third};
         try
@@ -382,7 +382,7 @@ public sealed partial class CinematicSequenceSession : IDisposable
             {
                 token.ThrowIfCancellationRequested();if(occurrences[i] is not {} occurrence)continue;
                 var actor=occurrence.Actor;actor.Clip.EnsureUnchanged();var local=occurrence.Segment.SourceSeconds(time-occurrence.Segment.TimelineStart);
-                slots[i]=new(occurrence.Index,local,actor.Clip.CreateFrame(local,true,token),actor.Request.Clip);
+                slots[i]=new(occurrence.Index,local,actor.Clip.CreateIsolatedFrame(local,token,inPlace),actor.Request.Clip);
             }
             token.ThrowIfCancellationRequested();foreach(var actor in Actors)actor.Clip.EnsureUnchanged();
             var stored=timeline?.SampleStored(time);var first=slots.FirstOrDefault(s=>s is not null);
@@ -418,16 +418,16 @@ public sealed partial class CinematicSequenceSession : IDisposable
         lazySpans=pending.AsReadOnly();lazySource=source;lazyBudget=budget;
     }
     /// <summary>Sample an exact stored interval, admitting distinct clips only on demand. Caller serializes the preview clock.</summary>
-    public async Task<Frame> SampleStoredClockAsync(double elapsed,CancellationToken token=default)
+    public async Task<Frame> SampleStoredClockAsync(double elapsed,CancellationToken token=default,bool inPlace=true)
     {
         token.ThrowIfCancellationRequested();ObjectDisposedException.ThrowIf(retention is null,this);
         if(Interlocked.CompareExchange(ref sampling,1,0)!=0)throw new InvalidOperationException("Stored cutscene sampling must be serialized.");
-        try{ReleaseExperimentalAdmission();return await SampleStoredClockCoreAsync(elapsed,token,true).ConfigureAwait(false);}
+        try{ReleaseExperimentalAdmission();return await SampleStoredClockCoreAsync(elapsed,token,true,inPlace).ConfigureAwait(false);}
         finally{Volatile.Write(ref sampling,0);}
     }
-    private async Task<Frame> SampleStoredClockCoreAsync(double elapsed,CancellationToken token,bool recordCoverage)
+    private async Task<Frame> SampleStoredClockCoreAsync(double elapsed,CancellationToken token,bool recordCoverage,bool inPlace=true)
     {
-            var baseline=SampleStoredClock(elapsed,token);
+            var baseline=SampleStoredClock(elapsed,token,inPlace);
             var interval=lazySpans.FirstOrDefault(s=>s.Start<=baseline.TimelineSeconds&&baseline.TimelineSeconds<s.End);
             if(interval is null||lazySource is not {} source||lazyBudget is not {} budget){if(Actors.Count==1)Actors[0].ReleaseAlternate();return baseline;}
             var slots=baseline.DetachSlots();baseline.Dispose();var reasons=baseline.UnavailableReasons.ToArray();var qualified=new List<(int Actor,int Action)>();var sampledAlternates=new CompatibleArchiveClipSession?[slots.Length];
@@ -443,7 +443,7 @@ public sealed partial class CinematicSequenceSession : IDisposable
                             time<admitted.Segment.TimelineStart||time>=admitted.Segment.TimelineEnd)
                         {reasons[i]="Exact alternate clip unavailable.";continue;}
                         float local=admitted.Segment.SourceSeconds(time-admitted.Segment.TimelineStart);
-                        slots[i]=new(candidate.Index,local,admitted.Clip.CreateFrame(local,true,token),candidate.Request.Clip);
+                        slots[i]=new(candidate.Index,local,admitted.Clip.CreateIsolatedFrame(local,token,inPlace),candidate.Request.Clip);
                         reasons[i]=null;sampledAlternates[i]=admitted.Clip;qualified.Add((i,candidate.Index));
                     }
                     catch(Exception e) when(e is not ArchiveException {Code:"SourceChanged"}&&(e is InvalidDataException or IOException))
