@@ -9,6 +9,7 @@
     <ProjectReference Include="../../src/Deviant.Formats.Textures/Deviant.Formats.Textures.csproj"/>
     <Compile Include="../../src/Deviant.Desktop/FlowchartView.Projection.cs" Link="FlowchartView.Projection.cs"/>
     <Compile Include="../../src/Deviant.Desktop/FlowchartView.Layout.cs" Link="FlowchartView.Layout.cs"/>
+    <Compile Include="../../src/Deviant.Desktop/FlowchartSelectedPreviewSlot.cs" Link="FlowchartSelectedPreviewSlot.cs"/>
     <Compile Include="../../src/Deviant.Desktop/WelcomeMotionSurface.cs" Link="WelcomeMotionSurface.cs" />
     <Compile Include="../../src/Deviant.Desktop/WelcomeMotionMath.cs" Link="WelcomeMotionMath.cs" />
     <Compile Include="../../src/Deviant.Desktop/WelcomeIndexTransition.cs" Link="WelcomeIndexTransition.cs" />

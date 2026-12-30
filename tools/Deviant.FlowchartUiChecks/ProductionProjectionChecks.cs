@@ -1,3 +1,8 @@
+using System.Buffers.Binary;
+using System.IO;
+using System.IO.Compression;
+using System.Text;
+using System.Windows.Media.Imaging;
 using System.Globalization;
 using System.Security.Cryptography;
 using System.Text.Json;
@@ -11,6 +16,132 @@ using Deviant.Formats.Textures;
 internal sealed record ActualVisualFixture(FlowchartRenderProjection Projection,FlowchartMenuDocument Chart,IReadOnlyDictionary<string,string> Labels);
 internal static class ProductionProjectionChecks
 {
+    internal static async Task<int> RunSelectedPreviewChecksAsync()
+    {
+        // Nine wholly synthetic BC3 image bindings. No retail source or pixels.
+        var fixture=MakeNineThumbnailFixture();
+        var source=new object();
+        var nodes=Enumerable.Range(1,9).Select(i=>new FlowchartMenuNode(i.ToString(CultureInfo.InvariantCulture),"checkpoint",i*100,0,0,
+            "Fixture",null,null,new FlowchartXmlElement("checkpoint",new Dictionary<string,string>(),[],""))
+            {ThumbnailStatus=FlowchartThumbnailStatus.Exact,ThumbnailBinding=new((ushort)i,$"test_image_{i}")}).ToArray();
+        string sha=Convert.ToHexString(SHA256.HashData(fixture.Bytes)).ToLowerInvariant();
+        var chart=new FlowchartMenuDocument("MENU_FLOWCHART_TEST.gfx","Fixture",0,0,fixture.GfxOffset,fixture.GfxLength,0,0,0,sha,sha,
+            new FlowchartXmlElement("data",new Dictionary<string,string>(),[],""),nodes,[]){GfxDescriptorValue=9};
+        var keys=nodes.Select(n=>SelectedPreviewKey.Create(source,chart,fixture.Bytes,n)!).ToArray();
+        using var slot=new FlowchartSelectedPreviewSlot();
+        var budget=new AssetMemoryBudget(FlowchartSelectedPreviewSlot.DecodeScratchBytes);
+        FlowchartThumbnailPreview Decode(SelectedPreviewKey key,CancellationToken token)=>new FlowchartThumbnailDecoder().Decode(
+            key.MenuBytes,key.Chart.InputSha256,key.Chart.GfxOffset,key.Chart.GfxLength,key.Chart.GfxDescriptorValue,
+            key.CharacterId,key.ClassName,token:token);
+
+        var prefetched=keys.Take(8).ToDictionary(k=>k.NodeId,k=>FlowchartProjection.EncodePng(Decode(k,default)));
+        int lazyCalls=0,reused=0;
+        foreach(var key in keys.Take(8))
+        {
+            await slot.Request(key,budget,true,ct=>{ct.ThrowIfCancellationRequested();Interlocked.Increment(ref reused);return FlowchartSelectedPreviewSlot.FromPrefetchedPng(prefetched[key.NodeId]);})!;
+            var value=slot.Get(key);
+            Check(value.State==SelectedPreviewState.Ready&&value.Image is { IsFrozen:true, PixelWidth:5, PixelHeight:3 }&&
+                budget.UsedBytes==FlowchartSelectedPreviewSlot.RetainedBytes,"selected prefetched image "+key.NodeId+" reuses bounded PNG");
+        }
+        Check(reused==8&&lazyCalls==0&&prefetched.Count==8,"chapter prefetch8 unchanged");
+        var ninth=keys[8];Check(slot.Get(ninth).State==SelectedPreviewState.Empty&&!prefetched.ContainsKey(ninth.NodeId),"ninth initially deferred, not missing or failed");
+        await slot.Request(ninth,budget,false,ct=>{Interlocked.Increment(ref lazyCalls);return FlowchartSelectedPreviewSlot.FromDecoded(Decode(ninth,ct));})!;
+        var ninthImage=slot.Get(ninth).Image!;
+        byte[] firstPixel=new byte[5*3*4];ninthImage.CopyPixels(firstPixel,5*4,0);
+        Check(lazyCalls==1&&slot.Get(ninth).State==SelectedPreviewState.Ready&&ninthImage.IsFrozen&&firstPixel.Take(4).SequenceEqual(new byte[]{255,0,0,255})&&
+            budget.UsedBytes==FlowchartSelectedPreviewSlot.RetainedBytes,"ninth exact GFx binding decodes distinct known blue pixels on demand");
+        Check(slot.Request(ninth,budget,false,_=>throw new Exception("Duplicate request")) is null,"inspector refresh does not decode selection again");
+        Check(prefetched.Count==8&&slot.Get(keys[7]).State==SelectedPreviewState.Empty,"lazy image never joins the eight graph prefetch payloads");
+        slot.Retire();Check(budget.UsedBytes==0&&slot.Get(ninth).State==SelectedPreviewState.Empty,"selection retirement releases sole image and reservation");
+
+        var unresolvedNodes=new[]{
+            nodes[0] with {ThumbnailStatus=FlowchartThumbnailStatus.Missing,ThumbnailBinding=null},
+            nodes[1] with {ThumbnailStatus=FlowchartThumbnailStatus.Ambiguous},
+            nodes[2] with {ThumbnailStatus=FlowchartThumbnailStatus.NotApplicable}};
+        var unresolvedChart=chart with {Nodes=unresolvedNodes};
+        Check(unresolvedNodes.All(node=>SelectedPreviewKey.Create(source,unresolvedChart,fixture.Bytes,node) is null)&&
+            SelectedPreviewKey.Create(source,chart,fixture.Bytes,nodes[0] with {}) is null,"missing/ambiguous/non-image and foreign node instances never admitted");
+        var small=new AssetMemoryBudget(FlowchartSelectedPreviewSlot.DecodeScratchBytes-1);
+        await slot.Request(ninth,small,false,_=>throw new Exception("Budget-denied decode ran"))!;
+        Check(slot.Get(ninth).State==SelectedPreviewState.MemoryUnavailable&&small.UsedBytes==0,"memory denial distinct from unsupported image, no decode");
+        slot.Retire();
+        await slot.Request(ninth,budget,false,_=>throw new InvalidDataException("Synthetic unsupported framing"))!;
+        Check(slot.Get(ninth).State==SelectedPreviewState.Unsupported&&budget.UsedBytes==0,"unsupported decode remains distinct and releases scratch");
+        slot.Retire();
+
+        // Cancellation-resistant old decoder deliberately completes late. The queued
+        // superseded selection must never run and the newest exact key alone publishes.
+        using var started=new ManualResetEventSlim();using var release=new ManualResetEventSlim();
+        int staleCalls=0,latestCalls=0;
+        var blocked=slot.Request(ninth,budget,false,_=>{started.Set();if(!release.Wait(TimeSpan.FromSeconds(10)))throw new TimeoutException("Fixture release");return FlowchartSelectedPreviewSlot.FromDecoded(Decode(ninth,default));})!;
+        Check(started.Wait(TimeSpan.FromSeconds(5))&&budget.UsedBytes==FlowchartSelectedPreviewSlot.DecodeScratchBytes,"only one selected decode reserves scratch");
+        var stale=slot.Request(keys[7],budget,false,_=>{Interlocked.Increment(ref staleCalls);return FlowchartSelectedPreviewSlot.FromDecoded(Decode(keys[7],default));})!;
+        var latest=slot.Request(keys[6],budget,false,ct=>{Interlocked.Increment(ref latestCalls);return FlowchartSelectedPreviewSlot.FromDecoded(Decode(keys[6],ct));})!;
+        Check(slot.Get(ninth).State==SelectedPreviewState.Empty&&slot.Get(keys[6]).State==SelectedPreviewState.Loading&&budget.UsedBytes==FlowchartSelectedPreviewSlot.DecodeScratchBytes,"new selection cancels stale publication while waiting for its scratch");
+        release.Set();await Task.WhenAll(blocked,stale,latest).WaitAsync(TimeSpan.FromSeconds(10));
+        Check(staleCalls==0&&latestCalls==1&&slot.Get(keys[6]).State==SelectedPreviewState.Ready&&slot.Get(ninth).State==SelectedPreviewState.Empty&&
+            budget.PeakBytes<=FlowchartSelectedPreviewSlot.DecodeScratchBytes,"latest wins, queued stale skipped, no parallel scratch");
+        var newSource=new object();var nextKey=SelectedPreviewKey.Create(newSource,chart,fixture.Bytes.ToArray(),nodes[6])!;
+        Check(slot.Get(nextKey).State==SelectedPreviewState.Empty,"different source generation with same node ID is not a cache hit");
+        await slot.Request(nextKey,budget,false,ct=>FlowchartSelectedPreviewSlot.FromDecoded(Decode(nextKey,ct)))!;
+        Check(slot.Get(nextKey).State==SelectedPreviewState.Ready&&slot.Get(keys[6]).State==SelectedPreviewState.Empty,"new source exact image replaces old source");
+        slot.Retire();Check(budget.UsedBytes==0,"source unload returns retained bytes to budget");
+        var tampered=fixture.Bytes.ToArray();tampered[^1]^=1;var badKey=SelectedPreviewKey.Create(source,chart,tampered,nodes[8])!;
+        await slot.Request(badKey,budget,false,ct=>FlowchartSelectedPreviewSlot.FromDecoded(Decode(badKey,ct)))!;
+        Check(slot.Get(badKey).State==SelectedPreviewState.Unsupported&&budget.UsedBytes==0,"same binding with changed source bytes fails pinned SHA verification");slot.Retire();
+
+        started.Reset();release.Reset();
+        var closing=slot.Request(ninth,budget,false,_=>{started.Set();if(!release.Wait(TimeSpan.FromSeconds(10)))throw new TimeoutException("Fixture release");return FlowchartSelectedPreviewSlot.FromDecoded(Decode(ninth,default));})!;
+        Check(started.Wait(TimeSpan.FromSeconds(5)),"dispose-during-decode fixture started");
+        slot.Dispose();release.Set();await closing.WaitAsync(TimeSpan.FromSeconds(10));
+        Check(slot.Get(ninth).State==SelectedPreviewState.Empty&&budget.UsedBytes==0&&slot.Request(ninth,budget,false,_=>throw new Exception("Disposed request")) is null,"dispose cancels late publication and releases scratch");
+        return 0;
+    }
+
+    private static (byte[] Bytes,int GfxOffset,int GfxLength) MakeNineThumbnailFixture()
+    {
+        static void ShortString(BinaryWriter w,string text){var b=Encoding.UTF8.GetBytes(text);w.Write((byte)b.Length);w.Write(b);}
+        static void LongString(BinaryWriter w,string text){var b=Encoding.UTF8.GetBytes(text);w.Write(b.Length);w.Write(b);}
+        static void Tag(BinaryWriter w,int type,byte[] payload){w.Write((ushort)((type<<6)|63));w.Write(payload.Length);w.Write(payload);}
+        using var gfxStream=new MemoryStream();
+        using(var g=new BinaryWriter(gfxStream,Encoding.UTF8,true))
+        {
+            g.Write("GFX"u8);g.Write((byte)21);g.Write(0);g.Write((byte)8);g.Write((byte)0);g.Write((ushort)0);g.Write((ushort)1);
+            for(ushort i=1;i<=9;i++)
+            {
+                using var m=new MemoryStream();using(var e=new BinaryWriter(m,Encoding.UTF8,true))
+                {e.Write(i);e.Write((ushort)0);e.Write((ushort)1);e.Write((ushort)5);e.Write((ushort)3);ShortString(e,$"test_image_{i}");ShortString(e,$"test_image_{i}.dds");}
+                Tag(g,1009,m.ToArray());
+            }
+            using var sm=new MemoryStream();using(var symbols=new BinaryWriter(sm,Encoding.UTF8,true))
+            {
+                symbols.Write((ushort)9);for(ushort i=1;i<=9;i++){symbols.Write(i);symbols.Write(Encoding.UTF8.GetBytes($"test_image_{i}"));symbols.Write((byte)0);}
+            }
+            Tag(g,76,sm.ToArray());g.Write((ushort)0);
+        }
+        var gfx=gfxStream.ToArray();BinaryPrimitives.WriteInt32LittleEndian(gfx.AsSpan(4),gfx.Length);
+        using var cm=new MemoryStream();int offset;
+        using(var c=new BinaryWriter(cm,Encoding.UTF8,true))
+        {
+            c.Write("COM_CONT"u8);c.Write(6);c.Write(4);c.Write(new byte[8]);c.Write((uint)77);c.Write(new byte[8]);
+            c.Write("MENU_RES"u8);c.Write(6);c.Write(0);LongString(c,"MENU_FLOWCHART_TEST.gfx");LongString(c,"fixture");
+            c.Write(1f);c.Write(1f);c.Write((byte)1);c.Write(9);LongString(c,"MENU_FLOWCHART_TEST.gfx");c.Write(gfx.Length);
+            offset=checked((int)cm.Position);c.Write(gfx);
+            for(int i=1;i<=9;i++)
+            {
+                var dds=new byte[160];"DDS "u8.CopyTo(dds);
+                void W(int at,uint v)=>BinaryPrimitives.WriteUInt32LittleEndian(dds.AsSpan(at),v);
+                W(4,124);W(8,0x81007);W(12,4);W(16,8);W(20,32);W(28,1);W(76,32);W(80,4);"DXT5"u8.CopyTo(dds.AsSpan(84));W(108,0x1000);
+                dds[128]=dds[144]=255;ushort color=i==9?(ushort)0x001f:(ushort)0xf800;
+                BinaryPrimitives.WriteUInt16LittleEndian(dds.AsSpan(136),color);BinaryPrimitives.WriteUInt16LittleEndian(dds.AsSpan(152),color);
+                using var zstream=new MemoryStream();using(var z=new ZLibStream(zstream,CompressionLevel.Fastest,true))z.Write(dds);
+                byte[] compressed=zstream.ToArray();LongString(c,$"test_image_{i}.dds");c.Write(compressed.Length+4);c.Write(dds.Length);c.Write(compressed);
+            }
+            c.Write(1);c.Write(77);c.Write(0);
+        }
+        var source=cm.ToArray();BinaryPrimitives.WriteInt32LittleEndian(source.AsSpan(48),source.Length-52);
+        return (source,offset,gfx.Length);
+    }
     internal static async Task<ActualVisualFixture> LoadActualVisualAsync(string index,string chapter)
     {
         var snapshot=await new ArchiveReader().OpenAsync(index);

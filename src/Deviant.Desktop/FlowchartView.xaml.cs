@@ -38,7 +38,7 @@ public partial class FlowchartView : UserControl, IDisposable
     internal Rect GlowBounds=>web?.GlowBounds??Rect.Empty;
     internal void ApplyAppearance(bool reduced){reducedAppearance=reduced;web?.SetAppearance(reduced);}
 
-    public FlowchartView()=>InitializeComponent();
+    public FlowchartView(){InitializeComponent();IsVisibleChanged+=PreviewVisibilityChanged;}
 
     internal void PrepareSource(ArchiveSnapshot source)
     {
@@ -116,7 +116,7 @@ public partial class FlowchartView : UserControl, IDisposable
             ct.ThrowIfCancellationRequested();
             var choices=documents.Select(d=>new ChartChoice(d)).ToArray();
             syncing=true;try{ChartPicker.ItemsSource=choices;ChartPicker.SelectedIndex=0;}finally{syncing=false;}
-            selectedMenuRecord=choice.Record;selectedMenuBytes=bytes;chart=choices[0].Document;PublishChart();UpdateLanguages();await DecodeCurrentImagesAsync(ct);
+            selectedMenuRecord=choice.Record;selectedMenuBytes=bytes;chart=choices[0].Document;BeginChapterPreviews();PublishChart();UpdateLanguages();await DecodeCurrentImagesAsync(ct);
 
         });
         if(!ReferenceEquals(ChapterPicker.SelectedItem,choice))return;
@@ -126,7 +126,7 @@ public partial class FlowchartView : UserControl, IDisposable
     private async void ChartChanged(object sender,SelectionChangedEventArgs e)
     {
         if(syncing||ChartPicker.SelectedItem is not ChartChoice choice)return;
-        CancelActivity();chart=choice.Document;graphSession=null;labels.Clear();resolvedLanguage=resolvedMetadataId=null;imageHashes.Clear();imageBytes.Clear();imageFailures.Clear();selectedNode=null;PublishChart();await RunAsync("Reading checkpoint images",DecodeCurrentImagesAsync);if(IsVisible&&!disposed&&ReferenceEquals(chart,choice.Document))await ResolveExistingLabelsAsync(true);
+        CancelActivity();chart=choice.Document;graphSession=null;labels.Clear();resolvedLanguage=resolvedMetadataId=null;imageHashes.Clear();imageBytes.Clear();imageFailures.Clear();selectedNode=null;BeginChapterPreviews();PublishChart();await RunAsync("Reading checkpoint images",DecodeCurrentImagesAsync);if(IsVisible&&!disposed&&ReferenceEquals(chart,choice.Document))await ResolveExistingLabelsAsync(true);
     }
 
     private void PublishChart()
@@ -152,7 +152,10 @@ public partial class FlowchartView : UserControl, IDisposable
     private static string Friendly(string name)=>FlowchartProjection.Friendly(name);
     private async Task DecodeCurrentImagesAsync(CancellationToken token)
     {
-        if(chart is not { } current||selectedMenuBytes is not { } bytes)return;
+        if(chart is not { } current||selectedMenuBytes is not { } bytes){chapterPreviewLoading=false;return;}
+        long previewEpoch=chapterPreviewEpoch;chapterPreviewLoading=true;
+        try
+        {
         var hashes=new Dictionary<string,string>(StringComparer.Ordinal);
         var payloads=new Dictionary<string,byte[]>(StringComparer.Ordinal);var failures=new HashSet<string>(StringComparer.Ordinal);
         var candidates=current.Nodes.Where(n=>n.ThumbnailStatus==FlowchartThumbnailStatus.Exact&&n.ThumbnailBinding is not null&&n.HasAuthoredPosition).Take(8).ToArray();
@@ -172,23 +175,27 @@ public partial class FlowchartView : UserControl, IDisposable
             catch(Exception error) when(error is InvalidDataException or TextureFormatException or ArgumentException or IOException or NotSupportedException)
             {failures.Add(node.Id);System.Diagnostics.Trace.TraceWarning("Unsupported checkpoint preview: "+error.Message);}
         }
-        token.ThrowIfCancellationRequested();if(!ReferenceEquals(chart,current))return;
-        imageHashes=hashes;imageBytes=payloads;imageFailures=failures;PublishChart();
+        token.ThrowIfCancellationRequested();if(previewEpoch!=chapterPreviewEpoch||!ReferenceEquals(chart,current)||!ReferenceEquals(selectedMenuBytes,bytes))return;
+        imageHashes=hashes;imageBytes=payloads;imageFailures=failures;chapterPreviewLoading=false;PublishChart();
+        }
+        finally
+        {
+            if(previewEpoch==chapterPreviewEpoch&&ReferenceEquals(chart,current)&&ReferenceEquals(selectedMenuBytes,bytes)&&chapterPreviewLoading){chapterPreviewLoading=false;if(inspectorImageStatus is not null)inspectorImageStatus.Text="Preview not loaded.";}
+        }
     }
     private void FallbackSelection(object sender,SelectionChangedEventArgs e)
     {if(!syncing)ShowInspector((FallbackList.SelectedItem as NodeChoice)?.Node.Id);}
 
     private void ShowInspector(string? id)
     {
-        selectedNode=id;Inspector.Children.Clear();
+        selectedNode=id;if(inspectorImage is not null)inspectorImage.Source=null;inspectorImage=null;inspectorImageStatus=null;Inspector.Children.Clear();
         if(chart is not { } current||id is null||current.Nodes.SingleOrDefault(n=>n.Id==id) is not { } node)
-        {Inspector.Children.Add(new TextBlock{Text="Select an event to inspect it.",TextWrapping=TextWrapping.Wrap});return;}
+        {RetireSelectedPreview();Inspector.Children.Add(new TextBlock{Text="Select an event to inspect it.",TextWrapping=TextWrapping.Wrap});return;}
         Title(NodeLabel(node));
         Field("Event type",Friendly(node.Type));Field("Game text key",node.LocalizationKey);if(node.LocalizationKey is not null&&!labels.ContainsKey(node.LocalizationKey))Field("Text status","Stored label; localized text not loaded.");
         Field("Variable",node.Variable);
-        if(node.ThumbnailBinding is { } image)
-            Field("Image binding",$"{image.ClassName} • local symbol {image.CharacterId}; "+(imageHashes.ContainsKey(id)?"Preview decoded":imageFailures.Contains(id)?"Unsupported preview":"Preview not loaded (bounded chapter preview limit)"));
-        else if(node.ThumbnailStatus!=FlowchartThumbnailStatus.NotApplicable)Field("Image","Unavailable: "+node.ThumbnailStatus);
+        if(node.ThumbnailBinding is { } image)Field("Image binding",$"{image.ClassName} · local symbol {image.CharacterId}");
+        ShowSelectedPreview(current,node);
         var children=current.Nodes.Where(n=>n.Parent==id&&!n.HasAuthoredPosition).ToArray();
         if(children.Length>0)
         {
@@ -315,7 +322,7 @@ public partial class FlowchartView : UserControl, IDisposable
     }
     private async Task RunAsync(string stage,Func<CancellationToken,Task> action,CancellationToken token=default)
     {
-        CancelActivity();var current=++generation;var cts=CancellationTokenSource.CreateLinkedTokenSource(token);operation=cts;
+        CancelMainActivity();var current=++generation;var cts=CancellationTokenSource.CreateLinkedTokenSource(token);operation=cts;
         ActivityProgress=new(true,stage);ActivityProgressChanged?.Invoke(this,EventArgs.Empty);
         Status.Text=stage+"…";
         try{await action(cts.Token);}
@@ -323,6 +330,7 @@ public partial class FlowchartView : UserControl, IDisposable
         catch(Exception error){if(current==generation)Status.Text=(stage.Contains("labels",StringComparison.OrdinalIgnoreCase)?"Localized labels unavailable: ":"Flowchart unavailable: ")+error.Message;System.Diagnostics.Trace.TraceWarning(error.Message);}
         finally{if(current==generation){operation=null;ActivityProgress=new(false,"");ActivityProgressChanged?.Invoke(this,EventArgs.Empty);}cts.Dispose();}
     }
-    public void CancelActivity(){operation?.Cancel();operation=null;}
-    public void Dispose(){if(disposed)return;disposed=true;CancelActivity();RetireDirectLocalization();selectedMenuBytes=null;imageBytes.Clear();imageHashes.Clear();if(web is { } host){web=null;GraphCanvas.Children.Remove(host.Element);host.Dispose();}}
+    private void CancelMainActivity(){operation?.Cancel();operation=null;}
+    public void CancelActivity(){CancelMainActivity();chapterPreviewEpoch++;chapterPreviewLoading=false;RetireSelectedPreview();}
+    public void Dispose(){if(disposed)return;disposed=true;IsVisibleChanged-=PreviewVisibilityChanged;CancelActivity();selectedPreview.Dispose();RetireDirectLocalization();selectedMenuBytes=null;imageBytes.Clear();imageHashes.Clear();if(web is { } host){web=null;GraphCanvas.Children.Remove(host.Element);host.Dispose();}}
 }

@@ -28,6 +28,7 @@ internal static class Program
         if(args.Length==2&&args[0]=="--actual-layout")return ProductionProjectionChecks.RunActualLayoutChecksAsync(args[1]).GetAwaiter().GetResult();
         if(args.Length==1&&args[0]=="--layout")return ProductionProjectionChecks.RunNativeLayoutChecks();
         if(args.Length==1&&args[0]=="--labels")return ProductionProjectionChecks.RunLabelPolicyChecks();
+        if(args.Length==1&&args[0]=="--selected-preview")return ProductionProjectionChecks.RunSelectedPreviewChecksAsync().GetAwaiter().GetResult();
         if(args.Length==2&&args[0]=="--actual-projection")return ProductionProjectionChecks.RunAsync(args[1]).GetAwaiter().GetResult();
         bool actualVisual=args.Length==4&&args[0]=="--actual-visual";
         if(!actualVisual&&(args.Length != 1 || !Path.IsPathFullyQualified(args[0])))return 2;
