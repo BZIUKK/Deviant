@@ -822,6 +822,15 @@ class Program
         throw new Exception("Experimental multi-actor half-open deterministic selection failed.");
     try{CinematicSequenceSession.ChooseExperimentalOverlap(choices,1,blank,new CancellationToken(true));throw new Exception("Experimental schedule cancellation ignored.");}catch(OperationCanceledException){}
     Console.WriteLine("PASS bounded experimental schedule: multi-role deterministic selection, distinct occurrence boundaries, reverse seek, strict slot exclusion, ambiguous pair, finite cap and cancellation.");
+    CinematicSequenceSession.ExperimentalOverlapInterval[] three=[e1,e3,e4 with{Start=0,End=4}];
+    if(!CinematicSequenceSession.ChooseExperimentalOverlaps(three,1.5,blank).SequenceEqual(new[]{e1,e3})||
+       !CinematicSequenceSession.ChooseExperimentalOverlaps(three.Reverse().ToArray(),1.5,blank).SequenceEqual(new[]{e1,e3})||
+       !CinematicSequenceSession.ChooseExperimentalOverlaps(three,1.5,[false,true,true]).SequenceEqual(new[]{e3,three[2]})||
+       !CinematicSequenceSession.ChooseExperimentalOverlaps([e1,e1,e3,three[2]],1.5,blank).SequenceEqual(new[]{e3,three[2]})||
+       CinematicSequenceSession.ChooseExperimentalOverlaps(Enumerable.Repeat(e1,33).ToArray(),1.5,blank).Count!=0||
+       CinematicSequenceSession.ChooseExperimentalOverlaps(choices,9,blank).Count!=0)throw new Exception("Experimental simultaneous independent two-actor cap failed.");
+    try{CinematicSequenceSession.ChooseExperimentalOverlaps(three,1,blank,new CancellationToken(true));throw new Exception("Experimental two-role selection cancellation ignored.");}catch(OperationCanceledException){}
+    Console.WriteLine("PASS simultaneous experimental selection: two independent roles, stable ordering, cap, ambiguity, strict-slot exclusion and cancellation.");
     var profiled=CinematicIntervalSweep.Plan([new CinematicIntervalSweep.Action(1,1,0,5){Playback=p},new CinematicIntervalSweep.Action(2,1,1,3){Playback=p with{LayerName=new("StoredB",7)}}],0,5);
     if(profiled.Single(i=>i.Start==1&&i.End==3) is not {} profileOverlap||profileOverlap.UniqueActions.ContainsKey(1)||profileOverlap.OverlapReasons[1]!=CinematicIntervalSweep.OverlapKind.DifferentNamedLayers||
        !CinematicIntervalSweep.DescribeOverlap(profileOverlap.OverlapReasons[1]).Contains("unverified"))throw new Exception("Stored overlap must remain unresolved");
@@ -1713,12 +1722,12 @@ class Program
       if(window.PublicationPending||window.TileIsBlank(karaIndex)||!window.TileIsBlank(aliceIndex)||!window.TileIsBlank(lutherIndex)||window.PublishedSourceSeconds.Count!=1||window.PublishedActorSlots[aliceIndex] is not null||window.PublishedActorSlots[lutherIndex] is not null||window.PublishedShot!=gapShot||uploaded.Where(a=>a.Sequence==window.PublishedSequence).Select(a=>a.Actor).Single()!=karaIndex)throw new Exception("Late Alice upload reappeared across partial backward seek.");
       Console.WriteLine("PASS delayed three-actor frame invalidated by backward partial seek; Kara and stored shot publish, Alice/Luther blank with no stale receipt.");
       if(!sequence.HasExperimentalOverlapCandidate||window.ExperimentalOverlapCheckBox.Visibility!=Visibility.Visible||window.ExperimentalOverlapCheckBox.IsChecked!=false)throw new Exception("Exact optional overlap candidate not found/default changed.");
-      var alice=sequence.Actors[aliceIndex];int changedVertices=0,totalVertices=0,independentVertices=0,strictControlVertices=0;
+      var alice=sequence.Actors[aliceIndex];var luther=sequence.Actors[lutherIndex];int changedVertices=0,totalVertices=0,independentVertices=0,strictControlVertices=0,lutherChangedVertices=0,lutherVertices=0,lutherStrictControls=0;
       // Independent palette composition from exact retained local matrices and the authored FBX bind skin.
       // No call to the production experimental global/skinning helper.
-      int ComparePalette(IReadOnlyList<System.Numerics.Matrix4x4> locals,ModelAnimationFrame frame)
+      int ComparePalette(CinematicSequenceSession.Actor actor,IReadOnlyList<System.Numerics.Matrix4x4> locals,ModelAnimationFrame frame)
       {
-          var skin=alice.Clip.Skin.Skeleton;var mesh=alice.Clip.Skin.Geometry.Value!;var joints=alice.Clip.Binding.Joints;var globals=new System.Numerics.Matrix4x4[joints.Count];var done=new bool[joints.Count];
+          var skin=actor.Clip.Skin.Skeleton;var mesh=actor.Clip.Skin.Geometry.Value!;var joints=actor.Clip.Binding.Joints;var globals=new System.Numerics.Matrix4x4[joints.Count];var done=new bool[joints.Count];
           System.Numerics.Matrix4x4 Global(int ordinal){if(done[ordinal])return globals[ordinal];var parent=joints[ordinal].ParentOrdinal;globals[ordinal]=locals[ordinal]*(parent is int p?Global(p):System.Numerics.Matrix4x4.Identity);done[ordinal]=true;return globals[ordinal];}
           var nativeByKey=joints.ToDictionary(j=>$"{skin.Identity.Key}/joint/{j.NodeOrdinal}",j=>j.NodeOrdinal,StringComparer.Ordinal);
           static System.Numerics.Matrix4x4 Matrix(Deviant.Export.Models.FbxBindMatrix matrix){var a=matrix.Elements;return new((float)a[0],(float)a[1],(float)a[2],(float)a[3],(float)a[4],(float)a[5],(float)a[6],(float)a[7],(float)a[8],(float)a[9],(float)a[10],(float)a[11],(float)a[12],(float)a[13],(float)a[14],(float)a[15]);}
@@ -1738,30 +1747,64 @@ class Program
         foreach(double t in new[]{pair.Start,(pair.Start+pair.End)*.5,Math.BitDecrement(pair.End)})
         {
           using var strict=sequence.SampleStoredClock(t);if(strict.Slots[aliceIndex] is not null||strict.Slots[lutherIndex] is not null)throw new Exception("Strict overlap behavior changed.");
-          var planChoice=CinematicSequenceSession.ChooseExperimentalOverlap(sequence.ExperimentalOverlapCandidates,t,strict.Slots.Select(slot=>slot is null).ToArray());
-          if(planChoice is null||planChoice.ActorIndex!=aliceIndex||planChoice.FirstAction!=pair.First||planChoice.SecondAction!=pair.Second)throw new Exception("Unexpected actual experimental source scope; refusing any other actor admission.");
-          NativeAnimationRigBinding.ExperimentalReferenceOverlay? witness=null;
-          using var hybrid=await sequence.SampleExperimentalStoredClockAsync(t,seqToken,value=>witness=value);var slot=hybrid.Slots[aliceIndex]??throw new Exception("Exact joint-only overlap unavailable at "+t+": "+hybrid.UnavailableReasons[aliceIndex]);
-          if(witness is null||witness.TimelineSeconds!=t||witness.ReplacedPrimaryOrdinals.Count!=268||witness.ReplacedScalarOrdinals.Count!=14)throw new Exception("Actual overlay proof changed.");
-          independentVertices+=ComparePalette(witness.LocalMatrices,slot.Pose);
-          if(slot.ExperimentalSources is not {Count:2} receipts||!receipts.Select(r=>r.ActionIndex).SequenceEqual(new[]{pair.First,pair.Second})||!receipts.Select(r=>r.ClipIdentity.Ordinal).SequenceEqual(new long[]{232627,232629})||hybrid.TimelineSeconds!=t||sequence.RetainedExperimentalAlternateCount!=1)throw new Exception("Experimental overlap source/clock/lease mismatch.");
-          if(hybrid.Slots[lutherIndex] is not null||hybrid.UnavailableReasons[lutherIndex] is null)throw new Exception("Unadmitted simultaneous Luther pose appeared.");
+          bool both=pair.First==66;var planChoices=CinematicSequenceSession.ChooseExperimentalOverlaps(sequence.ExperimentalOverlapCandidates,t,strict.Slots.Select(slot=>slot is null).ToArray());
+          if(planChoices.Count!=(both?2:1)||planChoices[0].ActorIndex!=aliceIndex||planChoices[0].FirstAction!=pair.First||planChoices[0].SecondAction!=pair.Second||
+             both&&(planChoices[1].ActorIndex!=lutherIndex||planChoices[1].FirstAction!=67||planChoices[1].SecondAction!=69))throw new Exception("Unexpected actual experimental source scope; refusing any other actor admission.");
+          var witnesses=new Dictionary<ulong,NativeAnimationRigBinding.ExperimentalReferenceOverlay>();
+          using var hybrid=await sequence.SampleExperimentalStoredClockAsync(t,seqToken,value=>witnesses.Add(value.RoleKey,value));var slot=hybrid.Slots[aliceIndex]??throw new Exception("Exact joint-only overlap unavailable at "+t+": "+hybrid.UnavailableReasons[aliceIndex]);
+          if(witnesses.Count!=(both?2:1)||!witnesses.TryGetValue(0x66C13C05F53E1BD0UL,out var witness)||witness.TimelineSeconds!=t||witness.ReplacedPrimaryOrdinals.Count!=268||witness.ReplacedScalarOrdinals.Count!=14)throw new Exception("Actual overlay proof changed.");
+          independentVertices+=ComparePalette(alice,witness.LocalMatrices,slot.Pose);
+          if(slot.ExperimentalSources is not {Count:2} receipts||!receipts.Select(r=>r.ActionIndex).SequenceEqual(new[]{pair.First,pair.Second})||!receipts.Select(r=>r.ClipIdentity.Ordinal).SequenceEqual(new long[]{232627,232629})||hybrid.TimelineSeconds!=t||sequence.RetainedExperimentalAlternateCount!=(both?2:1))throw new Exception("Experimental overlap source/clock/lease mismatch.");
+          if(!both){if(hybrid.Slots[lutherIndex] is not null||hybrid.UnavailableReasons[lutherIndex] is null)throw new Exception("Unsupported authored blend yielded Luther pose.");}
+          else
+          {
+              var lutherSlot=hybrid.Slots[lutherIndex]??throw new Exception("Exact simultaneous Luther pose unavailable: "+hybrid.UnavailableReasons[lutherIndex]);
+              if(lutherSlot.ExperimentalSources is not {Count:2} lr||!lr.Select(r=>r.ActionIndex).SequenceEqual(new[]{67,69})||!lr.Select(r=>r.ClipIdentity.Ordinal).SequenceEqual(new long[]{232621,205303})||
+                 !witnesses.TryGetValue(0x8005BFC839F67632UL,out var lw)||lw.TimelineSeconds!=t||lw.ReplacedPrimaryOrdinals.Count!=270||lw.ReplacedScalarOrdinals.Count!=14||!hybrid.HasQualifiedActors)throw new Exception("Exact second actor overlap receipt changed.");
+              lutherVertices+=ComparePalette(luther,lw.LocalMatrices,lutherSlot.Pose);using var lutherDirect=luther.Clip.CreateFrame(lr[0].SourceSeconds,true,seqToken);
+              lutherStrictControls+=ComparePalette(luther,luther.Clip.Binding.LocalPose(lr[0].SourceSeconds),lutherDirect);
+              foreach(var (key,primitive) in lutherSlot.Pose.Primitives){var original=lutherDirect.Primitives[key];if(primitive.Positions.Count!=original.Positions.Count)throw new Exception("Luther primitive mismatch.");foreach(var (a,b) in primitive.Positions.Zip(original.Positions)){if(!float.IsFinite(a.X)||!float.IsFinite(a.Y)||!float.IsFinite(a.Z))throw new Exception("Nonfinite simultaneous Luther skin.");if(a!=b)lutherChangedVertices++;}}
+          }
           foreach(var receipt in receipts){var action=fairDoc.Actions.Single(a=>a.Index==receipt.ActionIndex);var segment=AuthoredCinematicSegmentSpec.FromAction(action)??throw new Exception("Actual authored trim changed.");
               if(segment.Clock.StartSeconds!=pair.Start||segment.Clock.EndSeconds!=pair.End)throw new Exception("Experimental occurrence clock changed.");}
           using var direct=alice.Clip.CreateFrame(receipts[0].SourceSeconds,true,seqToken);
-          strictControlVertices+=ComparePalette(alice.Clip.Binding.LocalPose(receipts[0].SourceSeconds),direct);
+          strictControlVertices+=ComparePalette(alice,alice.Clip.Binding.LocalPose(receipts[0].SourceSeconds),direct);
           foreach(var (key,primitive) in slot.Pose.Primitives){var original=direct.Primitives[key];if(primitive.Positions.Count!=original.Positions.Count)throw new Exception("Experimental primitive mismatch.");foreach(var (a,b) in primitive.Positions.Zip(original.Positions)){if(!float.IsFinite(a.X)||!float.IsFinite(a.Y)||!float.IsFinite(a.Z))throw new Exception("Nonfinite experimental skin.");if(a!=b)changedVertices++;totalVertices++;}}
         }
-        Console.WriteLine($"PASS exact experimental Alice pair {pair.First}/{pair.Second} {pair.Start:R}..{pair.End:R}; finite independent skin samples and one retained alternate.");
+        Console.WriteLine($"PASS exact experimental Alice pair {pair.First}/{pair.Second} {pair.Start:R}..{pair.End:R}; finite independent skin samples and {(pair.First==66?2:1)} retained alternate(s).");
       }
-      using(var reverse=await sequence.SampleExperimentalStoredClockAsync(alicePairs[0].Start,seqToken))if(reverse.Slots[aliceIndex]?.ExperimentalSources?.Select(r=>r.ActionIndex).SequenceEqual(new[]{33,35})!=true||sequence.ExperimentalAlternateOpenCount-beforeOpen!=1||sequence.RetainedExperimentalAlternateCount!=1)throw new Exception("Adjacent/reverse same-source pairs reopened alternate or retained stale occurrence.");
-      if(changedVertices==0)throw new Exception("Experimental joint-only overlap did not change any skinned vertices.");
+      using(var reverse=await sequence.SampleExperimentalStoredClockAsync(alicePairs[0].Start,seqToken))if(reverse.Slots[aliceIndex]?.ExperimentalSources?.Select(r=>r.ActionIndex).SequenceEqual(new[]{33,35})!=true||sequence.ExperimentalAlternateOpenCount-beforeOpen!=2||sequence.RetainedExperimentalAlternateCount!=1||reverse.Slots[lutherIndex] is not null)throw new Exception("Adjacent/reverse same-source pairs reopened alternate or retained stale actor.");
+      if(changedVertices==0||lutherChangedVertices==0||lutherVertices==0)throw new Exception("Experimental joint-only overlap did not change both actual actor skins.");
+      double together=(alicePairs[2].Start+alicePairs[2].End)*.5;
+      AssetMemoryBudget.Reservation? experimentalPressure=null;
+      try{
+          using var partial=await sequence.SampleExperimentalStoredClockAsync(together,seqToken,w=>{if(w.RoleKey==0x66C13C05F53E1BD0UL)experimentalPressure=budget.Reserve(budget.MaximumBytes-budget.UsedBytes,"experimental second-role pressure fixture");});
+          if(partial.Slots[aliceIndex]?.ExperimentalSources is not {Count:2}||partial.Slots[lutherIndex] is not null||!partial.UnavailableReasons[lutherIndex]!.Contains("spare memory")||sequence.RetainedExperimentalAlternateCount!=1)throw new Exception("Second-role memory refusal discarded first actor or retained a failed alternate.");
+      }finally{experimentalPressure?.Dispose();}
+      using(var recovered=await sequence.SampleExperimentalStoredClockAsync(together,seqToken))if(recovered.Slots[aliceIndex]?.ExperimentalSources is not {Count:2}||recovered.Slots[lutherIndex]?.ExperimentalSources is not {Count:2}||sequence.RetainedExperimentalAlternateCount!=2)throw new Exception("Second-role memory refusal did not recover independently.");
+      using(var strictCheck=await sequence.CheckCoverageAsync(token:seqToken,maximumSpans:1))
+          if(strictCheck.CheckedIntervals!=1||strictCheck.Intervals[0].Verified[karaIndex]!=true||strictCheck.Intervals[0].Verified[aliceIndex]||strictCheck.Intervals[0].Verified[lutherIndex]||sequence.RetainedExperimentalAlternateCount!=0||budget.CategoryUsage.ContainsKey("experimental admitted action metadata"))
+              throw new Exception("Strict coverage counted experimental roles or retained optional leases.");
+      Console.WriteLine("PASS strict coverage check released both optional alternate leases and counted only exact strict Kara in the first interval.");
+      using(var resampled=await sequence.SampleExperimentalStoredClockAsync(together,seqToken))if(resampled.Slots[aliceIndex]?.ExperimentalSources is not {Count:2}||resampled.Slots[lutherIndex]?.ExperimentalSources is not {Count:2})throw new Exception("Opt-in preview did not recover after strict coverage.");
+      using(var lateCancel=new CancellationTokenSource()){
+          try{using var cancelled=await sequence.SampleExperimentalStoredClockAsync(together,lateCancel.Token,w=>{if(w.RoleKey==0x66C13C05F53E1BD0UL)lateCancel.Cancel();});throw new Exception("Late combined sample cancellation ignored.");}catch(OperationCanceledException){}
+          if(sequence.RetainedExperimentalAlternateCount!=0||budget.CategoryUsage.ContainsKey("experimental admitted action metadata"))throw new Exception("Cancelled combined experimental sample retained alternate lease.");
+      }
+      Console.WriteLine($"PASS simultaneous Alice+Luther partial memory fallback/recovery and cancellation; Luther {lutherChangedVertices}/{lutherVertices} independent finite changed vertices, {lutherStrictControls} strict palette controls.");
       using(var boundary=await sequence.SampleExperimentalStoredClockAsync(cutTime,seqToken))if(boundary.Slots[aliceIndex]?.ExperimentalSources?.Select(r=>r.ActionIndex).SequenceEqual(new[]{53,55})!=true)throw new Exception("Experimental next pair did not replace old half-open occurrence.");
       using(var endpoint=await sequence.SampleExperimentalStoredClockAsync(actorOffset,seqToken))if(endpoint.Slots[aliceIndex] is not {ExperimentalSources:null,ActionIndex:83}||sequence.RetainedExperimentalAlternateCount!=0)throw new Exception("Experimental overlap escaped endpoint or retained alternate during strict occurrence.");
       await window.SeekAsync(cutTime*.5);if(!window.TileIsBlank(aliceIndex))throw new Exception("Strict gap no longer blank before opt-in.");
       await window.SetExperimentalOverlapAsync(true);if(window.TileIsBlank(aliceIndex)||window.PublishedExperimentalSources[aliceIndex] is not {Count:2}||window.PublishedTimelineSeconds!=cutTime*.5)throw new Exception("Hidden WPF experimental joint-only slot did not publish.");
       await window.SeekAsync(cutTime);if(window.TileIsBlank(aliceIndex)||window.PublishedExperimentalSources[aliceIndex]?.Select(r=>r.ActionIndex).SequenceEqual(new[]{53,55})!=true)throw new Exception("Experimental WPF half-open boundary stale pose.");
-      await window.SeekAsync(alicePairs[2].Start);if(window.PublishedExperimentalSources[aliceIndex]?.Select(r=>r.ActionIndex).SequenceEqual(new[]{66,68})!=true)throw new Exception("Experimental WPF third pair did not publish.");
+      entered=new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);release=new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+      hold=true;var simultaneous=window.SeekAsync(alicePairs[2].Start);
+      try{await entered.Task.WaitAsync(TimeSpan.FromSeconds(10));if(!window.PublicationPending||window.PublishedTimelineSeconds is not null||window.PublishedExperimentalSources.Count!=0)throw new Exception("Two experimental actors exposed mixed frame before all receipts.");
+          hold=false;var back=window.SeekAsync(cutTime*.5);release.TrySetResult();await Task.WhenAll(simultaneous,back);}finally{hold=false;release.TrySetResult();}
+      if(window.PublicationPending||window.TileIsBlank(aliceIndex)||!window.TileIsBlank(lutherIndex)||window.PublishedExperimentalSources[lutherIndex] is not null)throw new Exception("Late simultaneous upload survived backward seek.");
+      await window.SeekAsync(alicePairs[2].Start);if(window.PublishedExperimentalSources[aliceIndex]?.Select(r=>r.ActionIndex).SequenceEqual(new[]{66,68})!=true||window.PublishedExperimentalSources[lutherIndex]?.Select(r=>r.ActionIndex).SequenceEqual(new[]{67,69})!=true||window.PublishedTimelineSeconds!=alicePairs[2].Start||uploaded.Where(x=>x.Sequence==window.PublishedSequence).Select(x=>x.Actor).Distinct().Count()!=3||sequence.RetainedExperimentalAlternateCount!=2)throw new Exception("Experimental WPF simultaneous pairs did not jointly publish.");
+      await window.SetExperimentalOverlapAsync(false);if(!window.TileIsBlank(aliceIndex)||!window.TileIsBlank(lutherIndex)||sequence.RetainedExperimentalAlternateCount!=0||budget.CategoryUsage.ContainsKey("experimental admitted action metadata"))throw new Exception("Switch-off did not release both actor alternate leases.");
+      await window.SetExperimentalOverlapAsync(true);
       await window.SeekAsync(actorOffset);if(window.TileIsBlank(aliceIndex)||window.PublishedExperimentalSources[aliceIndex] is not null||sequence.RetainedExperimentalAlternateCount!=0)throw new Exception("Experimental WPF endpoint did not restore strict pose/release alternate.");
       await window.SeekAsync(cutTime*.5);await window.SetExperimentalOverlapAsync(false);if(!window.TileIsBlank(aliceIndex)||window.PublishedExperimentalSources[aliceIndex] is not null||window.PublishedTimelineSeconds!=cutTime*.5)throw new Exception("Switch-off failed to restore strict gap at same clock.");
       if(budget.CategoryUsage.ContainsKey("experimental admitted action metadata"))throw new Exception("Switch-off retained optional action admission.");
@@ -1773,6 +1816,14 @@ class Program
       Console.WriteLine($"PASS experimental joint-only Alice exact 3 pairs/232627+232629, finite changed vertices {changedVertices}/{totalVertices}; independent pair palette {independentVertices} and strict A control {strictControlVertices} vertices; strict gap, half-open edge, hidden opt-in/off and cancellation verified.");
       await window.SeekAsync(actorEnd);if(window.PublicationPending||!window.ActorTilesBlank||window.PublishedSourceSeconds.Count!=0||window.PublishedShot!="Crane NEW")throw new Exception("Actor end boundary did not blank all tiles.");
       Console.WriteLine("PASS hidden three-tile shared publication barrier: delayed/rejected actor cannot expose mixed frame; backward seek and recovery exact.");
+      // Test-only injected deterministic content refusal after the lower-index actor's proof;
+      // the higher-index exact actor must still publish, and remain valid on later samples.
+      using(var firstRefused=await sequence.SampleExperimentalStoredClockAsync(together,seqToken,w=>{if(w.RoleKey==0x66C13C05F53E1BD0UL)throw new InvalidDataException("Synthetic first-role content refusal.");}))
+          if(firstRefused.Slots[aliceIndex] is not null||!firstRefused.UnavailableReasons[aliceIndex]!.Contains("could not be qualified")||firstRefused.Slots[lutherIndex]?.ExperimentalSources?.Select(r=>r.ActionIndex).SequenceEqual(new[]{67,69})!=true||sequence.RetainedExperimentalAlternateCount!=1)throw new Exception("First-role deterministic refusal starved second role.");
+      using(var repeat=await sequence.SampleExperimentalStoredClockAsync(Math.BitIncrement(together),seqToken,w=>{if(w.RoleKey==0x66C13C05F53E1BD0UL)throw new Exception("Cached refusal was not retained.");}))
+          if(repeat.Slots[aliceIndex] is not null||repeat.Slots[lutherIndex]?.ExperimentalSources is not {Count:2}||sequence.RetainedExperimentalAlternateCount!=1)throw new Exception("Cached first-role refusal starved valid peer on subsequent sample.");
+      using(var strict=await sequence.SampleStoredClockAsync(together,seqToken))if(strict.Slots[aliceIndex] is not null||strict.Slots[lutherIndex] is not null||sequence.RetainedExperimentalAlternateCount!=0)throw new Exception("Strict sample retained experimental admission after content refusal.");
+      Console.WriteLine("PASS synthetic permanent first-role content refusal does not starve second exact actor across samples; strict mode releases remaining lease.");
       Console.WriteLine($"PASS actual simultaneous stored actor overlap {sequence.Name} {sequence.Start:R}..{sequence.End:R}: {string.Join(" + ",sequence.Actors.Select(a=>$"{a.Label} key {a.Request.Action.Keys.Primary:X} clip {a.Request.Clip.Ordinal} rig {a.Request.SourceRig.Ordinal}"))}; forward/backward source vertices independently matched.");
       };
       cutsceneList.SelectedItem=null;cutsceneList.SelectedItem=await FindCutscene(funFair);beforeSequence=budget.UsedBytes;

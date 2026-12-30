@@ -61,6 +61,7 @@ public sealed partial class CinematicSequenceSession
         AssetMemoryBudget.Reservation? metadata=null;
         try
         {
+            ReleaseExperimentalAdmission(); // Strict coverage owns the shared ledger; opt-in poses are never counted.
             EnsureCoverageSourceCurrent();
             metadata=sessionBudget.Reserve(checked(4096L+(RoleCoverage.Count+lazySpans.Count+2L)*1024L+maximumSpans*2048L),"cutscene coverage check metadata");
             using var deadline=CancellationTokenSource.CreateLinkedTokenSource(token);deadline.CancelAfter(TimeSpan.FromSeconds(MaximumCoverageCheckSeconds));
