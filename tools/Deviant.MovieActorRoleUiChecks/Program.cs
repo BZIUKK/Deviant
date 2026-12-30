@@ -59,6 +59,34 @@ class Program
        CinematicIntervalSweep.ClassifyOverlap([p,p with{RefAnimData=new(2033,42)}])!=CinematicIntervalSweep.OverlapKind.GraphMaskOrAdditive||
        CinematicIntervalSweep.ClassifyOverlap([p,p with{StartBlendEnabled=7}])!=CinematicIntervalSweep.OverlapKind.UnknownProperties||
        CinematicIntervalSweep.ClassifyOverlap([p,null])!=CinematicIntervalSweep.OverlapKind.UnknownProperties)throw new Exception("Exact stored overlap classification failed");
+    // Native key/parent projection only; a selected joint does not prove an encoded channel or final blended pose.
+    const uint head=0x9EC266B5,lcHead=0x83207FFB;
+    CinematicIntervalSweep.MaskRigJoint[] maskRig=[new(1,uint.MaxValue),new(head,0),new(3,1),new(4,2),new(5,0),new(lcHead,4),new(7,5)];
+    var mask0=CinematicIntervalSweep.ProjectStoredMask(p,maskRig);
+    var mask2=p with{AnimMask=2,SecondaryMaskRaw=2};var mask8=p with{AnimMask=8,SecondaryMaskRaw=8};
+    var selected=CinematicIntervalSweep.ProjectStoredMask(mask2,maskRig);
+    if(mask0 is null||!mask0.SelectorZeroEligible||!mask0.RigOrdinals.SequenceEqual(Enumerable.Range(0,7))||
+       selected is null||selected.SelectorZeroEligible||!selected.RigOrdinals.SequenceEqual([2,3,5,6])||
+       !CinematicIntervalSweep.ProjectStoredMask(mask8,maskRig)!.RigOrdinals.SequenceEqual(selected.RigOrdinals)||
+       !CinematicIntervalSweep.ProjectStoredMask(mask2,maskRig[..5])!.RigOrdinals.SequenceEqual([2,3])||
+       !selected.RigOrdinals.All(mask0.RigOrdinals.Contains)||
+       !CinematicIntervalSweep.ProjectStoredMask(mask2,maskRig.Select((r,i)=>i==4?r with{DescriptorKey=3}:r).ToArray())!.RigOrdinals.SequenceEqual(selected.RigOrdinals))throw new Exception("Native generated mask eligibility mismatch.");
+    if(CinematicIntervalSweep.ProjectStoredMask(mask2,maskRig.Select((r,i)=>i==1?r with{DescriptorKey=42}:r).ToArray()) is not null||
+       CinematicIntervalSweep.ProjectStoredMask(mask2,maskRig.Select((r,i)=>i==4?r with{DescriptorKey=head}:r).ToArray()) is not null||
+       CinematicIntervalSweep.ProjectStoredMask(mask2,maskRig.Select((r,i)=>i==3?r with{StoredParent=3}:r).ToArray()) is not null||
+       CinematicIntervalSweep.ProjectStoredMask(mask2,maskRig.Select((r,i)=>i==3?r with{StoredParent=99}:r).ToArray()) is not null||
+       CinematicIntervalSweep.ProjectStoredMask(mask2,maskRig.Select((r,i)=>i==1?r with{StoredParent=3}:r).ToArray()) is not null||
+       CinematicIntervalSweep.ProjectStoredMask(mask2,[]) is not null||
+       CinematicIntervalSweep.ProjectStoredMask(mask2 with{AnimMask=9,SecondaryMaskRaw=9},maskRig) is not null||
+       CinematicIntervalSweep.ProjectStoredMask(mask2 with{SecondaryMaskRaw=0},maskRig) is not null||
+       CinematicIntervalSweep.ProjectStoredMask(mask2 with{DisableEyes=1},maskRig) is not null||
+       CinematicIntervalSweep.ProjectStoredMask(mask2 with{EnableBlendMask=1},maskRig) is not null||
+       CinematicIntervalSweep.ProjectStoredMask(mask2 with{RefAnimData=new(2033,42)},maskRig) is not null||
+       CinematicIntervalSweep.ProjectStoredMask(p with{BodyRetarget=1},maskRig) is not null||
+       CinematicIntervalSweep.ProjectStoredMask(mask2,Enumerable.Repeat(new CinematicIntervalSweep.MaskRigJoint(1,0),8193).ToArray()) is not null)
+       throw new Exception("Unsupported/ambiguous rig mask must remain unknown.");
+    using(var maskCancel=new CancellationTokenSource()){maskCancel.Cancel();try{CinematicIntervalSweep.ProjectStoredMask(mask2,maskRig,maskCancel.Token);throw new Exception("Mask cancellation ignored");}catch(OperationCanceledException){}}
+    Console.WriteLine("PASS generated native masks 0,2,8 exact joint eligibility, root selector, descendants, optional LC subtree, overlap, ambiguity, cap and cancellation; not composition");
     var profiled=CinematicIntervalSweep.Plan([new CinematicIntervalSweep.Action(1,1,0,5){Playback=p},new CinematicIntervalSweep.Action(2,1,1,3){Playback=p with{LayerName=new("StoredB",7)}}],0,5);
     if(profiled.Single(i=>i.Start==1&&i.End==3) is not {} profileOverlap||profileOverlap.UniqueActions.ContainsKey(1)||profileOverlap.OverlapReasons[1]!=CinematicIntervalSweep.OverlapKind.DifferentNamedLayers||
        !CinematicIntervalSweep.DescribeOverlap(profileOverlap.OverlapReasons[1]).Contains("unverified"))throw new Exception("Stored overlap must remain unresolved");
