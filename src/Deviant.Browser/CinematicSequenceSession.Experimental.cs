@@ -8,14 +8,29 @@ namespace Deviant.Browser;
 public sealed partial class CinematicSequenceSession
 {
     private sealed record ExperimentalCandidate(double Start,double End,int FirstIndex,int SecondIndex,AuthoredCinematicClipRequest First,AuthoredCinematicClipRequest Second);
-    private sealed record ExperimentalAdmission(NativeInlineAnimationClipSession First,NativeInlineAnimationClipSession Second,MovieTimelineAction FirstAction,MovieTimelineAction SecondAction,NativeInlineAnimationClipSession OwnedAlternate,IDisposable Retention):IDisposable
+    public sealed record ExperimentalOverlapInterval(int ActorIndex,int FirstAction,int SecondAction,double Start,double End);
+    private sealed record ScheduledExperimental(ExperimentalOverlapInterval Interval,ExperimentalCandidate Candidate);
+    private sealed record ExperimentalAdmission(ScheduledExperimental Scheduled,NativeInlineAnimationClipSession First,NativeInlineAnimationClipSession Second,MovieTimelineAction FirstAction,MovieTimelineAction SecondAction,NativeInlineAnimationClipSession OwnedAlternate,IDisposable Retention):IDisposable
     {public void Dispose(){try{OwnedAlternate.Dispose();}finally{Retention.Dispose();}}}
-    private ExperimentalCandidate? experimentalCandidate;
-    private int experimentalActor=-1;
-    private string? experimentalRefusal;
+    private IReadOnlyList<ScheduledExperimental> experimentalCandidates=[];
+    private readonly Dictionary<ExperimentalOverlapInterval,string> experimentalRefusals=[];
     private ExperimentalAdmission? experimentalAdmission;
     private IDisposable? experimentalRetention;
-    public bool HasExperimentalOverlapCandidate=>experimentalCandidate is not null;
+    public bool HasExperimentalOverlapCandidate=>experimentalCandidates.Count!=0;
+    public IReadOnlyList<ExperimentalOverlapInterval> ExperimentalOverlapCandidates=>experimentalCandidates.Select(c=>c.Interval).ToArray();
+    // Metadata-only selection; one deterministic candidate per clock instant. Do not depend on seek history,
+    // and refuse duplicate/overlapping pair declarations on one actor instead of choosing a guessed composition.
+    public static ExperimentalOverlapInterval? ChooseExperimentalOverlap(IReadOnlyList<ExperimentalOverlapInterval> candidates,double time,IReadOnlyList<bool> blankActors,CancellationToken token=default)
+    {
+        token.ThrowIfCancellationRequested();
+        if(candidates.Count>32||blankActors.Count is <2 or >3||!double.IsFinite(time))return null;
+        var active=new List<ExperimentalOverlapInterval>();
+        foreach(var candidate in candidates){token.ThrowIfCancellationRequested();if(candidate is null||candidate.ActorIndex<0||candidate.ActorIndex>=blankActors.Count||candidate.FirstAction<0||candidate.SecondAction<=candidate.FirstAction||!double.IsFinite(candidate.Start)||!double.IsFinite(candidate.End)||candidate.Start<0||candidate.End<=candidate.Start)return null;
+            if(blankActors[candidate.ActorIndex]&&candidate.Start<=time&&time<candidate.End)active.Add(candidate);}
+        return active.GroupBy(c=>c.ActorIndex).Where(g=>g.Count()==1).Select(g=>g.Single()).OrderBy(c=>c.ActorIndex).ThenBy(c=>c.FirstAction).FirstOrDefault();
+    }
+    public int RetainedExperimentalAlternateCount=>experimentalAdmission is null?0:1;
+    public int ExperimentalAlternateOpenCount {get;private set;}
     internal static bool CertainPair(MovieTimelineAction a,MovieTimelineAction b,double start,double end)=>
         a.Index!=b.Index&&a.AnimationReference is {Type:2033} one&&b.AnimationReference is {Type:2033} two&&one!=two&&
         a.StoredAliasKeys?.Primary is ulong key&&key!=0&&b.StoredAliasKeys?.Primary==key&&
@@ -41,14 +56,25 @@ public sealed partial class CinematicSequenceSession
     }
     private void PrepareExperimental(ExperimentalCandidate[] candidates)
     {
-        foreach(var c in candidates){for(int i=0;i<Actors.Count;i++){var current=Actors[i].Request;if(!SameActor(current,c.First)||!SameActor(current,c.Second)||(current.Clip!=c.First.Clip&&current.Clip!=c.Second.Clip))continue;
-            try{experimentalRetention=sessionBudget.Reserve(256*1024,"experimental overlap exact candidate");}catch(ArchiveException e)when(e.Code=="AssetMemoryLimit"){return;}
-            // Coalesce adjacent subintervals for the identical pair only.
-            double end=c.End;foreach(var next in candidates.Where(n=>n.FirstIndex==c.FirstIndex&&n.SecondIndex==c.SecondIndex).OrderBy(n=>n.Start)){if(next.Start==end)end=next.End;}
-            experimentalCandidate=c with{End=end};experimentalActor=i;return;}}
+        var planned=new List<ScheduledExperimental>();
+        foreach(var c in candidates.OrderBy(c=>c.Start).ThenBy(c=>c.FirstIndex))
+        {
+            for(int i=0;i<Actors.Count;i++)
+            {
+                var current=Actors[i].Request;if(!SameActor(current,c.First)||!SameActor(current,c.Second)||(current.Clip!=c.First.Clip&&current.Clip!=c.Second.Clip))continue;
+                var prior=planned.FindIndex(p=>p.Interval.ActorIndex==i&&p.Interval.FirstAction==c.FirstIndex&&p.Interval.SecondAction==c.SecondIndex&&p.Interval.End==c.Start);
+                if(prior>=0){var existing=planned[prior];planned[prior]=existing with{Interval=existing.Interval with{End=c.End}};continue;}
+                if(planned.Count>=32)break;
+                planned.Add(new(new(i,c.FirstIndex,c.SecondIndex,c.Start,c.End),c));
+            }
+        }
+        if(planned.Count==0)return;
+        try{experimentalRetention=sessionBudget.Reserve(checked(65536+planned.Count*8192L),"experimental overlap exact candidates");}
+        catch(ArchiveException e)when(e.Code=="AssetMemoryLimit"){return;}
+        experimentalCandidates=planned.AsReadOnly();
     }
     private void ReleaseExperimentalAdmission(){experimentalAdmission?.Dispose();experimentalAdmission=null;}
-    private void DisposeExperimental(){ReleaseExperimentalAdmission();experimentalRetention?.Dispose();experimentalRetention=null;experimentalCandidate=null;}
+    private void DisposeExperimental(){ReleaseExperimentalAdmission();experimentalRetention?.Dispose();experimentalRetention=null;experimentalCandidates=[];experimentalRefusals.Clear();}
     /// <summary>Opt-in isolated joint-only prepared frame. Optional witness is valid only for the synchronous callback; not a renderer, world-placement or scalar receipt.</summary>
     public async Task<Frame> SampleExperimentalStoredClockAsync(double elapsed,CancellationToken token=default,
         Action<NativeAnimationRigBinding.ExperimentalReferenceOverlay>? qualifiedReferenceWitness=null)
@@ -56,40 +82,63 @@ public sealed partial class CinematicSequenceSession
         token.ThrowIfCancellationRequested();ObjectDisposedException.ThrowIf(retention is null,this);
         if(Interlocked.CompareExchange(ref sampling,1,0)!=0)throw new InvalidOperationException("Stored cutscene sampling must be serialized.");
         try{
-            var baseline=await SampleStoredClockCoreAsync(elapsed,token,true).ConfigureAwait(false);var c=experimentalCandidate;
-            if(c is null||baseline.TimelineSeconds<c.Start||baseline.TimelineSeconds>=c.End||baseline.Slots[experimentalActor] is not null)return baseline;
-            if(experimentalRefusal is {} refused)return Unavailable(baseline,refused);
+            var baseline=await SampleStoredClockCoreAsync(elapsed,token,true).ConfigureAwait(false);
+            ExperimentalOverlapInterval? chosen;
+            try{chosen=ChooseExperimentalOverlap(ExperimentalOverlapCandidates,baseline.TimelineSeconds,baseline.Slots.Select(slot=>slot is null).ToArray(),token);}
+            catch{ReleaseExperimentalAdmission();baseline.Dispose();throw;}
+            if(chosen is null){ReleaseExperimentalAdmission();return baseline;}
+            var scheduled=experimentalCandidates.Single(c=>c.Interval==chosen);var c=scheduled.Candidate;int experimentalActor=chosen.ActorIndex;
+            if(experimentalRefusals.TryGetValue(chosen,out var refused)){ReleaseExperimentalAdmission();return Unavailable(baseline,chosen,refused);}
             try{
                 var actor=Actors[experimentalActor];actor.Request.EnsureCurrent(sessionSource);
-                if(experimentalAdmission is null){NativeInlineAnimationClipSession? alternate=null;IDisposable? lease=null;
-                    try{lease=sessionBudget.Reserve(256*1024,"experimental admitted action metadata");
+                if(experimentalAdmission?.Scheduled!=scheduled)
+                {
+                    var anchor=actor.Clip.ExactInlineSource??throw new InvalidDataException("Experimental strict anchor unavailable.");
+                    bool anchorFirst=anchor.Identity==c.First.Clip;if(!anchorFirst&&anchor.Identity!=c.Second.Clip)throw new InvalidDataException("Experimental strict anchor mismatch.");
+                    var other=anchorFirst?c.Second:c.First;var prior=experimentalAdmission;
+                    bool reuse=prior is not null&&prior.Scheduled.Interval.ActorIndex==experimentalActor&&prior.OwnedAlternate.Identity==other.Clip&&prior.OwnedAlternate.NativeId==other.Action.RawClip.Id;
+                    if(!reuse)ReleaseExperimentalAdmission();
+                    NativeInlineAnimationClipSession? alternate=null;IDisposable? lease=null;
+                    try{
+                        // Every authored occurrence is independently revalidated. Only the immutable exact
+                        // alternate payload lease may be reused between adjacent (or backward) same-source pairs.
+                        if(!reuse)lease=sessionBudget.Reserve(256*1024,"experimental admitted action metadata");
                         var a=await c.First.RevalidateExperimentalAsync(sessionSource,sessionBudget,token).ConfigureAwait(false);var b=await c.Second.RevalidateExperimentalAsync(sessionSource,sessionBudget,token).ConfigureAwait(false);
                         if(a.Segment is null||b.Segment is null||a.Decoded is null||b.Decoded is null)throw new InvalidDataException("Experimental action proof unavailable.");
-                        var anchor=actor.Clip.ExactInlineSource??throw new InvalidDataException("Experimental strict anchor unavailable.");
-                        bool anchorFirst=anchor.Identity==c.First.Clip;if(!anchorFirst&&anchor.Identity!=c.Second.Clip)throw new InvalidDataException("Experimental strict anchor mismatch.");
-                        var other=anchorFirst?c.Second:c.First;
-                        alternate=await NativeInlineAnimationClipSession.OpenAsync(sessionSource,other.Clip,other.Action.RawClip.Id,sessionBudget,token:token).ConfigureAwait(false);
-                        var first=anchorFirst?anchor:alternate;var second=anchorFirst?alternate:anchor;
+                        if(!reuse){alternate=await NativeInlineAnimationClipSession.OpenAsync(sessionSource,other.Clip,other.Action.RawClip.Id,sessionBudget,token:token).ConfigureAwait(false);ExperimentalAlternateOpenCount++;}
+                        var nextAlternate=reuse?prior!.OwnedAlternate:alternate!;
+                        anchor.EnsureUnchanged();nextAlternate.EnsureUnchanged();
+                        var first=anchorFirst?anchor:nextAlternate;var second=anchorFirst?nextAlternate:anchor;
                         if(actor.Clip.Selector.ContainerOrdinal==first.Identity.Ordinal&&actor.Clip.Selector.InlineSha256!=first.Extent.PayloadSha256||actor.Clip.Selector.ContainerOrdinal==second.Identity.Ordinal&&actor.Clip.Selector.InlineSha256!=second.Extent.PayloadSha256)throw new ArchiveException("SourceChanged","Experimental anchor clip changed.");
-                        token.ThrowIfCancellationRequested();experimentalAdmission=new(first,second,a.Decoded with{Index=c.FirstIndex},b.Decoded with{Index=c.SecondIndex},alternate,lease);alternate=null;lease=null;
-                    }finally{alternate?.Dispose();lease?.Dispose();}}
+                        token.ThrowIfCancellationRequested();
+                        experimentalAdmission=new(scheduled,first,second,a.Decoded with{Index=c.FirstIndex},b.Decoded with{Index=c.SecondIndex},nextAlternate,reuse?prior!.Retention:lease!);alternate=null;lease=null;
+                    }finally{alternate?.Dispose();lease?.Dispose();}
+                }
                 var admitted=experimentalAdmission;using var frameScratch=sessionBudget.Reserve(checked(65536L+actor.Clip.Binding.Joints.Count*512L),"experimental overlay frame state");var overlay=actor.Clip.ReconstructExperimental([(admitted.First,admitted.FirstAction),(admitted.Second,admitted.SecondAction)],baseline.TimelineSeconds,token);
                 if(overlay is null)throw new InvalidDataException("Experimental disjoint reference-local overlay unavailable.");
                 var pose=actor.Clip.CreateExperimentalFrame(overlay,token);
                 try{admitted.First.EnsureUnchanged();admitted.Second.EnsureUnchanged();actor.Request.EnsureCurrent(sessionSource);token.ThrowIfCancellationRequested();qualifiedReferenceWitness?.Invoke(overlay);token.ThrowIfCancellationRequested();
-                    var slots=baseline.DetachSlots();var reasons=baseline.UnavailableReasons.ToArray();var primary=overlay.Sources[0];
+                    var reasons=Reasons(baseline,chosen);var slots=baseline.DetachSlots();var primary=overlay.Sources[0];
                     slots[experimentalActor]=new(primary.ActionIndex,primary.SourceSeconds,pose,primary.ClipIdentity){ExperimentalSources=overlay.Sources};reasons[experimentalActor]=null;
                     return new(baseline.TimelineSeconds,slots,reasons,baseline.Timeline,baseline.Stored);
                 }catch{pose.Dispose();throw;}
             }catch(Exception e)when(e is not ArchiveException {Code:"SourceChanged"}&&(e is InvalidDataException or IOException||e is ArchiveException {Code:"AssetMemoryLimit"})){ReleaseExperimentalAdmission();
                 string reason=e is ArchiveException {Code:"AssetMemoryLimit"}?"Experimental joint-only pose exceeds spare memory.":"Experimental joint-only pose could not be qualified.";
-                if(e is InvalidDataException)experimentalRefusal=reason;
-                return Unavailable(baseline,reason);}
+                if(e is InvalidDataException)experimentalRefusals[chosen]=reason;
+                return Unavailable(baseline,chosen,reason);}
             catch{ReleaseExperimentalAdmission();baseline.Dispose();throw;}
         }finally{Volatile.Write(ref sampling,0);}
-        Frame Unavailable(Frame baseline,string reason)
+        string?[] Reasons(Frame baseline,ExperimentalOverlapInterval chosen)
         {
-            var reasons=baseline.UnavailableReasons.ToArray();reasons[experimentalActor]=reason;
+            var reasons=baseline.UnavailableReasons.ToArray();
+            foreach(var candidate in experimentalCandidates.Select(p=>p.Interval))
+                if(candidate.ActorIndex!=chosen.ActorIndex&&candidate.Start<=baseline.TimelineSeconds&&baseline.TimelineSeconds<candidate.End&&baseline.Slots[candidate.ActorIndex] is null)
+                    reasons[candidate.ActorIndex]="Other overlap candidate not evaluated (one experimental actor at a time).";
+            return reasons;
+        }
+        Frame Unavailable(Frame baseline,ExperimentalOverlapInterval chosen,string reason)
+        {
+            var reasons=Reasons(baseline,chosen);reasons[chosen.ActorIndex]=reason;
             var slots=baseline.DetachSlots();return new(baseline.TimelineSeconds,slots,reasons,baseline.Timeline,baseline.Stored);
         }
     }
