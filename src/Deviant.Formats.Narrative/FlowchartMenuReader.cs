@@ -103,7 +103,7 @@ public sealed class FlowchartMenuReader
         foreach (var proof in proofs)
         {
             token.ThrowIfCancellationRequested();
-            var (data, nodes, links) = ReadXml(proof.Content, limits, token);
+            var (data, nodes, links, stateDependencies) = ReadXml(proof.Content, limits, token);
             var boundNodes = nodes.Select(node =>
             {
                 token.ThrowIfCancellationRequested();
@@ -121,7 +121,8 @@ public sealed class FlowchartMenuReader
                 abcOffset + proof.BodyOffset, sourceHash, Sha(proof.Content.Span), data, Array.AsReadOnly(boundNodes), links)
                 {
                     GfxDescriptorValue = descriptorValue, ChartIndex = result.Count,
-                    ChartCount = proofs.Count, Character = proof.Character, NextCharacterLabel = proof.NextLabel
+                    ChartCount = proofs.Count, Character = proof.Character, NextCharacterLabel = proof.NextLabel,
+                    StateDependencies = stateDependencies
                 });
         }
         return result.AsReadOnly();
@@ -429,8 +430,8 @@ public sealed class FlowchartMenuReader
         return proofs.AsReadOnly();
     }
 
-    private static (FlowchartXmlElement Data, IReadOnlyList<FlowchartMenuNode> Nodes, IReadOnlyList<FlowchartMenuLink> Links)
-        ReadXml(ReadOnlyMemory<byte> bytes, FlowchartMenuLimits limits, CancellationToken token)
+    private static (FlowchartXmlElement Data, IReadOnlyList<FlowchartMenuNode> Nodes, IReadOnlyList<FlowchartMenuLink> Links,
+        IReadOnlyList<FlowchartStateDependency> StateDependencies) ReadXml(ReadOnlyMemory<byte> bytes, FlowchartMenuLimits limits, CancellationToken token)
     {
         Require(bytes.Length > 0 && bytes.Length <= limits.MaximumXmlBytes, "FlowchartXmlCap");
         string text = Decode(bytes);
@@ -492,6 +493,35 @@ public sealed class FlowchartMenuReader
         Require(nodes.Count > 0, "FlowchartEmptyNodes");
         foreach (var node in nodes.Where(n => !n.HasAuthoredPosition))
             Require(node.Parent is not null && node.Parent != node.Id && nodeIds.Contains(node.Parent), "FlowchartUnresolvedSubchoiceParent");
+        // Native retrieveTargetNode lowercases the exact variable key and searches the
+        // current chart's variable index. Never infer cross-chapter causation from a
+        // repeated display key; duplicates remain ambiguous in the editor.
+        var variableIndex = nodes.Where(n => !string.IsNullOrEmpty(n.Variable))
+            .ToLookup(n => n.Variable!, StringComparer.OrdinalIgnoreCase);
+        IReadOnlyList<FlowchartConditionDependency> ParseConditions(string? authored)
+        {
+            if (authored is null) return [];
+            var result = new List<FlowchartConditionDependency>();
+            foreach (string rawToken in authored.Split('|', StringSplitOptions.None))
+            {
+                token.ThrowIfCancellationRequested();
+                Require(result.Count < limits.MaximumTableItems, "FlowchartConditionCap");
+                var fields = rawToken.Split(':', StringSplitOptions.None);
+                if (fields.Length != 2 || string.IsNullOrEmpty(fields[0]) ||
+                    !int.TryParse(fields[1], NumberStyles.AllowLeadingSign, CultureInfo.InvariantCulture, out int state))
+                {
+                    result.Add(new(rawToken, fields.Length > 0 && fields[0].Length > 0 ? fields[0] : null,
+                        null, null, FlowchartDependencyResolution.Malformed));
+                    continue;
+                }
+                var matches = variableIndex[fields[0]].ToArray();
+                var resolution = matches.Length == 0 ? FlowchartDependencyResolution.Missing :
+                    matches.Length == 1 ? FlowchartDependencyResolution.Exact : FlowchartDependencyResolution.Ambiguous;
+                result.Add(new(rawToken, fields[0], state, matches.Length == 1 ? matches[0].Id : null, resolution));
+            }
+            return result.AsReadOnly();
+        }
+
         var links = new List<FlowchartMenuLink>();
         foreach (var link in linkContainers[0].Elements(ns + "link"))
         {
@@ -499,9 +529,25 @@ public sealed class FlowchartMenuReader
             string origin = Required(link, "origin"), target = Required(link, "target");
             Require(nodeIds.Contains(origin) && nodeIds.Contains(target), "FlowchartUnresolvedEndpoint");
             links.Add(new(origin, target, (string?)link.Attribute("originPoint"), (string?)link.Attribute("targetPoint"),
-                (string?)link.Attribute("offsetOrigin"), (string?)link.Attribute("offsetTarget"), Preserve(link, 1)));
+                (string?)link.Attribute("offsetOrigin"), (string?)link.Attribute("offsetTarget"), Preserve(link, 1))
+                { Conditions = ParseConditions((string?)link.Attribute("conditions")) });
         }
-        return (preserved, nodes.AsReadOnly(), links.AsReadOnly());
+
+        // Native linkedNodes/node+target resolve by ID within this chart and
+        // register state propagation, independent of the ordinary story edges.
+        var stateDependencies = new List<FlowchartStateDependency>();
+        foreach (var container in root.Elements(ns + "linkedNodes"))
+        foreach (var dependency in container.Elements(ns + "linkedNode"))
+        {
+            token.ThrowIfCancellationRequested();
+            string? from = (string?)dependency.Attribute("node"), to = (string?)dependency.Attribute("target");
+            var resolution = string.IsNullOrEmpty(from) || string.IsNullOrEmpty(to)
+                ? FlowchartDependencyResolution.Malformed
+                : nodeIds.Contains(from) && nodeIds.Contains(to)
+                    ? FlowchartDependencyResolution.Exact : FlowchartDependencyResolution.Missing;
+            stateDependencies.Add(new(from, to, resolution, Preserve(dependency, 1)));
+        }
+        return (preserved, nodes.AsReadOnly(), links.AsReadOnly(), stateDependencies.AsReadOnly());
     }
 
     private static string Sha(ReadOnlySpan<byte> bytes) => Convert.ToHexString(SHA256.HashData(bytes)).ToLowerInvariant();

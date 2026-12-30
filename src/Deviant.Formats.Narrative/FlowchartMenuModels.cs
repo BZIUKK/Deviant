@@ -13,6 +13,8 @@ public sealed record FlowchartMenuDocument(
     public int ChartCount { get; init; } = 1;
     public string? Character { get; init; }
     public string? NextCharacterLabel { get; init; }
+    /// <summary>Authored local state propagation, separate from story traversal edges.</summary>
+    public IReadOnlyList<FlowchartStateDependency> StateDependencies { get; init; } = [];
 }
 
 /// <summary>Namespace-qualified names, optional attributes and nested elements are retained.</summary>
@@ -33,7 +35,20 @@ public sealed record FlowchartThumbnailBinding(ushort CharacterId, string ClassN
 public enum FlowchartThumbnailStatus { NotApplicable, Missing, Ambiguous, Exact }
 
 public sealed record FlowchartMenuLink(string Origin, string Target, string? OriginPoint,
-    string? TargetPoint, string? OffsetOrigin, string? OffsetTarget, FlowchartXmlElement Authored);
+    string? TargetPoint, string? OffsetOrigin, string? OffsetTarget, FlowchartXmlElement Authored)
+{
+    public IReadOnlyList<FlowchartConditionDependency> Conditions { get; init; } = [];
+}
+
+public enum FlowchartDependencyResolution { Exact, Malformed, Missing, Ambiguous }
+
+/// <summary>Local linkedNode state propagation; it is not a story flow edge.</summary>
+public sealed record FlowchartStateDependency(string? SourceNodeId, string? TargetNodeId,
+    FlowchartDependencyResolution Resolution, FlowchartXmlElement Authored);
+
+/// <summary>Local link state condition. Unknown or malformed tokens are retained verbatim.</summary>
+public sealed record FlowchartConditionDependency(string RawToken, string? VariableKey, int? RequiredState,
+    string? TargetNodeId, FlowchartDependencyResolution Resolution);
 
 public sealed record FlowchartMenuLimits(int MaximumInputBytes = 8 * 1024 * 1024,
     int MaximumXmlBytes = 1024 * 1024, int MaximumTableItems = 65536,

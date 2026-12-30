@@ -58,6 +58,42 @@ Check(d.Data.Attributes["{urn:fixture}future"] == "ok" && d.Nodes[0].Authored.At
 Check(d.Nodes[1].Type == "future-kind" && d.Nodes[1].Authored.Children[0].Name == "{urn:fixture}condition", "unknown optional type and nested condition preserved");
 Check(d.Links[0].Origin == "a" && d.Links[0].Target == "b" && d.Links[0].Authored.Attributes["anchors"] == "fixture", "authored edge anchors");
 Check(reader.Read(Make(good.Replace("<data ", "<data xmlns=\"urn:chart\" "))).Nodes.Count == 2, "namespace-qualified graph");
+const string dependencyFixture = """
+<data title="fixture" labelPrefix="FIX">
+  <nodes>
+    <node id="a" type="action" x="0" y="0" z="0" variable="stateA"/>
+    <node id="b" type="action" x="150" y="0" z="0" variable="stateB"/>
+    <node id="c" type="event" x="300" y="0" z="0" variable="STATEB"/>
+  </nodes>
+  <links>
+    <link origin="a" target="b" conditions="STATEA:1|stateB:1|missing:1|not-qualified|stateA:abc|"/>
+    <link origin="b" target="c"/>
+  </links>
+  <linkedNodes>
+    <linkedNode node="a" target="c" future="preserved"/>
+    <linkedNode node="b" target="missing"/>
+    <linkedNode target="a"/>
+  </linkedNodes>
+</data>
+""";
+var dependencies = reader.Read(Make(dependencyFixture));
+Check(dependencies.Links.Count == 2 && dependencies.StateDependencies.Count == 3,
+    "state propagation separate from ordinary story links");
+Check(dependencies.StateDependencies[0] is { SourceNodeId: "a", TargetNodeId: "c", Resolution: FlowchartDependencyResolution.Exact } &&
+    dependencies.StateDependencies[0].Authored.Attributes["future"] == "preserved", "exact local state linkage and unknown attributes");
+Check(dependencies.StateDependencies[1].Resolution == FlowchartDependencyResolution.Missing &&
+    dependencies.StateDependencies[2].Resolution == FlowchartDependencyResolution.Malformed,
+    "malformed optional state dependency retained without rejecting graph");
+var typed = dependencies.Links[0].Conditions;
+Check(typed.Count == 6 && typed[0] is { TargetNodeId: "a", RequiredState: 1, Resolution: FlowchartDependencyResolution.Exact } &&
+    typed[0].VariableKey == "STATEA", "condition exact case-insensitive local variable and state operand");
+Check(typed[1].Resolution == FlowchartDependencyResolution.Ambiguous && typed[1].TargetNodeId is null &&
+    typed[2].Resolution == FlowchartDependencyResolution.Missing && typed[2].TargetNodeId is null,
+    "ambiguous and absent local conditions remain unresolved");
+Check(typed.Skip(3).All(x => x.Resolution == FlowchartDependencyResolution.Malformed) &&
+    typed[3].RawToken == "not-qualified" && typed[4].RawToken == "stateA:abc" && typed[5].RawToken == "",
+    "malformed condition tokens retained verbatim");
+Check(dependencies.Links[1].Conditions.Count == 0, "absent condition has no invented dependency");
 Check(d.ContentSha256 == Digest(Encoding.UTF8.GetBytes(good)), "content provenance");
 Check(d.Nodes[0].LocalizationKey == "DEMOtextA" && d.Nodes[1].LocalizationKey is null,
     "exact labelPrefix + label key");
@@ -169,6 +205,38 @@ using (var thumbnailCancellation = new CancellationTokenSource())
 if (args.Length == 2 && (args[0] == "--family" || args[0] == "--multiple"))
 {
     await Family(args[1], args[0] == "--multiple");
+}
+else if (args.Length == 2 && args[0] == "--dependencies")
+{
+    const string expectedIndex = "e1a97a33ae8c9e651266dc2370aa5e18b64db697bc83b77f16c84031b62c36a4";
+    const string expectedResource = "d987e4fd4cb5d96d21de384ece5930913a75c8f8e491df9805c6e5261195db4f";
+    const int ordinal = 137603;
+    var snapshot = await new ArchiveReader().OpenAsync(args[1]);
+    Check(snapshot.IndexContentId == expectedIndex, "dependency actual pinned index");
+    var row = snapshot.Records[ordinal];
+    Check(row.Ordinal == ordinal && row.Type == 18002 && row.Id == 181 && row.Package == 11 &&
+        row.Offset == 314370048 && row.StoredSize == 1064775 && row.Validity == ResourceValidity.Valid,
+        "dependency actual pinned locator");
+    var identity = new ResourceIdentity(snapshot.IndexContentId, ordinal);
+    byte[] bytes = await new ArchiveResourceResolver(snapshot).ReadAsync(identity, 0, 1064775);
+    try
+    {
+        Check(Digest(bytes) == expectedResource, "dependency actual pinned content");
+        using var lease = await new SourceExtentVerifier().AcquireAsync(snapshot,
+            [new SourceExtent(row.VolumeName, row.Offset, bytes.Length, expectedResource)], CancellationToken.None,
+            maximumBytes: 1064775, maximumExtentCount: 1);
+        var actual = reader.Read(bytes);
+        lease.EnsureUnchanged();
+        Check(actual.Nodes.Count == 122 && actual.Links.Count == 92 &&
+            actual.StateDependencies.Count == 41 &&
+            actual.StateDependencies.All(x => x.Resolution == FlowchartDependencyResolution.Exact),
+            "actual authored 07M local state dependencies");
+        var conditions = actual.Links.SelectMany(x => x.Conditions).ToArray();
+        Check(actual.Links.Count(x => x.Conditions.Count > 0) == 2 && conditions.Length == 3 &&
+            conditions.All(x => x.Resolution == FlowchartDependencyResolution.Exact && x.RequiredState == 1),
+            "actual 07M exact local condition operands");
+    }
+    finally { Array.Clear(bytes); }
 }
 else if (args.Length > 0)
 {
