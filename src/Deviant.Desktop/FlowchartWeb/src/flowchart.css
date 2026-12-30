@@ -39,9 +39,9 @@ html,body,#root{width:100%;height:100%;margin:0;overflow:hidden;background:trans
 
 .graph-nav{width:min(720px,calc(100% - 22px));padding:6px;display:flex;flex-wrap:wrap;align-items:center;gap:5px;border:1px solid var(--border);border-radius:4px;background:var(--controls);color:var(--fg);box-shadow:0 2px 5px #0002}
 .graph-nav input,.graph-nav select,.graph-nav button{font:11px "Segoe UI",Arial,sans-serif;color:var(--fg);background:var(--controls);border:1px solid var(--border);border-radius:3px;padding:4px;min-width:0}
-.graph-nav input{flex:1 1 105px;max-width:185px}.graph-nav select{flex:1 1 130px;max-width:230px}.view-toggle{display:flex;gap:0;flex:0 0 auto}.view-toggle button{border-radius:0;cursor:pointer}.view-toggle button:first-child{border-radius:3px 0 0 3px}.view-toggle button:last-child{border-radius:0 3px 3px 0}.view-toggle button[aria-pressed=true]{background:var(--selection);font-weight:600;border-color:var(--focus)}
-.graph-nav-buttons{display:flex;gap:3px}
-.graph-nav-buttons button{flex:1;white-space:nowrap;cursor:pointer}
+.graph-nav input{flex:1 1 105px;min-width:min(100%,105px);max-width:min(100%,185px)}.graph-nav select{flex:1 1 130px;min-width:min(100%,130px);max-width:min(100%,230px)}.view-toggle{display:flex;gap:0;flex:0 0 auto}.view-toggle button{border-radius:0;cursor:pointer}.view-toggle button:first-child{border-radius:3px 0 0 3px}.view-toggle button:last-child{border-radius:0 3px 3px 0}.view-toggle button[aria-pressed=true]{background:var(--selection);font-weight:600;border-color:var(--focus)}
+.graph-nav-buttons{display:flex;flex:0 1 auto;flex-wrap:wrap;max-width:100%;gap:4px}
+.graph-nav button{flex:0 0 auto;min-width:max-content;white-space:nowrap;padding:4px 8px;cursor:pointer}
 .graph-nav-buttons button:disabled{opacity:.55;cursor:default}
 .graph-nav input:focus-visible,.graph-nav select:focus-visible,.graph-nav button:focus-visible{outline:2px solid var(--focus)}
 

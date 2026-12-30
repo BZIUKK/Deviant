@@ -177,10 +177,58 @@ internal static class Program
             Check(await core.ExecuteScriptAsync("document.querySelector('.unresolved')?.getAttribute('aria-label')") == "\"Event identifier; translation not loaded\"", "unresolved localization is explicit");
             Check(await core.ExecuteScriptAsync("document.querySelector('.missing')?.getAttribute('aria-label')") == "\"Image unavailable\"", "unresolved image is explicit");
             Check(await core.ExecuteScriptAsync("getComputedStyle(document.body).backgroundColor") == "\"rgba(0, 0, 0, 0)\"", "transparent browser CSS");
+            // The toolbar is localized by the app's fixed UI labels, so prove every
+            // rendered label occupies its own control in wide and wrapping viewports.
+            async Task CheckToolbarAsync(string theme,bool disabled)
+            {
+                core.PostWebMessageAsJson(JsonSerializer.Serialize(new{version=1,type="appearance",theme,reducedMotion=true,palette=new{}}));
+                foreach(double width in new[]{1000d,620d,510d})
+                {
+                    window.Width=width;
+                    await Task.Delay(240);
+                    string result=await core.ExecuteScriptAsync("""
+                        (()=>{
+                          const bar=document.querySelector('.graph-nav'), br=bar.getBoundingClientRect(),root=document.querySelector('.flowchart').getBoundingClientRect();
+                          const buttons=[...bar.querySelectorAll('button')];
+                          const fits=b=>{
+                            const text=document.createRange();text.selectNodeContents(b);
+                            const r=text.getBoundingClientRect(),q=b.getBoundingClientRect(),c=getComputedStyle(b);
+                            return r.left>=q.left+parseFloat(c.borderLeftWidth)-.6&&r.right<=q.right-parseFloat(c.borderRightWidth)+.6&&r.top>=q.top-.5&&r.bottom<=q.bottom+.5;
+                          };
+                          const controls=[...bar.querySelectorAll('input,select,button')];
+                          const within=controls.every(b=>{const r=b.getBoundingClientRect();return r.left>=br.left-.6&&r.right<=br.right+.6&&r.top>=br.top-.6&&r.bottom<=br.bottom+.6;});
+                          let overlaps=0;
+                          for(let i=0;i<controls.length;i++)for(let j=i+1;j<controls.length;j++){
+                            const a=controls[i].getBoundingClientRect(),b=controls[j].getBoundingClientRect();
+                            if(a.left<b.right-.6&&b.left<a.right-.6&&a.top<b.bottom-.6&&b.top<a.bottom-.6)overlaps++;
+                          }
+                          return {theme:document.querySelector('.flowchart').classList.contains('dark')?'dark':'light',width:root.width,inside:br.left>=root.left-.6&&br.right<=root.right+.6,within,overlaps,
+                            failed:buttons.filter(b=>!fits(b)).map(b=>b.textContent),disabled:buttons.find(b=>b.textContent==='Fit selection').disabled,
+                            fitWidth:buttons.find(b=>b.textContent==='Fit selection').getBoundingClientRect().width};
+                        })()
+                        """);
+                    Console.WriteLine("TOOLBAR "+result);
+                    using var data=JsonDocument.Parse(result);var r=data.RootElement;
+                    Check(r.GetProperty("theme").GetString()==theme&&r.GetProperty("disabled").GetBoolean()==disabled&&r.GetProperty("inside").GetBoolean()&&
+                        r.GetProperty("within").GetBoolean()&&r.GetProperty("overlaps").GetInt32()==0&&r.GetProperty("failed").GetArrayLength()==0,
+                        $"{theme} toolbar wraps at requested {width:0}px, Fit selection {(disabled?"disabled":"enabled")}, every label fits");
+                    if((width==1000&&theme=="dark"&&disabled)||(width==510&&theme=="light"&&!disabled))
+                    {
+                        var dpi=VisualTreeHelper.GetDpi(canvas);var bitmap=new RenderTargetBitmap((int)Math.Ceiling(canvas.ActualWidth*dpi.DpiScaleX),(int)Math.Ceiling(canvas.ActualHeight*dpi.DpiScaleY),dpi.PixelsPerInchX,dpi.PixelsPerInchY,PixelFormats.Pbgra32);
+                        bitmap.Render(canvas);var encoder=new PngBitmapEncoder();encoder.Frames.Add(BitmapFrame.Create(bitmap));
+                        using var output=File.Create(Path.Combine(Path.GetDirectoryName(profile)!,$"toolbar-{theme}-{width:0}px.png"));encoder.Save(output);
+                    }
+                }
+                window.Width=1000;await Task.Delay(200);
+            }
+            await CheckToolbarAsync("dark",true);
+            await CheckToolbarAsync("light",true);
             // Test-only synthetic DOM input; no foreground or global keyboard/mouse.
             await core.ExecuteScriptAsync("document.querySelector('[data-story-id=event-a]').click()");
             await Task.Delay(150); Console.WriteLine("SELECT diagnostic: "+selectedId+" rejected="+rejectedMessages+" selectedDOM="+await core.ExecuteScriptAsync("document.querySelectorAll(\".story-card.selected\").length"));
             Check(await selected.Task.WaitAsync(TimeSpan.FromSeconds(5)) == First && inspector.Text.Contains("Condition: Has arrived"), "selection changes native friendly inspector");
+            await CheckToolbarAsync("dark",false);
+            await CheckToolbarAsync("light",false);
             await core.ExecuteScriptAsync("document.querySelector('.react-flow__node').dispatchEvent(new MouseEvent('mouseover',{bubbles:true}))");
             var bounds = await hover.Task.WaitAsync(TimeSpan.FromSeconds(5));
             Check(hoveredId == First && bounds.Width > 0 && selectedId == First, "hover maps to native motion surface coordinates");
