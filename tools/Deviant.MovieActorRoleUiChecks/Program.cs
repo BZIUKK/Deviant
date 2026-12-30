@@ -13,12 +13,95 @@ using Deviant.Desktop;
 using Deviant.Formats.Narrative;
 using Deviant.Formats.Models;
 using Deviant.Formats.Scenes;
+using Deviant.Formats.Animation;
+using System.Buffers.Binary;
 class Program
 {
  [STAThread] static void Main(string[] args){
   var app=new Application();int exit=1;var dispatcher=Dispatcher.CurrentDispatcher;
   app.Resources.MergedDictionaries.Add(new ResourceDictionary{Source=new Uri("pack://application:,,,/Deviant;component/ControlStyles.xaml",UriKind.Absolute)});
   dispatcher.BeginInvoke(async()=>{try{
+   if(args.Length==2&&args[1]=="--secondary-scalar-proof")
+   {
+    using var cancel=new CancellationTokenSource(TimeSpan.FromSeconds(90));var token=cancel.Token;
+    long read=0;void Admit(string stage,long n){token.ThrowIfCancellationRequested();if(n<0||n>96L*1024*1024-read)throw new InvalidDataException("Exact secondary source read cap.");read+=n;}
+    using var admission=AssetLoadDiagnostics.UseArchiveReadAdmission(Admit);
+    var path=ArchiveReader.ResolveIndex(args[0]);Admit("IndexOpen",checked(2*new FileInfo(path).Length));
+    var source=await new ArchiveReader().OpenAsync(path,cancellationToken:token);
+    if(source.IndexContentId!="e1a97a33ae8c9e651266dc2370aa5e18b64db697bc83b77f16c84031b62c36a4"||
+       source.Records[177508] is not {Type:29,Id:2724}||source.Records[232629] is not {Type:2033,Id:40797,StoredSize:736204})throw new Exception("Unexpected exact secondary source.");
+    var rev=new SourceRevision(source.IndexContentId,source.PhysicalSourceStamp);var scalarBudget=new AssetMemoryBudget(512L*1024*1024);
+    ResourceIdentity Id(long n)=>new(source.IndexContentId,n);
+    using(var lease=await NativeContainerLease.OpenMetadataAsync(source,Id(177508),scalarBudget,token))
+    using(var rigScratch=scalarBudget.Reserve(64L*1024*1024,"directed secondary rig metadata"))
+    using(var clip=await NativeInlineAnimationClipSession.OpenAsync(source,Id(232629),40797,scalarBudget,"284ad4bee1b366605a6374439a358e82c7671304cd02d9e05c9a2cab33bf2d94",token))
+    {
+        if(!lease.IsMetadataOnly||clip.SecondaryTrackCount!=14)throw new Exception("Exact secondary count/rig source changed.");
+        var scalar=clip.Samples.Secondary;
+        if(scalar is null||clip.Samples.SecondaryDiagnostic is not null)throw new Exception("Exact secondary source qualification unavailable: "+clip.Samples.SecondaryDiagnostic);
+        Console.WriteLine($"EXACT scalar source tracks={scalar.Tracks.Count}, frames={scalar.Timing.Count}, per-window={scalar.FramesPerWindow}, dynamic={scalar.Tracks.Count(t=>t.Dynamic)}");
+        int compared=0,changed=0;
+        for(int track=0;track<scalar.Tracks.Count;track++)
+        {
+            bool varies=false;float first=scalar.RawSample(0,track);
+            for(int frame=0;frame<scalar.Timing.Count;frame++)
+            {
+                token.ThrowIfCancellationRequested();float raw=scalar.RawSample(frame,track);
+                float t=(float)((double)frame*scalar.Timing.Period);
+                var interval=AnimationFrameIntervals.At(scalar.Timing,scalar.FramesPerWindow,t);
+                float a=scalar.RawSample(interval.First,track),b=scalar.RawSample(interval.Second,track);
+                if(!float.IsFinite(raw)||scalar.Sample(t,track)!=a+(b-a)*interval.Fraction)throw new Exception("Scalar source interpolation mismatch.");
+                if(raw!=first)varies=true;compared++;
+            }
+            if(varies)changed++;if(!scalar.Tracks[track].Dynamic&&varies)throw new Exception("Static authored scalar changed.");
+        }
+        var skeleton=lease.Directory.FindNative(2013,356).Single();
+        if(!new SceneEntityReader().TryRead(skeleton,out var entity,out var error,token)||entity is null)throw new InvalidDataException(error);
+        if(!new NativeSkeletonReader().TryRead(skeleton,entity,out var sk,out error,token)||sk is null)throw new InvalidDataException(error);
+        if(sk.EntityNode is not {} nodeRef||!uint.TryParse(nodeRef.Id,out var nodeId))throw new Exception("Exact typed NODEAR reference unavailable.");
+        var body=new NativeNodeArrayBodyReader().Read(new NativeNodeArrayReader().Read(lease.Directory.FindNative(2138,nodeId).Single(),rev,lease.SourceExtents,token:token),token:token).Value??throw new InvalidDataException("Native node-array body unavailable.");
+        if(!new NativeSkeletonNodeArrayBindingReader().TryRead(sk,rev,body,out var rig,out error,token)||rig is null||rig.Entries.Count!=492)throw new InvalidDataException(error??"Exact Alice rig key count differs.");
+        var target=NativeSecondaryAnimationProjection.AuditBoundTarget(rig,body,rev,token)??throw new Exception("Exact secondary target table unavailable.");
+        Console.WriteLine($"EXACT target scalar count={target.StoredScalarCount}, raw mirror outside bounds={target.Rows.Count(r=>r.RawMirrorOrdinal>=target.StoredScalarCount)}");
+        // Only the known native generated index is exercised; no re-read of authored script/profile.
+        var neutral=new MovieAnimationPlaybackProfile(0,0,0,0,0,0,0,0,0,2,0,2,new("",0),-1,0,0,new(0,0),new("",0),0,0,new(0,0),0,0,0,0,0,0,0);
+        var headMask=CinematicIntervalSweep.ProjectStoredMask(neutral,rig.Entries.Select(e=>new CinematicIntervalSweep.MaskRigJoint(e.Descriptor.Key,e.Node.StoredParent)).ToArray(),token)??throw new Exception("Exact native generated mask2 unavailable.");
+        var full=new CinematicIntervalSweep.MaskEligibility(Enumerable.Range(0,rig.MatrixCount).ToArray(),true);
+        int targetSamples=0;
+        foreach(var mask in new[]{full,headMask})
+        {
+            var projection=NativeSecondaryAnimationProjection.Project(target,rig,clip,mask,rev,token)??throw new Exception("Exact secondary projection unavailable.");
+            Console.WriteLine($"TARGET mask {(ReferenceEquals(mask,full)?0:2)}: "+string.Join(", ",projection.Tracks.GroupBy(r=>r.Status).Select(g=>$"{g.Key}={g.Count()}")));
+            var enabled=mask.RigOrdinals.Select(x=>(uint)x+1).ToHashSet();if(mask.SelectorZeroEligible)enabled.Add(0);
+            foreach(var row in projection.Tracks)
+            {
+                var match=target.Rows.SingleOrDefault(x=>x.Key==row.Key);
+                var expected=match is null?NativeSecondaryAnimationProjection.TrackStatus.Absent:enabled.Contains(match.PrimarySelector)?NativeSecondaryAnimationProjection.TrackStatus.Eligible:NativeSecondaryAnimationProjection.TrackStatus.MaskExcluded;
+                if(row.Status!=expected||row.ScalarOrdinal!=match?.ScalarOrdinal||row.PrimarySelector!=match?.PrimarySelector)throw new Exception("Secondary target direct owner-mask join differs.");
+            }
+            foreach(float seconds in new[]{0f,scalar.Timing.Duration*.5f,scalar.Timing.Duration})
+            {
+                var values=NativeSecondaryAnimationProjection.Sample(projection,target,rig,clip,mask,seconds,rev,token)??throw new Exception("Exact secondary target sample unavailable.");
+                if(values.Count!=target.StoredScalarCount)throw new Exception("Target scalar count changed.");
+                foreach(var row in target.Rows)
+                {
+                    var matching=projection.Tracks.SingleOrDefault(x=>x.ScalarOrdinal==row.ScalarOrdinal&&x.Status==NativeSecondaryAnimationProjection.TrackStatus.Eligible);
+                    float expected=matching is null?row.StoredDefault:scalar.Sample(seconds,matching.SourceTrack);
+                    if(values[row.ScalarOrdinal]!=expected)throw new Exception("Independent target default/source scalar comparison differs.");
+                    targetSamples++;
+                }
+            }
+            if(NativeSecondaryAnimationProjection.Sample(projection,target,rig,clip,mask,0,rev with{PhysicalSourceStamp="stale"},token) is not null||
+               NativeSecondaryAnimationProjection.Sample(projection with{Tracks=projection.Tracks.Select((r,i)=>i==0?r with{ScalarOrdinal=ushort.MaxValue}:r).ToArray()},target,rig,clip,mask,0,rev,token) is not null||
+               NativeSecondaryAnimationProjection.Project(target,rig with{NodeArrayIdentity=new(source.IndexContentId,1)},clip,mask,rev,token) is not null)
+                throw new Exception("Stale/malformed/foreign scalar projection accepted.");
+        }
+        using var stopped=new CancellationTokenSource();stopped.Cancel();try{NativeSecondaryAnimationProjection.Project(target,rig,clip,full,rev,stopped.Token);throw new Exception("Scalar cancellation ignored");}catch(OperationCanceledException){}
+        lease.EnsureUnchanged();clip.EnsureUnchanged();
+        Console.WriteLine($"PASS all source frame scalar samples={compared}, changing tracks={changed}, target/default/owner mask comparisons={targetSamples}; independent scalar buffer only, no render.");
+    }
+    if(scalarBudget.UsedBytes!=0)throw new Exception("Exact secondary clip/rig ledger leak.");Console.WriteLine($"PASS same exact scalar source+rig, bounded reads={read:N0}, ledger=0.");exit=0;return;
+   }
    if(args.Length==2&&args[1]=="--compact-key-proof")
    {
     using var cancel=new CancellationTokenSource(TimeSpan.FromSeconds(60));var token=cancel.Token;
@@ -399,6 +482,88 @@ class Program
         throw new Exception("Sparse compact exact mask/bound outcome mismatch.");
     using(var sparseCancel=new CancellationTokenSource()){sparseCancel.Cancel();try{NativeAnimationRigBinding.DiagnoseSparseCompactEligibility(compactAudit,sparseKeys,sparseMask,3,sparseCancel.Token);throw new Exception("Sparse cancellation ignored");}catch(OperationCanceledException){}}
     Console.WriteLine("PASS sparse native compact statuses: owner, normal, special, absent, mask excluded, outside stored bound, malformed and cancel.");
+    // Synthetic wide stream: one constant TRS, one dynamic scalar and one constant scalar,
+    // two anchor windows. Independent expected native metadata offsets and values.
+    (AnimationDataDocument Doc,byte[] Stream) ScalarFixture(bool badOffset=false,bool badScalar=false,bool duplicate=false,bool primaryDynamic=false,bool badIndex=false,bool badConstant=false)
+    {
+        const int vAt=2056,vecStart=vAt+4;var encoded=new byte[vecStart+96];var stream=new byte[128];
+        void U(byte[] b,int off,uint value)=>BinaryPrimitives.WriteUInt32LittleEndian(b.AsSpan(off),value);
+        void F(byte[] b,int off,float value)=>BinaryPrimitives.WriteSingleLittleEndian(b.AsSpan(off),value);
+        encoded[0]=(byte)(primaryDynamic?0x11:0x10);encoded[1]=0x11;encoded[2]=0x10;U(encoded,3,3);encoded[7]=0;
+        F(encoded,8+4,-1);F(encoded,1032+4,1);U(encoded,vAt,6);
+        F(encoded,vecStart+12,1);for(int n=0;n<4;n++){F(encoded,vecStart+32+n*4,1);if(primaryDynamic)F(encoded,vecStart+16+n*4,1);}
+        U(encoded,vecStart+48,(uint)(primaryDynamic?12:0)+(badOffset?1u:0u));
+        U(encoded,vecStart+52,primaryDynamic?3u:0u);U(encoded,vecStart+56,primaryDynamic?3u:0u);
+        F(encoded,vecStart+80,badConstant?float.NaN:.25f);
+        if(primaryDynamic)
+        {
+            for(int i=0;i<4;i++){stream[i]=1;stream[28+i]=1;}
+            F(stream,4,10);F(stream,8,20);F(stream,12,30);F(stream,16,badScalar?float.NaN:2);
+            stream[20]=0;stream[21]=128;stream[22]=255;stream[23]=0;
+            stream[24]=255;stream[25]=0;stream[26]=128;stream[27]=255;
+            F(stream,32,40);F(stream,36,50);F(stream,40,60);F(stream,44,4);
+            stream[48]=128;stream[49]=255;stream[50]=0;stream[51]=128;
+        }
+        else
+        {
+            stream[0]=1;F(stream,4,badScalar?float.NaN:2);stream[8]=0;stream[9]=255;
+            stream[10]=1;F(stream,14,4);stream[18]=128;
+        }
+        AnimationScalarRow Row(int i,uint key,ushort index)=>new(i,0,[new(0,4,key),new(4,2,0),new(6,2,index)]);
+        AnimationScalarTable[] tables=[new("0x40",0,0,1,8,[Row(0,1,0)]),new("0x400+0x40",0,0,2,8,[Row(0,10,4),Row(1,duplicate?10u:20u,(ushort)(badIndex?7:5))])];
+        AnimationDataBlock[] blocks=[new("0x2",0,3,[]),new("U32",3,4,[]),new("U8",7,1,[]),new("1024-A",8,1024,[]),new("1024-B",1032,1024,[]),new("0x200",vAt,100,[])];
+        var layout=new AnimationVersion14Layout(2,1,1,0xE42,5,1,BitConverter.SingleToUInt32Bits(1f/30f),2,tables,0,0){PostTableBlocks=blocks};
+        return (new AnimationDataDocument([new("ANIMDATA",14,0,0,(uint)encoded.Length,encoded)],[],encoded){Version14Layout=layout},stream);
+    }
+    var scalarFixtureBudget=new AssetMemoryBudget(16L*1024*1024);var sf=ScalarFixture();
+    AnimationTransformSample primaryControl;
+    using(var decoded=AnimationWideSamples.Read(sf.Doc,sf.Stream,scalarFixtureBudget.Reserve))
+    {
+        primaryControl=decoded.RawSample(0,0);var scalar=decoded.Secondary;
+        if(scalar is null||decoded.SecondaryDiagnostic is not null||scalar.Tracks.Count!=2||
+           scalar.RawSample(0,0)!=2||scalar.RawSample(1,0)!=1||scalar.RawSample(2,0)!=3||scalar.RawSample(3,0)!=4||
+           scalar.RawSample(4,0)!=4+(128/255f*2-1)||Enumerable.Range(0,5).Any(i=>scalar.RawSample(i,1)!=.25f)||
+           scalar.Sample(2.5f/30f,0)!=3.5f)throw new Exception("Synthetic native scalar anchor/delta/constant/window comparison failed.");
+    }
+    foreach(var malformed in new[]{ScalarFixture(badOffset:true),ScalarFixture(badScalar:true),ScalarFixture(duplicate:true),ScalarFixture(badIndex:true),ScalarFixture(badConstant:true)})
+    {
+        using var decoded=AnimationWideSamples.Read(malformed.Doc,malformed.Stream,scalarFixtureBudget.Reserve);
+        if(decoded.Secondary is not null||string.IsNullOrWhiteSpace(decoded.SecondaryDiagnostic)||decoded.RawSample(0,0)!=primaryControl)
+            throw new Exception("Malformed optional scalar data poisoned or promoted unchanged primary decode.");
+    }
+    using(var decoded=AnimationWideSamples.Read(sf.Doc,sf.Stream,(n,c)=>c=="secondary animation scalar samples"?throw new Deviant.Core.ArchiveException("AssetMemoryLimit","test optional cap"):scalarFixtureBudget.Reserve(n,c)))
+    {if(decoded.Secondary is not null||decoded.SecondaryDiagnostic!="SecondaryScalarMemoryLimit"||decoded.RawSample(0,0)!=primaryControl)throw new Exception("Optional scalar memory refusal changed primary output.");}
+    // Dynamic primary TRS regression: compare all five actual primary frames when
+    // optional secondary decoding succeeds, declines, or encounters malformed bytes.
+    var dynamicScalarFixture=ScalarFixture(primaryDynamic:true);
+    AnimationTransformSample[] dynamicPrimary;
+    using(var decoded=AnimationWideSamples.Read(dynamicScalarFixture.Doc,dynamicScalarFixture.Stream,scalarFixtureBudget.Reserve))
+    {
+        if(decoded.Secondary is not {} ds||ds.RawSample(4,0)!=4+(128/255f*2-1))throw new Exception("Mixed dynamic primary/secondary scalar decode failed.");
+        dynamicPrimary=Enumerable.Range(0,5).Select(i=>decoded.RawSample(i,0)).ToArray();
+        if(dynamicPrimary[0].Translation!=new System.Numerics.Vector4(10,20,30,0)||
+           dynamicPrimary[1].Translation.X!=9||dynamicPrimary[1].Translation.Z!=31||
+           dynamicPrimary[3].Translation!=new System.Numerics.Vector4(40,50,60,0))
+            throw new Exception("Primary dynamic anchor/delta values changed.");
+    }
+    foreach(var variant in new[]{ScalarFixture(primaryDynamic:true,badOffset:true),ScalarFixture(primaryDynamic:true,badScalar:true),ScalarFixture(primaryDynamic:true,badIndex:true)})
+    {
+        using var decoded=AnimationWideSamples.Read(variant.Doc,variant.Stream,scalarFixtureBudget.Reserve);
+        if(decoded.Secondary is not null||!Enumerable.Range(0,5).Select(i=>decoded.RawSample(i,0)).SequenceEqual(dynamicPrimary))throw new Exception("Malformed optional scalar changed dynamic primary frames.");
+    }
+    using(var decoded=AnimationWideSamples.Read(dynamicScalarFixture.Doc,dynamicScalarFixture.Stream,(n,c)=>c=="secondary animation scalar samples"?throw new Deviant.Core.ArchiveException("AssetMemoryLimit","test optional cap"):scalarFixtureBudget.Reserve(n,c)))
+    {if(decoded.Secondary is not null||!Enumerable.Range(0,5).Select(i=>decoded.RawSample(i,0)).SequenceEqual(dynamicPrimary))throw new Exception("Optional scalar budget refusal changed dynamic primary frames.");}
+    if(scalarFixtureBudget.UsedBytes!=0)throw new Exception("Synthetic scalar budget leak.");
+    NativeSecondaryAnimationProjection.TargetRow[] targetRows=[new(10,1,0,0,.3f,0,0,0),new(20,0,1,2,.5f,0,0,0)];
+    var targetMask=new CinematicIntervalSweep.MaskEligibility([1],false);
+    var td=NativeSecondaryAnimationProjection.Diagnose(2,2,targetRows,[10,15,20],targetMask);
+    if(td is null||td[0] is not {ScalarOrdinal:1,PrimarySelector:0,Status:NativeSecondaryAnimationProjection.TrackStatus.MaskExcluded}||
+       td[1].Status!=NativeSecondaryAnimationProjection.TrackStatus.Absent||td[2] is not {ScalarOrdinal:0,PrimarySelector:2,Status:NativeSecondaryAnimationProjection.TrackStatus.Eligible}||
+       NativeSecondaryAnimationProjection.Diagnose(2,2,[targetRows[0],targetRows[1] with{ScalarOrdinal=1}],[10],targetMask) is not null||
+       NativeSecondaryAnimationProjection.Diagnose(2,2,[targetRows[0],targetRows[1] with{PrimarySelector=3}],[10],targetMask) is not null||
+       NativeSecondaryAnimationProjection.Diagnose(2,2,targetRows,[10,10],targetMask) is not null||
+       NativeSecondaryAnimationProjection.Diagnose(2,2,targetRows,[10],new([2],true)) is not null)throw new Exception("Exact independent secondary target/mask controls failed.");
+    Console.WriteLine("PASS synthetic scalar anchor/delta/constant/cross-window, optional malformed/overbudget preserves primary, exact zero-based target/owner mask, duplicate/bounds refusal.");
     var profiled=CinematicIntervalSweep.Plan([new CinematicIntervalSweep.Action(1,1,0,5){Playback=p},new CinematicIntervalSweep.Action(2,1,1,3){Playback=p with{LayerName=new("StoredB",7)}}],0,5);
     if(profiled.Single(i=>i.Start==1&&i.End==3) is not {} profileOverlap||profileOverlap.UniqueActions.ContainsKey(1)||profileOverlap.OverlapReasons[1]!=CinematicIntervalSweep.OverlapKind.DifferentNamedLayers||
        !CinematicIntervalSweep.DescribeOverlap(profileOverlap.OverlapReasons[1]).Contains("unverified"))throw new Exception("Stored overlap must remain unresolved");
