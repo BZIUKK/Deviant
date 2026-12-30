@@ -4,6 +4,8 @@ using System.Windows.Threading;
 using Deviant.Assets;
 using Deviant.Browser;
 using Deviant.Core;
+using CompatibilityKey=Deviant.Browser.CinematicOverlapQualification.ExactOccurrenceKey;
+using CompatibilityOutcome=Deviant.Browser.CinematicOverlapQualification.Qualification;
 
 namespace Deviant.Desktop;
 
@@ -12,7 +14,7 @@ public partial class CinematicAnimationLibraryView
     public const int CutscenePageSize=128;
     public sealed record CutsceneChoice(CinematicCutsceneEntry Entry,int Version,int Versions,CinematicSequenceOpportunity? Opportunity=null,CinematicOverlapCensus.ListCandidate? Combined=null,CheckedOverlap? Checked=null)
     {
-        public string DisplayLabel=>$"{Entry.DisplayName}{(Versions>1?$" · version {Version}":"")} · {Entry.QualifiedActions}/{Entry.DeclaredActions} actions ({(Entry.Complete?"complete":"partial")})"+(Opportunity is {} candidate?$" | {Math.Min(candidate.MaximumRoles,3)} actor candidates, {candidate.OverlapSeconds:0.##} s overlap":"")+(Combined is {} combined?$" | {combined.SingleStoredRoleLabel??$"{combined.Roles} stored {(combined.Roles==1?"role":"roles")}"}, {combined.ActorSeconds:0.##} s of potential actor animation (unverified)":"")+(Checked is {} checkedOverlap?$" | {checkedOverlap.Sampled} sampled compatible, {checkedOverlap.Refused} refused":"");
+        public string DisplayLabel=>$"{Entry.DisplayName}{(Versions>1?$" · version {Version}":"")} · {Entry.QualifiedActions}/{Entry.DeclaredActions} actions ({(Entry.Complete?"complete":"partial")})"+(Opportunity is {} candidate?$" | {Math.Min(candidate.MaximumRoles,3)} actor candidates, {candidate.OverlapSeconds:0.##} s overlap":"")+(Combined is {} combined?$" | {combined.SingleStoredRoleLabel??$"{combined.Roles} stored {(combined.Roles==1?"role":"roles")}"}, {combined.ActorSeconds:0.##} s of potential actor animation (unverified)":"")+(Checked is {} checkedOverlap?$" | {checkedOverlap.Sampled} sampled compatible, {checkedOverlap.Refused} refused"+(checkedOverlap.Retryable>0?$", {checkedOverlap.Retryable} budget-deferred":""):"");
     }
     public sealed record CutsceneActionChoice(CinematicActionReference Action,int Occurrence)
     {
@@ -37,9 +39,9 @@ public partial class CinematicAnimationLibraryView
     {
         combinedRankCache?.Reservation.Dispose();combinedRankCache=null;
     }
-    public sealed record CheckedOverlap(int Sampled,int Refused);
+    public sealed record CheckedOverlap(int Sampled,int Refused,int Retryable=0);
     private sealed record CombinedCheckResults(MovieCinematicBulkIndex Cinematic,CinematicRegistryRoleIndex Registry,CinematicRigCompatibilityIndex Compatibility,
-        string Query,IReadOnlyDictionary<(ResourceIdentity Script,int Start,int End,string Sha),CheckedOverlap> Lists,AssetMemoryBudget.Reservation Reservation);
+        string Query,IReadOnlyDictionary<CompatibilityKey,CompatibilityOutcome> Receipts,int CandidateSpans,IReadOnlyDictionary<(ResourceIdentity Script,int Start,int End,string Sha),CheckedOverlap> Lists,AssetMemoryBudget.Reservation Reservation);
     private CombinedCheckResults? combinedChecks;
     private CancellationTokenSource? combinedCheckOperation;
     private void ClearCombinedChecks()
@@ -62,7 +64,10 @@ public partial class CinematicAnimationLibraryView
         if(CheckCombinedCompatibility is null)return;
         bool shown=IsCutsceneFirst&&PotentialCombinedAnimations?.IsChecked==true&&ActorPreviewCandidates?.IsChecked!=true;
         CheckCombinedCompatibility.Visibility=shown?Visibility.Visible:Visibility.Collapsed;
-        CheckCombinedCompatibility.IsEnabled=shown&&operation is null&&CurrentCutsceneSources()&&!cutsceneSearchPending&&cutscenePage.Any(r=>r.Combined is not null);
+        CheckCombinedCompatibility.Content=combinedChecks is null?"Check compatibility":"Check more";
+        bool pending=combinedChecks is not {} state||state.Receipts.Values.Count(CinematicOverlapQualification.Settled)<state.CandidateSpans&&
+            (state.Receipts.Count<CinematicOverlapQualification.MaximumRetainedOccurrences||state.CandidateSpans<=state.Receipts.Count);
+        CheckCombinedCompatibility.IsEnabled=shown&&pending&&operation is null&&CurrentCutsceneSources()&&!cutsceneSearchPending&&cutscenePage.Any(r=>r.Combined is not null);
     }
     private async void CheckCombinedCompatibility_Click(object sender,RoutedEventArgs e)=>await CheckCombinedCompatibilityAsync();
     public async Task CheckCombinedCompatibilityAsync(CancellationToken token=default,string? expectedManifestDigest=null)
@@ -70,8 +75,9 @@ public partial class CinematicAnimationLibraryView
         if(operation is not null||CheckCombinedCompatibility?.IsEnabled!=true||!CurrentCutsceneSources()||research is not {} owner||owner.LibrarySnapshot is not {} source||
             projectedCinematic is not {} cinematic||projectedRegistry is not {} registry||projectedCompatibility is not {} compatibility||budget is not {} memory)return;
         string term=CutsceneSearch.Text.Trim();var cached=combinedRankCache;long current=generation;
-        bool hadReceipts=combinedChecks is not null;ClearCombinedChecks();
-        if(hadReceipts)RefreshCutsceneList((CutsceneList.SelectedItem as CutsceneChoice)?.Entry);
+        var prior=CurrentCombinedChecks(term)?combinedChecks:null;
+        if(prior is null&&combinedChecks is not null){ClearCombinedChecks();RefreshCutsceneList((CutsceneList.SelectedItem as CutsceneChoice)?.Entry);}
+        IReadOnlyDictionary<CompatibilityKey,CompatibilityOutcome> receipts=prior?.Receipts??new Dictionary<CompatibilityKey,CompatibilityOutcome>();
         using var own=CancellationTokenSource.CreateLinkedTokenSource(token);operation=combinedCheckOperation=own;UpdateButtons();
         LibraryStatus.Text="Preparing a bounded compatibility check for the current search.";
         bool Current()=>current==generation&&ReferenceEquals(operation,own)&&ReferenceEquals(combinedCheckOperation,own)&&ReferenceEquals(research,owner)&&ReferenceEquals(owner.LibrarySnapshot,source)&&
@@ -84,20 +90,22 @@ public partial class CinematicAnimationLibraryView
             var result=await Task.Run(async()=>
             {
                 own.Token.ThrowIfCancellationRequested();
-                CinematicOverlapCensus.Result census;
-                if(cached is not null&&ReferenceEquals(cached.Cinematic,cinematic)&&ReferenceEquals(cached.Registry,registry)&&ReferenceEquals(cached.Compatibility,compatibility)&&StringComparer.OrdinalIgnoreCase.Equals(cached.Query,term))census=cached.Result;
-                else
-                {
-                    using var scratch=memory.Reserve(checked(4096L+cinematic.Cutscenes.Count*160L),"compatibility query scratch");
-                    var matched=cinematic.Cutscenes.Where(e=>term.Length==0||e.StoredName?.Contains(term,StringComparison.OrdinalIgnoreCase)==true||e.DisplayName.Contains(term,StringComparison.OrdinalIgnoreCase)).OrderBy(e=>e.DisplayName,StringComparer.OrdinalIgnoreCase).ThenBy(e=>e.Script.Ordinal).ThenBy(e=>e.ListStart).ToArray();
-                    census=CinematicOverlapCensus.Analyze(matched,a=>CinematicOverlapCensus.FromRetained(a,registry,compatibility),memory,own.Token);
-                }
+                var reused=cached is not null&&ReferenceEquals(cached.Cinematic,cinematic)&&ReferenceEquals(cached.Registry,registry)&&ReferenceEquals(cached.Compatibility,compatibility)&&StringComparer.OrdinalIgnoreCase.Equals(cached.Query,term);
+                using var scratch=reused?null:memory.Reserve(checked(4096L+cinematic.Cutscenes.Count*160L),"compatibility query scratch");
+                var matched=reused?cached!.Alphabetic:cinematic.Cutscenes.Where(e=>term.Length==0||e.StoredName?.Contains(term,StringComparison.OrdinalIgnoreCase)==true||e.DisplayName.Contains(term,StringComparison.OrdinalIgnoreCase)).OrderBy(e=>e.DisplayName,StringComparer.OrdinalIgnoreCase).ThenBy(e=>e.Script.Ordinal).ThenBy(e=>e.ListStart).ToArray();
+                // First batch retains existing cached ranking; subsequent batches rank the complete
+                // retained metadata, excluding exact prior attempts and retrying deferred outcomes only
+                // once fresh eligibility is exhausted.
+                var next=receipts.Count==0&&reused?new CinematicOverlapQualification.ContinuationRank(cached!.Result,false,CinematicOverlapQualification.MaximumOccurrences):
+                    CinematicOverlapQualification.RankContinuation(matched,a=>CinematicOverlapCensus.FromRetained(a,registry,compatibility),receipts,memory,own.Token);
+                var census=next.Census;int maximumOccurrences=next.MaximumOccurrences;
+                int candidateSpans=census.Spans[CinematicOverlapCensus.Outcome.ExactMetadataCandidate];                if(maximumOccurrences<=0||census.Ranked.Count==0)return (Batch:(CinematicOverlapQualification.BatchResult?)null,GroupCount:0,CandidateSpans:candidateSpans,EligibleSpans:census.RankedEligibleSpans);
                 long allowance=CinematicOverlapQualification.ResourceAllowanceForIndex(source.IndexStamp);
-                var manifest=CinematicOverlapQualification.BuildManifest(source,cinematic,registry,compatibility,census,memory,own.Token,allowance);
+                var manifest=CinematicOverlapQualification.BuildManifest(source,cinematic,registry,compatibility,census,memory,own.Token,allowance,maximumOccurrences);
                 string digest=CinematicOverlapQualification.Digest(manifest);
                 if(expectedManifestDigest is not null&&digest!=expectedManifestDigest)throw new ArchiveException("SourceChanged","Reviewed compatibility batch changed.");
                 var indexed=CinematicOverlapQualification.ChargeIndexVerification(manifest,source.IndexStamp,digest,source.IndexStamp.Length);
-                if(indexed.Groups.Count==0)return (Batch:(CinematicOverlapQualification.BatchResult?)null,Planned:0,GroupCount:0);
+                if(indexed.Groups.Count==0)return (Batch:(CinematicOverlapQualification.BatchResult?)null,GroupCount:0,CandidateSpans:candidateSpans,EligibleSpans:census.RankedEligibleSpans);
                 var guard=new CinematicOverlapQualification.RequestGuard(indexed.RequestedBytes);
                 using var admission=AssetLoadDiagnostics.UseAdditionalArchiveReadAdmission(guard.Admit);
                 int started=0;
@@ -107,27 +115,46 @@ public partial class CinematicAnimationLibraryView
                     guard.Begin(group);int number=++started;
                     Dispatcher.BeginInvoke(DispatcherPriority.Background,new Action(()=>{if(Current())LibraryStatus.Text=$"Checking compatibility: rig {number} of {indexed.Groups.Count}. Sampled reference-local motion only.";}));
                 }
-                var batch=await CinematicOverlapQualification.QualifyAsync(source,cinematic,registry,compatibility,census,digest,source.IndexStamp.Length,memory,Progress,own.Token,allowance).ConfigureAwait(false);
+                var batch=await CinematicOverlapQualification.QualifyAsync(source,cinematic,registry,compatibility,census,digest,source.IndexStamp.Length,memory,Progress,own.Token,allowance,maximumOccurrences).ConfigureAwait(false);
                 if(guard.Active)throw new InvalidOperationException("Compatibility group was not released.");
-                return (Batch:(CinematicOverlapQualification.BatchResult?)batch,Planned:manifest.Groups.Sum(g=>g.Occurrences.Count),GroupCount:indexed.Groups.Count);
+                return (Batch:(CinematicOverlapQualification.BatchResult?)batch,GroupCount:indexed.Groups.Count,CandidateSpans:candidateSpans,EligibleSpans:census.RankedEligibleSpans);
             });
             if(!Current())return;
             cinematic.EnsureCurrent(source);registry.EnsureCurrent(source);
-            if(result.Batch is not {} batch){LibraryStatus.Text="No bounded exact compatibility batch fits this search and available source scope.";return;}
-            var outcomes=batch.Groups.SelectMany(g=>g.Occurrences).ToArray();
-            int sampled=outcomes.Count(r=>r.Outcome==CinematicOverlapQualification.Qualification.SampledReferenceLocal);
-            int refused=outcomes.Length-sampled;
-            var checkedLists=outcomes.GroupBy(r=>(r.Occurrence.Script,r.Occurrence.ListStart,r.Occurrence.ListEnd,r.Occurrence.ListSha256))
-                .ToDictionary(g=>g.Key,g=>new CheckedOverlap(g.Count(r=>r.Outcome==CinematicOverlapQualification.Qualification.SampledReferenceLocal),g.Count(r=>r.Outcome!=CinematicOverlapQualification.Qualification.SampledReferenceLocal)));
-            string summary=$"{sampled:N0} overlaps sampled compatible, {refused:N0} refused, across {batch.Groups.Count:N0}/{result.GroupCount:N0} planned rigs."+ (batch.DeferredOccurrences>0?$" {batch.DeferredOccurrences:N0} planned overlaps not checked.":"")+
-                " Three reference-local samples per occurrence; other candidates, rendering and complete playback are not verified."+ (batch.Cancelled?" Check cancelled.":"");
-            var held=memory.Reserve(checked(4096L+checkedLists.Count*512L),"cutscene compatibility receipts");
-            combinedChecks=new(cinematic,registry,compatibility,term,checkedLists,held);
+            if(result.Batch is not {} batch)
+            {
+                int uncheckedCount=Math.Max(0,result.CandidateSpans-receipts.Values.Count(CinematicOverlapQualification.Settled));
+                LibraryStatus.Text=uncheckedCount==0?"All retained metadata candidates in this search have been sampled or refused. Rendering and complete playback are not verified.":
+                    $"No bounded exact compatibility batch fits the remaining scope ({uncheckedCount:N0} untested or deferred). Narrow the search or retry when resources are available.";
+                return;
+            }
+            var merged=CinematicOverlapQualification.MergeReceipts(receipts,batch,cinematic.Revision);
+            if(merged.Count==0){LibraryStatus.Text="Compatibility check cancelled before a batch was settled.";return;}
+            int sampled=merged.Values.Count(q=>q==CompatibilityOutcome.SampledReferenceLocal),refused=merged.Values.Count(q=>CinematicOverlapQualification.Settled(q)&&q!=CompatibilityOutcome.SampledReferenceLocal),retryable=merged.Values.Count(q=>q==CompatibilityOutcome.BudgetRefused);
+            int remaining=Math.Max(0,result.CandidateSpans-sampled-refused);
+            var checkedLists=merged.GroupBy(r=>(r.Key.Script,r.Key.ListStart,r.Key.ListEnd,r.Key.ListSha256))
+                .ToDictionary(g=>g.Key,g=>new CheckedOverlap(g.Count(r=>r.Value==CompatibilityOutcome.SampledReferenceLocal),g.Count(r=>CinematicOverlapQualification.Settled(r.Value)&&r.Value!=CompatibilityOutcome.SampledReferenceLocal),g.Count(r=>r.Value==CompatibilityOutcome.BudgetRefused)));
+            string summary=$"{sampled:N0} overlaps sampled compatible, {refused:N0} refused, across {batch.Groups.Count:N0}/{result.GroupCount:N0} planned rigs in the last batch."+ (remaining>0?$" {remaining:N0} retained metadata candidates unchecked{(retryable>0?$" ({retryable:N0} budget-deferred)":"")}.":" All retained candidate spans in this search checked.")+
+                " Three reference-local samples per compatible occurrence; other candidates, rendering and complete playback are not verified."+ (batch.Cancelled?" Check cancelled.":"")+
+                (merged.Count>=CinematicOverlapQualification.MaximumRetainedOccurrences&&remaining>0?" Retained receipt limit reached; narrow the search.":"");
+            var held=prior?.Reservation??memory.Reserve(CinematicOverlapQualification.ContinuationReceiptBytes,"cutscene compatibility receipts");
+            combinedChecks=new(cinematic,registry,compatibility,term,merged,result.CandidateSpans,checkedLists,held);
             LibraryStatus.Text=summary;
             var selected=(CutsceneList.SelectedItem as CutsceneChoice)?.Entry;RefreshCutsceneList(selected);
         }
-        catch(OperationCanceledException){if(Current())LibraryStatus.Text="Compatibility check cancelled before a batch was settled.";}
-        catch(Exception error){if(Current())LibraryStatus.Text="Compatibility check unavailable: "+error.Message;}
+        catch(OperationCanceledException){if(Current())LibraryStatus.Text="Compatibility check cancelled before a new batch was settled. Previous results retained.";}
+        catch(ArchiveException error)when(error.Code=="SourceChanged")
+        {
+            if(Current())
+            {
+                // A reviewed plan mismatch is not a changed physical source. Preserve prior results
+                // on a failed new plan but never leave stale source receipts on screen.
+                bool stillCurrent=true;
+                try{cinematic.EnsureCurrent(source);registry.EnsureCurrent(source);}catch(ArchiveException ex)when(ex.Code=="SourceChanged"){stillCurrent=false;}catch(ObjectDisposedException){stillCurrent=false;}
+                if(!stillCurrent){ClearCombinedChecks();RefreshCutsceneList();}
+                LibraryStatus.Text="Compatibility check unavailable: "+error.Message;
+            }
+        }        catch(Exception error){if(Current())LibraryStatus.Text="Compatibility check unavailable: "+error.Message;}
         finally{if(ReferenceEquals(combinedCheckOperation,own))combinedCheckOperation=null;if(ReferenceEquals(operation,own))operation=null;UpdateButtons();}
     }
     private int cutscenePageIndex,cutsceneResultCount,cutsceneActionPageIndex,cutsceneActionCount;

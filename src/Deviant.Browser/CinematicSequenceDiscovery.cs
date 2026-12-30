@@ -77,7 +77,7 @@ public static class CinematicOverlapCensus
     /// <summary>One exact stored list, aggregated only from potential same-role pair spans.</summary>
     public sealed record ListCandidate(CinematicCutsceneEntry Entry,int Roles,int Actions,int Spans,double ActorSeconds,string? SingleStoredRoleLabel);
     public sealed record Result(int Lists,int CompleteLists,int KnownNoPairLists,int MissingActivityLists,int BoundedOmissions,int AnalyzedLists,int CandidateLists,int CandidateRoles,int CandidateActions,int DistinctObjects,int MultiCandidateRoleLists,int UnknownRoleIntervals,IReadOnlyDictionary<Outcome,int> Spans,IReadOnlyDictionary<Outcome,double> RoleSeconds,IReadOnlyList<Candidate> Ranked)
-    {public IReadOnlyList<ListCandidate> RankedLists {get;init;}=[];}
+    {public IReadOnlyList<ListCandidate> RankedLists {get;init;}=[];public int RankedEligibleSpans {get;init;}}
     public static Profile ClassifyProfile(Deviant.Formats.Narrative.MovieAnimationPlaybackProfile? profile)
     {
         if(profile is not {MetadataQualified:true})return Profile.Unknown;
@@ -91,11 +91,11 @@ public static class CinematicOverlapCensus
             evidence.Status is not (CinematicRigKeyStatus.PrimaryKeysMatch or CinematicRigKeyStatus.MissingOrAmbiguousRigKeys)||role.Model!.Catalog!=evidence.Pair.Catalog||role.Model.Container!=evidence.Pair.Container||evidence.Pair.Clip!=row.Clip||row.AuxiliaryGraph is not null)return null;
         return new(guid,evidence.Pair.Catalog,evidence.Pair.Container,skeleton,nodes,AuthoredCinematicClipRequest.CanAttempt(role,evidence));
     }
-    public static Result Analyze(IReadOnlyList<CinematicCutsceneEntry> entries,Func<CinematicActionReference,Binding?> bind,AssetMemoryBudget memory,CancellationToken token=default)
+    public static Result Analyze(IReadOnlyList<CinematicCutsceneEntry> entries,Func<CinematicActionReference,Binding?> bind,AssetMemoryBudget memory,CancellationToken token=default,Func<Candidate,bool>? rankEligible=null)
     {
         token.ThrowIfCancellationRequested();if(entries.Count>CinematicCutsceneCatalog.MaximumLists)throw new InvalidDataException("Cinematic overlap census list cap.");
         using var scratch=memory.Reserve(8L*1024*1024,"bounded retained same-role overlap census");
-        return AnalyzeCore(entries,bind,token);
+        return AnalyzeCore(entries,bind,token,rankEligible);
     }
     // One selected list uses the same exact census rules, independently bounded to 512 actions.
     public static CinematicActionReference? FindSingleActorAnchor(CinematicCutsceneEntry entry,Func<CinematicActionReference,Binding?> bind,CancellationToken token=default)
@@ -109,10 +109,10 @@ public static class CinematicOverlapCensus
             .Where(x=>bind(x.Row)?.StrictAnchor==true).GroupBy(x=>x.Row.Clip).Select(g=>(Row:g.OrderBy(x=>x.Row.ActionStart).First().Row,Seconds:g.Sum(x=>x.Seconds)))
             .OrderByDescending(x=>x.Seconds).ThenBy(x=>x.Row.ActionStart).FirstOrDefault().Row;
     }
-    private static Result AnalyzeCore(IReadOnlyList<CinematicCutsceneEntry> entries,Func<CinematicActionReference,Binding?> bind,CancellationToken token)
+    private static Result AnalyzeCore(IReadOnlyList<CinematicCutsceneEntry> entries,Func<CinematicActionReference,Binding?> bind,CancellationToken token,Func<Candidate,bool>? rankEligible=null)
     {
         var counts=Enum.GetValues<Outcome>().ToDictionary(x=>x,_=>0);var seconds=Enum.GetValues<Outcome>().ToDictionary(x=>x,_=>0d);
-        var ranked=new List<Candidate>();var rankedLists=new List<ListCandidate>();var objects=new HashSet<ulong>();int complete=0,noPair=0,missing=0,omissions=0,analyzed=0,candidateLists=0,candidateRoles=0,candidateActions=0,multi=0,unknownRoleIntervals=0;
+        var ranked=new List<Candidate>();var rankedLists=new List<ListCandidate>();var objects=new HashSet<ulong>();int complete=0,noPair=0,missing=0,omissions=0,analyzed=0,candidateLists=0,candidateRoles=0,candidateActions=0,multi=0,unknownRoleIntervals=0,rankedEligibleSpans=0;
         foreach(var entry in entries)
         {
             token.ThrowIfCancellationRequested();if(!entry.Complete){missing++;continue;}complete++;
@@ -157,7 +157,7 @@ public static class CinematicOverlapCensus
                         listSpans++;listSeconds+=interval.End-interval.Start;
                         if(listSpans==1)singleLabel=candidate.First.RoleName;
                         if(singleLabel!=candidate.First.RoleName||singleLabel!=candidate.Second.RoleName)labelAmbiguous=true;
-                        ranked.Add(candidate);if(ranked.Count>128){ranked.Sort(Compare);ranked.RemoveAt(ranked.Count-1);}
+                        if(rankEligible is null||rankEligible(candidate)){rankedEligibleSpans++;ranked.Add(candidate);if(ranked.Count>128){ranked.Sort(Compare);ranked.RemoveAt(ranked.Count-1);}}
                     }
                 }
             }
@@ -169,7 +169,7 @@ public static class CinematicOverlapCensus
                 if(rankedLists.Count>MaximumRankedLists){rankedLists.Sort(CompareList);rankedLists.RemoveAt(rankedLists.Count-1);}
             }
         }
-        ranked.Sort(Compare);rankedLists.Sort(CompareList);return new(entries.Count,complete,noPair,missing,omissions,analyzed,candidateLists,candidateRoles,candidateActions,objects.Count,multi,unknownRoleIntervals,counts,seconds,ranked.AsReadOnly()){RankedLists=rankedLists.AsReadOnly()};
+        ranked.Sort(Compare);rankedLists.Sort(CompareList);return new(entries.Count,complete,noPair,missing,omissions,analyzed,candidateLists,candidateRoles,candidateActions,objects.Count,multi,unknownRoleIntervals,counts,seconds,ranked.AsReadOnly()){RankedLists=rankedLists.AsReadOnly(),RankedEligibleSpans=rankedEligibleSpans};
     }
     private static int CompareList(ListCandidate a,ListCandidate b)
     {int c=b.ActorSeconds.CompareTo(a.ActorSeconds);if(c!=0)return c;c=a.Entry.Script.Ordinal.CompareTo(b.Entry.Script.Ordinal);return c!=0?c:a.Entry.ListStart.CompareTo(b.Entry.ListStart);}

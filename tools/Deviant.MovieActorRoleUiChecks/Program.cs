@@ -976,6 +976,23 @@ class Program
     if(refused.CandidateLists!=1||refused.Spans[CinematicOverlapCensus.Outcome.MissingOrAmbiguousBinding]==0||CinematicOverlapCensus.Analyze([pair],row=>Bind(row) is {} b?b with{StrictAnchor=false}:null,rankMemory).Spans[CinematicOverlapCensus.Outcome.NoStrictAnchor]!=1||CinematicOverlapCensus.Analyze([pair],_=>null,rankMemory).Spans[CinematicOverlapCensus.Outcome.MissingOrAmbiguousBinding]!=1)throw new Exception("Binding collision, missing or strict anchor counted as candidate.");
     var rankedCensus=CinematicOverlapCensus.Analyze(Enumerable.Range(0,140).Select(i=>pair with{ListStart=i}).ToArray(),Bind,rankMemory);
     if(rankedCensus.CandidateLists!=140||rankedCensus.Ranked.Count!=128||rankedCensus.Ranked[0].Entry.ListStart!=0||rankedCensus.Ranked[^1].Entry.ListStart!=127||rankMemory.UsedBytes!=0)throw new Exception("Census rank cap or ledger incorrect.");
+    {
+      var all=Enumerable.Range(0,140).Select(i=>pair with{ListStart=i}).ToArray();
+      var firstKeys=rankedCensus.Ranked.Select(CinematicOverlapQualification.KeyFor).ToArray();
+      var history=firstKeys.ToDictionary(x=>x,_=>CinematicOverlapQualification.Qualification.SampledReferenceLocal);
+      history[firstKeys[0]]=CinematicOverlapQualification.Qualification.BudgetRefused;
+      var next=CinematicOverlapQualification.RankContinuation(all,Bind,history,rankMemory);
+      if(next.RetryDeferred||next.Census.RankedEligibleSpans!=12||next.Census.Ranked.Count!=12||next.Census.Ranked[0].Entry.ListStart!=128||next.Census.Ranked[^1].Entry.ListStart!=139||next.Census.CandidateLists!=140||!next.Census.RankedLists.SequenceEqual(rankedCensus.RankedLists)||next.MaximumOccurrences!=16||rankMemory.UsedBytes!=0)throw new Exception("Fresh continuation stopped at top128, retried transient too early, or changed ordinary rank.");
+      foreach(var c in next.Census.Ranked)history.Add(CinematicOverlapQualification.KeyFor(c),CinematicOverlapQualification.Qualification.UnsupportedClip);
+      var retry=CinematicOverlapQualification.RankContinuation(all,Bind,history,rankMemory);
+      if(!retry.RetryDeferred||retry.Census.RankedEligibleSpans!=1||CinematicOverlapQualification.KeyFor(retry.Census.Ranked.Single())!=firstKeys[0]||retry.Census.CandidateLists!=140||rankMemory.UsedBytes!=0)throw new Exception("Deferred retry did not wait for fresh eligibility or lost exact identity.");
+      history[firstKeys[0]]=CinematicOverlapQualification.Qualification.SampledReferenceLocal;
+      var exhausted=CinematicOverlapQualification.RankContinuation(all,Bind,history,rankMemory);
+      if(exhausted.RetryDeferred||exhausted.Census.RankedEligibleSpans!=0||exhausted.Census.CandidateLists!=140)throw new Exception("Settled exact spans repeated or changed candidate totals.");
+      try{_=CinematicOverlapQualification.RankContinuation(all,Bind,history,rankMemory,new CancellationToken(true));throw new Exception("Continuation cancellation ignored.");}catch(OperationCanceledException){}
+      var key=firstKeys[0];if(!CinematicOverlapQualification.RankedForContinuation(key with{Start=key.Start+.001},history,false)||!CinematicOverlapQualification.RankedForContinuation(key with{First=key.First with{NativeId=key.First.NativeId+1}},history,false)||!CinematicOverlapQualification.RankedForContinuation(key with{Role=key.Role+1},history,false))throw new Exception("Exact occurrence identity collapsed distinct authored intervals/native IDs/roles.");
+      try{_=CinematicOverlapQualification.RankContinuation(all,Bind,new Dictionary<CinematicOverlapQualification.ExactOccurrenceKey,CinematicOverlapQualification.Qualification>{{key with{Revision=key.Revision with{PhysicalSourceStamp="foreign"}},CinematicOverlapQualification.Qualification.SampledReferenceLocal}},rankMemory);throw new Exception("Stale continuation source admitted.");}catch(Deviant.Core.ArchiveException e)when(e.Code=="SourceChanged"){}      Console.WriteLine("PASS fresh continuation beyond top128, unchanged default/list aggregates, exact identities and deferred-only retry after fresh exhaustion.");
+    }
     try{_=CinematicOverlapCensus.Analyze([pair],Bind,rankMemory,new CancellationToken(true));throw new Exception("Census cancellation ignored.");}catch(OperationCanceledException){}
     Console.WriteLine("PASS metadata-only same-role overlap census, exact binding/transition/unknown/multiplicity/half-open/rank and budget guards.");
     if(census.RankedLists.Count!=3||!census.RankedLists.Select(c=>c.Entry.ListStart).SequenceEqual(new[]{101,100,111})||!census.RankedLists.Select(c=>c.ActorSeconds).SequenceEqual(new[]{8d,6d,5d})||census.RankedLists[0].Roles!=2||census.RankedLists[0].Actions!=4||census.RankedLists[1].Roles!=1||census.RankedLists[1].Actions!=2||census.RankedLists[1].Spans!=1||census.RankedLists[1].SingleStoredRoleLabel is not null)throw new Exception("Distinct per-list combined candidate summaries lost exact role/span totals or ranked order.");
@@ -1004,6 +1021,24 @@ class Program
       if(invalid.Groups.Count!=0||invalid.RequestedBytes!=0)throw new Exception("Invalid bulk planning input admitted.");
       try{_=CinematicOverlapQualification.Plan([p1],1,0,rankMemory,new CancellationToken(true));throw new Exception("Bulk plan cancellation ignored.");}catch(OperationCanceledException){}
       using(var scarce=rankMemory.Reserve(15L*1024*1024,"planner pressure")){try{_=CinematicOverlapQualification.Plan([p1],1,0,rankMemory);throw new Exception("Bulk planning budget ignored.");}catch(Deviant.Core.ArchiveException e)when(e.Code=="AssetMemoryLimit"){}if(rankMemory.UsedBytes!=scarce.Bytes)throw new Exception("Bulk planning budget leaked.");}
+      {
+        var key=CinematicOverlapQualification.KeyFor(p1.Pair,p1.Occurrence);
+        var empty=new Dictionary<CinematicOverlapQualification.ExactOccurrenceKey,CinematicOverlapQualification.Qualification>();
+        CinematicOverlapQualification.BatchResult Batch(CinematicOverlapQualification.Candidate c,CinematicOverlapQualification.Qualification outcome)=>new("fixture",[new(c.Pair,[new(c.Occurrence,outcome,null)])],0,false);
+        var transient=CinematicOverlapQualification.MergeReceipts(empty,Batch(p1,CinematicOverlapQualification.Qualification.BudgetRefused),planRevision);
+        if(transient.Count!=1||CinematicOverlapQualification.Settled(transient[key])||CinematicOverlapQualification.RankedForContinuation(key,transient,false)||!CinematicOverlapQualification.RankedForContinuation(key,transient,true)||empty.Count!=0)throw new Exception("Budget refusal memoized as content or altered prior history.");
+        var qualified=CinematicOverlapQualification.MergeReceipts(transient,Batch(p1,CinematicOverlapQualification.Qualification.SampledReferenceLocal),planRevision);
+        var next=CinematicOverlapQualification.MergeReceipts(qualified,Batch(p2,CinematicOverlapQualification.Qualification.UnsupportedClip),planRevision);
+        if(next.Count!=2||qualified.Count!=1||next.Values.Count(CinematicOverlapQualification.Settled)!=2||CinematicOverlapQualification.KeyFor(p2.Pair,p2.Occurrence)==key)throw new Exception("Exact repeated pair occurrences collapsed or prior receipts mutated.");
+        void RefusedMerge(Action f){try{f();throw new Exception("Invalid continuation merge admitted.");}catch(InvalidDataException){}}
+        RefusedMerge(()=>CinematicOverlapQualification.MergeReceipts(next,Batch(p1,CinematicOverlapQualification.Qualification.BudgetRefused),planRevision));
+        RefusedMerge(()=>CinematicOverlapQualification.MergeReceipts(empty,new("fixture",[new(p1.Pair,[new(p1.Occurrence,CinematicOverlapQualification.Qualification.UnsupportedClip,null),new(p1.Occurrence,CinematicOverlapQualification.Qualification.UnsupportedClip,null)])],0,false),planRevision));
+        RefusedMerge(()=>CinematicOverlapQualification.MergeReceipts(empty,Batch(p1 with{Occurrence=p1.Occurrence with{Revision=planRevision with{PhysicalSourceStamp="foreign"}}},CinematicOverlapQualification.Qualification.UnsupportedClip),planRevision));
+        var full=Enumerable.Range(0,CinematicOverlapQualification.MaximumRetainedOccurrences).ToDictionary(i=>key with{ListStart=i+10000},_=>CinematicOverlapQualification.Qualification.SampledReferenceLocal);
+        RefusedMerge(()=>CinematicOverlapQualification.MergeReceipts(full,Batch(p1,CinematicOverlapQualification.Qualification.UnsupportedClip),planRevision));
+        if(CinematicOverlapQualification.Plan([p1,p2,p3,p4],4,0,rankMemory,maximumOccurrences:1).Groups.Sum(g=>g.Occurrences.Count)!=1||rankMemory.UsedBytes!=0)throw new Exception("Remaining receipt capacity not respected.");
+        Console.WriteLine("PASS bounded immutable receipt merge, transient retry, repeated pair exact occurrences, duplicate/foreign/cap refusal and remaining batch capacity.");
+      }
       var stamp=new Deviant.Core.FileStamp(true,"fixture",50,1,1,true);string approvedPlan=CinematicOverlapQualification.Digest(plan);
       var correctedPlan=CinematicOverlapQualification.ChargeIndexVerification(plan,stamp,approvedPlan,50);
       if(correctedPlan.RequestedBytes!=490||correctedPlan.IndexVerificationBytes!=50||correctedPlan.Groups[0].RequestedBytes!=160||CinematicOverlapQualification.Digest(plan)!=approvedPlan||correctedPlan.Groups[0].Shared!=plan.Groups[0].Shared)throw new Exception("Full index charge changed reviewed resources or miscounted bytes.");
@@ -1185,6 +1220,74 @@ class Program
     using(var canceled=new CancellationTokenSource()){canceled.Cancel();await library.FindAsync(canceled.Token);}
     if(library.ModelChoices.Count!=0||library.IsProcessing)throw new Exception("Cancelled library published rows.");
     await library.FindAsync();
+    if(args.Contains("--overlap-continuation-manifest-only")||args.Contains("--overlap-continuation-ui"))
+    {
+      var idx=view.ScriptRoles.CurrentCinematicIndex!;var reg=view.ScriptRoles.CurrentRegistryRoleIndex!;var cmp=view.ScriptRoles.CurrentRigCompatibilityIndex!;
+      long reads=0;bool permitSecond=false;using var guard=AssetLoadDiagnostics.UseArchiveReadAdmission((_,n)=>{if(!permitSecond||n<=0||n>418633256-reads)throw new CinematicOverlapQualification.ReadLimitException("Continuation source admission outside reviewed second batch or cap.");reads+=n;});
+      long before=budget.UsedBytes;var all=idx.Cutscenes.OrderBy(e=>e.DisplayName,StringComparer.OrdinalIgnoreCase).ThenBy(e=>e.Script.Ordinal).ThenBy(e=>e.ListStart).ToArray();
+      var first=CinematicOverlapCensus.Analyze(all,a=>CinematicOverlapCensus.FromRetained(a,reg,cmp),budget);
+      long allowance=CinematicOverlapQualification.ResourceAllowanceForIndex(snapshot.IndexStamp);
+      var previous=CinematicOverlapQualification.BuildManifest(snapshot,idx,reg,cmp,first,budget,maximumResourceRequestedBytes:allowance);
+      const string reviewed="d998ffb18d2f6a83eef7314d79af412adc5d6e4e7f85f12de9a7bb73805e7767";
+      if(CinematicOverlapQualification.Digest(previous)!=reviewed||previous.Groups.Count!=8||previous.Groups.Sum(g=>g.Occurrences.Count)!=12||first.RankedEligibleSpans!=496)throw new Exception("Original exact reviewed batch or scope changed.");
+      // Prior receipt is derived from the previously verified exact manifest (all12 sampled); no payload rerun.
+      var receipts=previous.Groups.SelectMany(g=>g.Occurrences.Select(o=>CinematicOverlapQualification.KeyFor(g.Pair,o))).ToDictionary(k=>k,_=>CinematicOverlapQualification.Qualification.SampledReferenceLocal);
+      var next=CinematicOverlapQualification.RankContinuation(all,a=>CinematicOverlapCensus.FromRetained(a,reg,cmp),receipts,budget);
+      if(next.RetryDeferred||next.Census.RankedEligibleSpans!=484||next.Census.Ranked.Count!=128||next.Census.CandidateLists!=172||!next.Census.RankedLists.SequenceEqual(first.RankedLists)||next.Census.Ranked.Any(c=>receipts.ContainsKey(CinematicOverlapQualification.KeyFor(c))))throw new Exception("Continuation ranking did not exclude exactly12 previously qualified spans / maintain original metadata rank.");
+      var manifest=CinematicOverlapQualification.BuildManifest(snapshot,idx,reg,cmp,next.Census,budget,maximumResourceRequestedBytes:allowance,maximumOccurrences:next.MaximumOccurrences);
+      string digest=CinematicOverlapQualification.Digest(manifest);var charged=CinematicOverlapQualification.ChargeIndexVerification(manifest,snapshot.IndexStamp,digest,snapshot.IndexStamp.Length);
+      var selected=manifest.Groups.SelectMany(g=>g.Occurrences.Select(o=>CinematicOverlapQualification.KeyFor(g.Pair,o))).ToArray();
+      if(selected.Length==0||selected.Length>16||selected.Distinct().Count()!=selected.Length||selected.Any(receipts.ContainsKey)||charged.RequestedBytes>512L*1024*1024||budget.UsedBytes!=before||reads!=0)throw new Exception("Continuation second manifest repeated settled span/read payload or exceeded cap.");
+      Console.WriteLine($"CONTINUATION eligible={next.Census.RankedEligibleSpans}/496, previously checked={receipts.Count}, groups={manifest.Groups.Count}, occurrences={selected.Length}, resource request={manifest.RequestedBytes}, total indexed={charged.RequestedBytes}, manifest SHA={digest}; zero post-index reads.");
+      Console.WriteLine("SECOND MANIFEST "+System.Text.Json.JsonSerializer.Serialize(manifest));
+      if(args.Contains("--overlap-continuation-ui"))
+      {
+        const string reviewedSecond="9dd34632e08e214774065b65af96583e16ff1126d554cd933d83cdde3ce74049";
+        long[] reviewedCaps=[52719463,46556031,51413321,62221785,52582005,50296697,55279785,47564169];
+        if(digest!=reviewedSecond||charged.RequestedBytes!=418633256||manifest.Groups.Count!=8||selected.Length!=14||!charged.Groups.Select(g=>g.RequestedBytes).SequenceEqual(reviewedCaps))throw new Exception("Second reviewed exact manifest changed. No payload admission.");
+        var combined=(CheckBox)library.FindName("PotentialCombinedAnimations");var check=(Button)library.FindName("CheckCombinedCompatibility");var cancel=(Button)library.FindName("CancelOperation");
+        byCutscene.IsChecked=true;combined.IsChecked=true;
+        async Task Settle(){for(int i=0;i<150&&cutsceneCount.Text.StartsWith("Searching",StringComparison.Ordinal);i++)await Task.Delay(20);if(cutsceneCount.Text.StartsWith("Searching",StringComparison.Ordinal))throw new Exception("Cutscene query did not settle.");}
+        await Settle();
+        CinematicAnimationLibraryView.CutsceneChoice[] Page()=>cutsceneList.Items.Cast<CinematicAnimationLibraryView.CutsceneChoice>().ToArray();
+        var original=Page();if(!check.IsEnabled||!Equals(check.Content,"Check compatibility")||original.Length!=128)throw new Exception("Initial compatibility UI changed.");
+        // Seed only the exact PREVIOUSLY VERIFIED 12 receipts, from the independently pinned first manifest.
+        // This avoids re-admitting the first batch in this fixture; the actual Check more runs normally.
+        var reflect=System.Reflection.BindingFlags.Instance|System.Reflection.BindingFlags.NonPublic|System.Reflection.BindingFlags.Public;
+        var field=typeof(CinematicAnimationLibraryView).GetField("combinedChecks",reflect)!;
+        var stateType=field.FieldType;
+        var lists=receipts.GroupBy(r=>(r.Key.Script,r.Key.ListStart,r.Key.ListEnd,r.Key.ListSha256)).ToDictionary(g=>g.Key,g=>new CinematicAnimationLibraryView.CheckedOverlap(g.Count(),0));
+        var lease=budget.Reserve(CinematicOverlapQualification.ContinuationReceiptBytes,"cutscene compatibility receipts");
+        try{field.SetValue(library,stateType.GetConstructors(reflect).Single(c=>c.GetParameters().Length==8).Invoke([idx,reg,cmp,"",receipts,496,lists,lease]));}
+        catch{lease.Dispose();throw;}
+        typeof(CinematicAnimationLibraryView).GetMethod("RefreshCutsceneList",reflect)!.Invoke(library,[null]);
+        IReadOnlyDictionary<CinematicOverlapQualification.ExactOccurrenceKey,CinematicOverlapQualification.Qualification> History()=> (IReadOnlyDictionary<CinematicOverlapQualification.ExactOccurrenceKey,CinematicOverlapQualification.Qualification>)stateType.GetProperty("Receipts",reflect)!.GetValue(field.GetValue(library))!;
+        if(!Equals(check.Content,"Check more")||!check.IsEnabled||History().Count!=12||!History().Keys.ToHashSet().SetEquals(receipts.Keys)||!Page().Any(c=>c.Entry.Script.Ordinal==41578&&c.Checked is {Sampled:1,Refused:0})||reads!=0)throw new Exception("Seeded exact current first receipts not reflected in Check more.");
+        long retained=budget.UsedBytes;
+        await library.CheckCombinedCompatibilityAsync(new CancellationToken(true),reviewedSecond);
+        if(reads!=0||History().Count!=12||budget.UsedBytes!=retained||!Equals(check.Content,"Check more"))throw new Exception("Pre-cancel cleared prior exact results.");
+        await library.CheckCombinedCompatibilityAsync(expectedManifestDigest:new string('0',64));
+        if(reads!=0||History().Count!=12||budget.UsedBytes!=retained||!library.ActivityStatus.Contains("batch changed"))throw new Exception("Mismatched second scope did not preserve prior settled receipts.");
+        permitSecond=true;var run=library.CheckCombinedCompatibilityAsync(expectedManifestDigest:reviewedSecond);
+        if(!library.IsProcessing||check.IsEnabled||!cancel.IsEnabled)throw new Exception("Check more did not share progress/cancel controls.");
+        bool progress=false;while(!run.IsCompleted){if(library.ActivityStatus.Contains("Checking compatibility: rig"))progress=true;await Task.WhenAny(run,Task.Delay(20));}
+        await run;permitSecond=false;
+        var history=History();
+        if(library.IsProcessing||!progress||reads<=0||reads>418633256||history.Count!=26||receipts.Any(p=>!history.TryGetValue(p.Key,out var value)||value!=p.Value)||!history.Keys.ToHashSet().SetEquals(receipts.Keys.Concat(selected))||!Equals(check.Content,"Check more")||!budget.CategoryUsage.TryGetValue("cutscene compatibility receipts",out long held)||held!=CinematicOverlapQualification.ContinuationReceiptBytes)throw new Exception("Actual second exact UI receipts failed: "+library.ActivityStatus);
+        foreach(var key in selected)Console.WriteLine($"SECOND RESULT script{key.Script.Ordinal}:{key.ListStart} role={key.Role:X16} actions{key.First.Index}/{key.Second.Index}, clips{key.First.Clip.Ordinal}/{key.Second.Clip.Ordinal}, {key.Start:R}..{key.End:R}: {history[key]}");
+        int sampled=selected.Count(k=>history[k]==CinematicOverlapQualification.Qualification.SampledReferenceLocal),refused=selected.Count(k=>CinematicOverlapQualification.Settled(history[k])&&history[k]!=CinematicOverlapQualification.Qualification.SampledReferenceLocal),deferred=selected.Count(k=>history[k]==CinematicOverlapQualification.Qualification.BudgetRefused);
+        double seconds=selected.Where(k=>history[k]==CinematicOverlapQualification.Qualification.SampledReferenceLocal).Sum(k=>k.End-k.Start);
+        if(sampled+refused+deferred!=14||!Page().Select(c=>c.Entry).SequenceEqual(original.Select(c=>c.Entry))||!library.ActivityStatus.Contains($"{12+sampled} overlaps sampled compatible, {refused} refused")||!library.ActivityStatus.Contains($"{484-sampled-refused} retained metadata candidates unchecked")||!library.ActivityStatus.Contains("rendering and complete playback are not verified"))throw new Exception("Cumulative sampled-only counts/rank mismatch: "+library.ActivityStatus);
+        long admitted=reads;var checkedPage=Page();cutsceneNext.RaiseEvent(new RoutedEventArgs(Button.ClickEvent));cutscenePrev.RaiseEvent(new RoutedEventArgs(Button.ClickEvent));
+        if(!Page().Select(c=>c.Checked).SequenceEqual(checkedPage.Select(c=>c.Checked))||reads!=admitted)throw new Exception("Continuation page receipts changed or reopened payload.");
+        cutsceneSearch.Text="IDLE";if(budget.CategoryUsage.ContainsKey("cutscene compatibility receipts"))throw new Exception("Continuation query did not release retained ledger.");await Settle();
+        if(field.GetValue(library) is not null||Page().Any(x=>x.Checked is not null)||!Equals(check.Content,"Check compatibility")||reads!=admitted)throw new Exception("Continuation query invalidation failed.");
+        combined.IsChecked=false;await Settle();
+        await view.ClearAsync();if(budget.UsedBytes!=0)throw new Exception("Continuation UI ledger retained.");await view.DisposeAsync();
+        Console.WriteLine($"PASS actual second UI batch only: {sampled} sampled, {refused} refused, {deferred} budget-deferred, {seconds:R} sampled candidate actor-seconds; cumulative prior12 + new14 exact receipts, requested {reads}/418633256, all leases clear. No first batch rerun, geometry/render/persistence.");exit=0;return;
+      }
+      await view.ClearAsync();if(budget.UsedBytes!=0)throw new Exception("Continuation manifest ledger retained.");await view.DisposeAsync();Console.WriteLine("PASS metadata-only second exact batch manifest; all leases released, zero clip/geometry admission.");exit=0;return;
+    }
     if(args.Contains("--overlap-manifest-only")||args.Contains("--overlap-qualification"))
     {
       var idx=view.ScriptRoles.CurrentCinematicIndex!;var reg=view.ScriptRoles.CurrentRegistryRoleIndex!;var cmp=view.ScriptRoles.CurrentRigCompatibilityIndex!;
@@ -1275,7 +1378,7 @@ class Program
       bool sawProgress=false;
       while(!run.IsCompleted){if(library.ActivityStatus.Contains("Checking compatibility: rig"))sawProgress=true;await Task.WhenAny(run,Task.Delay(20));}
       await run;
-      if(library.IsProcessing||!check.IsEnabled||cancel.IsEnabled||!sawProgress||read<=0||read>399544588||!library.ActivityStatus.Contains("12 overlaps sampled compatible, 0 refused, across 8/8 planned rigs")||!library.ActivityStatus.Contains("rendering and complete playback are not verified")||!budget.CategoryUsage.ContainsKey("cutscene compatibility receipts"))throw new Exception("Reviewed UI qualification did not publish verified sampled-only summary: "+library.ActivityStatus);
+      if(library.IsProcessing||!check.IsEnabled||!Equals(check.Content,"Check more")||cancel.IsEnabled||!sawProgress||read<=0||read>399544588||!library.ActivityStatus.Contains("12 overlaps sampled compatible, 0 refused, across 8/8 planned rigs")||!library.ActivityStatus.Contains("rendering and complete playback are not verified")||!budget.CategoryUsage.ContainsKey("cutscene compatibility receipts"))throw new Exception("Reviewed UI qualification did not publish verified sampled-only summary: "+library.ActivityStatus);
       var checkedPage=Page();
       if(!checkedPage.Select(c=>c.Entry).SequenceEqual(initial.Select(c=>c.Entry))||checkedPage.Where(c=>c.Checked is not null).Any(c=>c.Checked!.Refused!=0||c.Checked.Sampled<=0||!c.DisplayLabel.Contains("sampled compatible"))||!checkedPage.Any(c=>c.Entry.Script.Ordinal==41578&&c.Checked is {Sampled:1,Refused:0}))throw new Exception("Exact row receipts or rank changed.");
       long admitted=read;cutsceneNext.RaiseEvent(new RoutedEventArgs(Button.ClickEvent));cutscenePrev.RaiseEvent(new RoutedEventArgs(Button.ClickEvent));

@@ -26,12 +26,65 @@ public static class CinematicOverlapQualification
     public sealed record Group(Pair Pair,IReadOnlyList<Request> Shared,IReadOnlyList<Occurrence> Occurrences,long RequestedBytes);
     public sealed record Manifest(int RankedSpans,int RetainedCandidates,int RejectedMetadata,int DeferredSpans,IReadOnlyList<Group> Groups,long RequestedBytes);
 
-    private static bool SameOccurrence(Occurrence a,Occurrence b)=>a.Revision==b.Revision&&a.Script==b.Script&&a.ListStart==b.ListStart&&a.ListEnd==b.ListEnd&&a.ListSha256==b.ListSha256&&a.Role==b.Role&&a.First.Index==b.First.Index&&a.Second.Index==b.Second.Index&&a.Start==b.Start&&a.End==b.End;
-
-    public static Manifest Plan(IReadOnlyList<Candidate> candidates,int rankedSpans,int rejectedMetadata,AssetMemoryBudget budget,CancellationToken token=default,long maximumBytes=MaximumRequestedBytes)
+    public const int MaximumRetainedOccurrences=1024;
+    public const long ContinuationReceiptBytes=2L*1024*1024;
+    public sealed record ExactActionKey(int Index,int Start,int End,string Sha256,ResourceIdentity Clip,uint NativeId);
+    public sealed record ExactOccurrenceKey(SourceRevision Revision,ResourceIdentity Script,string ScriptSha256,int ListStart,int ListEnd,string ListSha256,ulong Role,ulong ObjectGuid,
+        ResourceIdentity Catalog,ResourceIdentity Container,ResourceIdentity Skeleton,ResourceIdentity NodeArray,ExactActionKey First,ExactActionKey Second,double Start,double End);
+    public static ExactOccurrenceKey KeyFor(CinematicOverlapCensus.Candidate candidate)
+    {
+        var e=candidate.Entry;var target=candidate.Target;
+        ExactActionKey Action(CinematicActionReference a,int index)=>new(index,a.ActionStart,a.ActionEnd,a.ActionSha256,a.Clip??throw new InvalidDataException("Missing exact overlap clip."),a.RawClip.Id);
+        return new(e.Revision,e.Script,e.ScriptSha256,e.ListStart,e.ListEnd,e.ListSha256,candidate.Role,target.ObjectGuid,target.Catalog,target.Container,target.Skeleton,target.NodeArray,Action(candidate.First,candidate.FirstAction),Action(candidate.Second,candidate.SecondAction),candidate.Start,candidate.End);
+    }
+    public static ExactOccurrenceKey KeyFor(Pair pair,Occurrence occurrence)
+    {
+        var rig=pair.Rig;
+        ExactActionKey Action(ActionReceipt a)=>new(a.Index,a.Start,a.End,a.Sha256,a.Clip.Identity,a.Clip.NativeId);
+        return new(occurrence.Revision,occurrence.Script,occurrence.ScriptSha256,occurrence.ListStart,occurrence.ListEnd,occurrence.ListSha256,occurrence.Role,occurrence.ObjectGuid,rig.Catalog,rig.Container,rig.Skeleton,rig.NodeArray,Action(occurrence.First),Action(occurrence.Second),occurrence.Start,occurrence.End);
+    }
+    // Budget refusal is an attempted but unchecked occurrence; it must not be memoized as content incompatibility.
+    public static bool Settled(Qualification q)=>Enum.IsDefined(q)&&q!=Qualification.BudgetRefused;
+    public static bool RankedForContinuation(ExactOccurrenceKey key,IReadOnlyDictionary<ExactOccurrenceKey,Qualification> receipts,bool retryDeferred)=>
+        retryDeferred?receipts.TryGetValue(key,out var outcome)&&outcome==Qualification.BudgetRefused:!receipts.ContainsKey(key);
+    public sealed record ContinuationRank(CinematicOverlapCensus.Result Census,bool RetryDeferred,int MaximumOccurrences);
+    public static ContinuationRank RankContinuation(IReadOnlyList<CinematicCutsceneEntry> entries,Func<CinematicActionReference,CinematicOverlapCensus.Binding?> bind,
+        IReadOnlyDictionary<ExactOccurrenceKey,Qualification> receipts,AssetMemoryBudget memory,CancellationToken token=default)
     {
         token.ThrowIfCancellationRequested();
-        if(candidates.Count>MaximumRankedSpans||rankedSpans>MaximumRankedSpans||rankedSpans!=candidates.Count+rejectedMetadata||rejectedMetadata<0||maximumBytes is <0 or >MaximumRequestedBytes)throw new InvalidDataException("Overlap qualification planning bound.");
+        if(receipts.Count>MaximumRetainedOccurrences||receipts.Any(p=>!Enum.IsDefined(p.Value)))throw new InvalidDataException("Retained compatibility receipt bound.");
+        if(receipts.Count>0&&(entries.Count==0||receipts.Keys.Any(k=>k.Revision!=entries[0].Revision)||entries.Any(e=>e.Revision!=entries[0].Revision)))throw new ArchiveException("SourceChanged","Retained compatibility query source changed.");
+        CinematicOverlapCensus.Result Scan(bool retry)=>CinematicOverlapCensus.Analyze(entries,bind,memory,token,
+            c=>RankedForContinuation(KeyFor(c),receipts,retry));
+        var census=Scan(false);bool deferred=false;
+        if(census.RankedEligibleSpans==0&&receipts.Values.Any(q=>q==Qualification.BudgetRefused)){deferred=true;census=Scan(true);}
+        return new(census,deferred,deferred?MaximumOccurrences:Math.Min(MaximumOccurrences,MaximumRetainedOccurrences-receipts.Count));
+    }
+    public static IReadOnlyDictionary<ExactOccurrenceKey,Qualification> MergeReceipts(IReadOnlyDictionary<ExactOccurrenceKey,Qualification> previous,BatchResult batch,SourceRevision current)
+    {
+        if(previous.Count>MaximumRetainedOccurrences||previous.Any(p=>p.Key.Revision!=current||!Enum.IsDefined(p.Value)))throw new ArchiveException("SourceChanged","Retained qualification receipts do not match this source.");
+        if(batch.Groups.Count>MaximumGroups||batch.Groups.Sum(g=>g.Occurrences.Count)>MaximumOccurrences)throw new InvalidDataException("Compatibility batch result bound.");
+        var merged=new Dictionary<ExactOccurrenceKey,Qualification>(previous);
+        var seen=new HashSet<ExactOccurrenceKey>();
+        foreach(var group in batch.Groups)
+        foreach(var outcome in group.Occurrences)
+        {
+            var o=outcome.Occurrence;
+            if(o.First.Clip==o.Second.Clip||(o.First.Clip!=group.Pair.First&&o.First.Clip!=group.Pair.Second)||(o.Second.Clip!=group.Pair.First&&o.Second.Clip!=group.Pair.Second))throw new InvalidDataException("Foreign exact group receipt.");
+            var key=KeyFor(group.Pair,o);
+            if(key.Revision!=current||!Enum.IsDefined(outcome.Outcome)||!seen.Add(key)||merged.TryGetValue(key,out var existing)&&Settled(existing))
+                throw new InvalidDataException("Duplicate, stale or already settled exact compatibility receipt.");
+            if(!merged.ContainsKey(key)&&merged.Count>=MaximumRetainedOccurrences)throw new InvalidDataException("Retained compatibility receipt cap.");
+            merged[key]=outcome.Outcome;
+        }
+        return new System.Collections.ObjectModel.ReadOnlyDictionary<ExactOccurrenceKey,Qualification>(merged);
+    }
+    private static bool SameOccurrence(Occurrence a,Occurrence b)=>a.Revision==b.Revision&&a.Script==b.Script&&a.ListStart==b.ListStart&&a.ListEnd==b.ListEnd&&a.ListSha256==b.ListSha256&&a.Role==b.Role&&a.First.Index==b.First.Index&&a.Second.Index==b.Second.Index&&a.Start==b.Start&&a.End==b.End;
+
+    public static Manifest Plan(IReadOnlyList<Candidate> candidates,int rankedSpans,int rejectedMetadata,AssetMemoryBudget budget,CancellationToken token=default,long maximumBytes=MaximumRequestedBytes,int maximumOccurrences=MaximumOccurrences)
+    {
+        token.ThrowIfCancellationRequested();
+        if(candidates.Count>MaximumRankedSpans||rankedSpans>MaximumRankedSpans||rankedSpans!=candidates.Count+rejectedMetadata||rejectedMetadata<0||maximumBytes is <0 or >MaximumRequestedBytes||maximumOccurrences is <1 or >MaximumOccurrences)throw new InvalidDataException("Overlap qualification planning bound.");
         using var scratch=budget.Reserve(2L*1024*1024,"bounded overlap qualification manifest");
         // One representative per exact pair. Prefer rig diversity, then fill by available candidate duration.
         // Duplicates do not increase priority or consume an additional occurrence slot.
@@ -51,13 +104,13 @@ public static class CinematicOverlapQualification
         foreach(var g in groups)
         {
             token.ThrowIfCancellationRequested();
-            if(selected.Count>=MaximumGroups||occurrences>=MaximumOccurrences)break;
+            if(selected.Count>=MaximumGroups||occurrences>=maximumOccurrences)break;
             if(picked.Contains(g.Pair)||(diverse&&rigs.Contains(g.Pair.Rig)))continue;
             long bytes=Cost(g.Shared);if(bytes>maximumBytes-used)continue;
             var admitted=new List<Occurrence>();
             foreach(var o in g.Occurrences)
             {
-                if(admitted.Count>=MaximumOccurrencesPerGroup||occurrences+admitted.Count>=MaximumOccurrences)break;
+                if(admitted.Count>=MaximumOccurrencesPerGroup||occurrences+admitted.Count>=maximumOccurrences)break;
                 long extra=Cost(o.Requests);if(extra>maximumBytes-used-bytes)continue;
                 bytes+=extra;admitted.Add(o);
             }
@@ -72,7 +125,7 @@ public static class CinematicOverlapQualification
         }
     }
 
-    public static Manifest BuildManifest(ArchiveSnapshot source,MovieCinematicBulkIndex cinematic,CinematicRegistryRoleIndex registry,CinematicRigCompatibilityIndex compatibility,CinematicOverlapCensus.Result census,AssetMemoryBudget budget,CancellationToken token=default,long maximumResourceRequestedBytes=MaximumRequestedBytes)
+    public static Manifest BuildManifest(ArchiveSnapshot source,MovieCinematicBulkIndex cinematic,CinematicRegistryRoleIndex registry,CinematicRigCompatibilityIndex compatibility,CinematicOverlapCensus.Result census,AssetMemoryBudget budget,CancellationToken token=default,long maximumResourceRequestedBytes=MaximumRequestedBytes,int maximumOccurrences=MaximumOccurrences)
     {
         token.ThrowIfCancellationRequested();cinematic.EnsureCurrent(source);registry.EnsureCurrent(source);
         var revision=new SourceRevision(source.IndexContentId,source.PhysicalSourceStamp);
@@ -114,7 +167,7 @@ public static class CinematicOverlapQualification
             candidates.Add(new(pair,new(revision,e.Script,e.ScriptSha256,e.ListStart,e.ListEnd,e.ListSha256,c.Role,c.Target.ObjectGuid,e.DisplayName,c.Start,c.End,ra.Value.Receipt,rb.Value.Receipt,requests),shared));
         }
         token.ThrowIfCancellationRequested();cinematic.EnsureCurrent(source);registry.EnsureCurrent(source);
-        return Plan(candidates,census.Ranked.Count,rejected,budget,token,maximumResourceRequestedBytes);
+        return Plan(candidates,census.Ranked.Count,rejected,budget,token,maximumResourceRequestedBytes,maximumOccurrences);
         (ActionReceipt Receipt,Request Group,Request Collection)? Receipt(AuthoredCinematicClipRequest request,int index,Clip clip)
         {
             var group=Read(request.Role.Group,19000,GameObjectRegistryReader.MaximumGroupBytes,2);var collection=Read(request.Role.Collection,19001,1024*1024,2);
@@ -182,10 +235,10 @@ public static class CinematicOverlapQualification
     /// archive read-admission callback enforcing the announced group and total request bounds. This routine
     /// never replaces an upstream admission guard. Source changes, read-bound exceptions and unexpected
     /// errors abandon the entire requested run; cancellation returns only settled, current group receipts.</summary>
-    public static async Task<BatchResult> QualifyAsync(ArchiveSnapshot source,MovieCinematicBulkIndex cinematic,CinematicRegistryRoleIndex registry,CinematicRigCompatibilityIndex compatibility,CinematicOverlapCensus.Result census,string approvedDigest,long approvedIndexBytes,AssetMemoryBudget budget,Action<Group?> progress,CancellationToken token=default,long maximumResourceRequestedBytes=MaximumRequestedBytes)
+    public static async Task<BatchResult> QualifyAsync(ArchiveSnapshot source,MovieCinematicBulkIndex cinematic,CinematicRegistryRoleIndex registry,CinematicRigCompatibilityIndex compatibility,CinematicOverlapCensus.Result census,string approvedDigest,long approvedIndexBytes,AssetMemoryBudget budget,Action<Group?> progress,CancellationToken token=default,long maximumResourceRequestedBytes=MaximumRequestedBytes,int maximumOccurrences=MaximumOccurrences)
     {
         ArgumentNullException.ThrowIfNull(progress);
-        var manifest=BuildManifest(source,cinematic,registry,compatibility,census,budget,token,maximumResourceRequestedBytes);
+        var manifest=BuildManifest(source,cinematic,registry,compatibility,census,budget,token,maximumResourceRequestedBytes,maximumOccurrences);
         var indexed=ChargeIndexVerification(manifest,source.IndexStamp,approvedDigest,approvedIndexBytes);
         string digest=indexed.ReviewedResourceManifestSha256;
         using var wall=CancellationTokenSource.CreateLinkedTokenSource(token);wall.CancelAfter(TimeSpan.FromMinutes(3));var ct=wall.Token;
