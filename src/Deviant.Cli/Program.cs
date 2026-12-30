@@ -95,6 +95,8 @@ public static partial class Program
         var snapshot = await reader.OpenAsync(options.Input!, new ConsoleProgress(), token);
         if (options.Command == "strings")
             return await RunStringsAsync(options, snapshot, token);
+        if (options.Command == "movies")
+            return await RunMoviesAsync(options, snapshot, token);
         using var catalog = CatalogService.Open(snapshot, options.Cache, token);
         switch (options.Command)
         {
@@ -113,7 +115,7 @@ public static partial class Program
             case "extract":
                 return await ExtractAsync(options, snapshot, catalog, token);
             default:
-                throw new UsageException("Command must be list, inspect, extract, verify, or strings.");
+                throw new UsageException("Command must be list, inspect, extract, verify, strings, or movies.");
         }
     }
 
@@ -331,6 +333,9 @@ public static partial class Program
                    deviant strings show --input <index> --identity <identity-key> [--cache <dir>] [--json] [--cancel-after <ms>]
                    deviant strings export --input <index> --output <file> [--format <json|csv>] [filters] [--identity <key>[,<key>...]] [--cache <dir>] [--json] [--cancel-after <ms>]
                    deviant strings sources --input <index> [--cache <dir>] [--json] [--cancel-after <ms>]
+                   deviant movies list --input <index> [--search <text>] [--id <native-id>] [--offset <n>] [--limit <1..10000>] [--json] [--cancel-after <ms>]
+                   deviant movies show --input <index> (--ordinal <n> | --id <native-id>) [--json] [--cancel-after <ms>]
+                   deviant movies extract --input <index> --output <directory> (--all | [--search <text>] [--id <native-id>] [--ordinal <n[,n...]>]) [--overwrite] [--json] [--cancel-after <ms>]
             """;
 
         public string HelpText() => Command switch
@@ -374,6 +379,43 @@ public static partial class Program
                     Run 'deviant strings <subcommand> --help' for command-specific options.
                     """
             },
+            "movies" => Subcommand switch
+            {
+                "list" => """
+                    Usage: deviant movies list --input <index-or-folder> [--search <text>] [--id <native-id>] [--offset <n>] [--limit <1..10000>] [--json] [--cancel-after <ms>]
+
+                    List validated KB2j/VIDEORES movies ordered by stored name/label then record ordinal.
+                    --search matches stored name/label, native ID (decimal), and record ordinal (decimal), case-insensitively.
+                    --id filters by exact native movie ID (decimal or 0x hexadecimal). Zero matches is not an error.
+                    """,
+                "show" => """
+                    Usage: deviant movies show --input <index-or-folder> (--ordinal <n> | --id <native-id>) [--json] [--cancel-after <ms>]
+
+                    Show validated movie metadata and record details. Provide exactly one of --ordinal or --id.
+                    --id must identify exactly one movie; if multiple movies share the native ID, use --ordinal instead.
+                    """,
+                "extract" => """
+                    Usage: deviant movies extract --input <index-or-folder> --output <directory> (--all | [--search <text>] [--id <native-id>] [--ordinal <n[,n...]>]) [--overwrite] [--json] [--cancel-after <ms>]
+
+                    Extract selected validated KB2j/VIDEORES movies as raw Bink .bk2 streams.
+                    --all cannot be combined with selection filters. Without --all, provide at least one of --search, --id, or --ordinal.
+                    --ordinal narrows other filters and every requested ordinal must be a validated movie in the archive.
+                    --offset and --limit are not supported. Existing files are skipped unless --overwrite is given.
+                    Output files are named m<ordinal>_id_<native-id>.bk2 using the raw Bink stream; no MP4 conversion is performed.
+                    """,
+                _ => """
+                    Usage: deviant movies <list|show|extract> --input <index-or-folder> [options]
+
+                    Subcommands:
+                      list     List validated Bink movies with search, ID filter, and pagination.
+                      show     Show full metadata for one validated Bink movie.
+                      extract  Extract selected validated Bink movies as raw .bk2 streams.
+
+                    Only validated KB2j/VIDEORES movies stored in the archive are included.
+                    Raw Bink extraction does not transcode to MP4; play or convert .bk2 files with an external tool.
+                    Run 'deviant movies <subcommand> --help' for command-specific options.
+                    """
+            },
             "list" => "Usage: deviant list --input <index> [filters] [--offset 0] [--limit 100] [--cache <dir>] [--json] [--cancel-after <ms>]",
             "inspect" => "Usage: deviant inspect --input <index> [filters] [--ordinal <n[,n...]>] [--cache <dir>] [--json] [--cancel-after <ms>]",
             "extract" => "Usage: deviant extract --input <index> --output <directory> (--all | filters) [--ordinal <n[,n...]>] [--overwrite] [--cache <dir>] [--json] [--cancel-after <ms>]",
@@ -386,7 +428,7 @@ public static partial class Program
             if (args.Length == 0) throw new UsageException("A command is required.");
             var command = args[0].ToLowerInvariant();
             if (command is "--help" or "-h") return new Options { Command = "help", Help = true };
-            if (command is not ("list" or "inspect" or "extract" or "verify" or "strings"))
+            if (command is not ("list" or "inspect" or "extract" or "verify" or "strings" or "movies"))
                 throw new UsageException("Unknown command: " + args[0]);
             string? subcommand = null;
             var start = 1;
@@ -398,6 +440,17 @@ public static partial class Program
                     return new Options { Command = command, Help = true };
                 if (candidate is not ("list" or "show" or "export" or "sources"))
                     throw new UsageException("Unknown strings subcommand: " + args[1] + ". Expected list, show, export, or sources.");
+                subcommand = candidate;
+                start = 2;
+            }
+            else if (command == "movies")
+            {
+                if (args.Length == 1) throw new UsageException("movies requires a subcommand: list, show, or extract.");
+                var candidate = args[1].ToLowerInvariant();
+                if (candidate is "--help" or "-h")
+                    return new Options { Command = command, Help = true };
+                if (candidate is not ("list" or "show" or "extract"))
+                    throw new UsageException("Unknown movies subcommand: " + args[1] + ". Expected list, show, or extract.");
                 subcommand = candidate;
                 start = 2;
             }
@@ -476,6 +529,7 @@ public static partial class Program
             }
             if (string.IsNullOrWhiteSpace(result.Input)) throw new UsageException("--input is required.");
             if (command == "strings") ValidateStringsOptions(result, seen);
+            else if (command == "movies") ValidateMoviesOptions(result, seen);
             else ValidateLegacyOptions(result, seen);
             return result;
         }
@@ -539,6 +593,59 @@ public static partial class Program
                 var filter = QueryFilterOptions.FirstOrDefault(seen.Contains);
                 if (filter is not null)
                     throw new UsageException($"--identity cannot be combined with query filter option {filter}.");
+            }
+        }
+
+        private static void ValidateMoviesOptions(Options result, HashSet<string> seen)
+        {
+            var allowed = new HashSet<string>(["--input", "--json", "--cancel-after"], StringComparer.Ordinal);
+            switch (result.Subcommand)
+            {
+                case "list":
+                    allowed.UnionWith(["--search", "--id", "--offset", "--limit"]);
+                    break;
+                case "show":
+                    allowed.UnionWith(["--ordinal", "--id"]);
+                    break;
+                case "extract":
+                    allowed.UnionWith(["--output", "--all", "--overwrite", "--search", "--id", "--ordinal"]);
+                    break;
+            }
+            foreach (var option in seen)
+            {
+                if (allowed.Contains(option)) continue;
+                if (result.Subcommand == "extract" && option is "--offset" or "--limit")
+                    throw new UsageException($"{option} is a pagination option for movies list and cannot be used with movies extract.");
+                throw new UsageException($"{option} does not apply to movies {result.Subcommand}.");
+            }
+
+            if (result.Ordinals.Distinct().Count() != result.Ordinals.Count)
+                throw new UsageException("An ordinal was selected more than once.");
+
+            switch (result.Subcommand)
+            {
+                case "list":
+                    break;
+                case "show":
+                    if (result.Ordinals.Count > 0 && result.Id is not null)
+                        throw new UsageException("movies show accepts either --ordinal or --id, not both.");
+                    if (result.Ordinals.Count == 0 && result.Id is null)
+                        throw new UsageException("movies show requires --ordinal <n> or --id <native-id>.");
+                    if (result.Ordinals.Count > 1)
+                        throw new UsageException("movies show accepts exactly one --ordinal.");
+                    break;
+                case "extract":
+                    if (string.IsNullOrWhiteSpace(result.Output))
+                        throw new UsageException("movies extract requires --output <directory>.");
+                    var hasSearch = seen.Contains("--search");
+                    if (hasSearch && string.IsNullOrWhiteSpace(result.Search))
+                        throw new UsageException("movies extract --search requires non-empty text.");
+                    var hasSelector = hasSearch || result.Id is not null || result.Ordinals.Count > 0;
+                    if (result.All && hasSelector)
+                        throw new UsageException("--all cannot be combined with --search, --id, or --ordinal.");
+                    if (!result.All && !hasSelector)
+                        throw new UsageException("movies extract requires --all or at least one of --search, --id, or --ordinal.");
+                    break;
             }
         }
 

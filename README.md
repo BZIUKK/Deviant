@@ -83,9 +83,13 @@ deviant strings list --input <index-or-directory> [--search <text>] [--language 
 deviant strings show --input <index-or-directory> --identity <identity-key> [--json]
 deviant strings export --input <index-or-directory> --output <file> [--format <json|csv>] [filters | --identity <key>[,<key>...]] [--json]
 deviant strings sources --input <index-or-directory> [--json]
+
+deviant movies list --input <index-or-directory> [--search <text>] [--id <native-id>] [--offset 0] [--limit 100] [--json]
+deviant movies show --input <index-or-directory> (--ordinal <n> | --id <native-id>) [--json]
+deviant movies extract --input <index-or-directory> --output <directory> (--all | [--search <text>] [--id <native-id>] [--ordinal <n[,n...]>]) [--overwrite] [--json]
 ```
 
-Run `deviant --help`, `deviant strings --help`, or `deviant strings <subcommand> --help` for command-specific usage. The `strings` commands wait for localization indexing to finish and write progress only to stderr.
+Run `deviant --help`, `deviant strings --help`, `deviant strings <subcommand> --help`, `deviant movies --help`, or `deviant movies <subcommand> --help` for command-specific usage. The `strings` commands wait for localization indexing to finish and write progress only to stderr.
 
 `--type`, `--id`, `--package`
 Filter by a decimal or `0x` hexadecimal value.
@@ -114,6 +118,15 @@ Localization `strings` options:
 - `strings export --output <file>` writes a JSON or CSV data file (`--format`, default `json`) and a manifest at `<file>.manifest.json`. With no filters or identities, all localized records are exported. `--offset` and `--limit` are pagination options for `strings list` only.
 - `strings sources` lists languages and localization sources (ordinal, identity key, label, volume, package, count) with index and summary details.
 
+Movies `movies` commands:
+
+- Only validated `KB2j`/`VIDEORES` movies stored in the archive are listed and extracted. The commands do not search unrelated resources for Bink signatures.
+- `movies list` outputs stored name/label, native ID, resolution, frame rate, duration, audio track count, and stored/payload sizes. `--search` matches stored name/label, native ID (decimal), and record ordinal (decimal), case-insensitively. `--id` filters by exact native movie ID (decimal or `0x` hexadecimal). `--offset` and `--limit` apply after filtering, and zero matches succeeds.
+- `movies show` requires exactly one of `--ordinal <n>` or `--id <native-id>` and prints full record and movie metadata. If multiple movies share a native ID, the command fails and lists their ordinals so you can choose one with `--ordinal`.
+- `movies extract --output <directory>` writes selected movies as raw Bink 2 streams named `m<ordinal>_id_<native-id>.bk2`. Use `--all` or at least one of `--search`, `--id`, or `--ordinal`; `--all` cannot be combined with selection filters, and `--ordinal` narrows the selection matched by other filters. Every requested ordinal must be a validated movie. `--offset` and `--limit` are not supported for extraction.
+- Existing files are skipped with status `Skipped` unless `--overwrite` is supplied; skipped files are not failures. Per-movie failures are reported and extraction continues with the remaining movies (exit code `2`). Cancellation cleans up temporary files and returns `130`.
+- Extraction writes the raw Bink stream only. It does not transcode to MP4 and does not invoke RAD Video Tools; use an external player or converter to play or convert `.bk2` files.
+
 `--cache <directory>`
 Choose a cache location. The default is `%LOCALAPPDATA%/Deviant/cache`. Keep cache and export folders outside the archive source folder.
 
@@ -123,7 +136,7 @@ Print machine-readable output.
 `--cancel-after <milliseconds>`
 Cancel after the given time. Ctrl+C also cancels an operation.
 
-Exit codes are `0` for success, `1` for usage or source errors, `2` for partial or invalid results (including localization export entries that failed or a manifest that could not be written after data was retained), and `130` for a cancelled export with a completed manifest.
+Exit codes are `0` for success, `1` for usage or source errors, `2` for partial or invalid results (including localization export entries that failed, movie extraction entries that failed, or a manifest that could not be written after data was retained), and `130` for a cancelled operation (including a cancelled export with a completed manifest).
 
 ## Building from source
 
