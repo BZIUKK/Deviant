@@ -125,17 +125,7 @@ public sealed class NativeAnimationRigBinding
         CoveredTrack Project(int selector,uint key,int track)
         {
             var encoded=(StoredChannel)(clip.Tracks[track].Flags&(byte)StoredChannel.All);
-            var initial=clip.RawSample(0,track);StoredChannel changing=StoredChannel.None;
-            for(int frame=1;frame<clip.Timing.Count;frame++)
-            {
-                if((frame&255)==0)token.ThrowIfCancellationRequested();
-                var next=clip.RawSample(frame,track);
-                if(next.Rotation!=initial.Rotation&&next.Rotation!=-initial.Rotation)changing|=StoredChannel.Rotation;
-                if(next.Translation.X!=initial.Translation.X||next.Translation.Y!=initial.Translation.Y||next.Translation.Z!=initial.Translation.Z)changing|=StoredChannel.Translation;
-                if(next.Scale.X!=initial.Scale.X||next.Scale.Y!=initial.Scale.Y||next.Scale.Z!=initial.Scale.Z)changing|=StoredChannel.Scale;
-                if(changing==StoredChannel.All)break;
-            }
-            return new(selector,key,encoded,changing);
+            return new(selector,key,encoded,MeasureRawChanging(clip,track,token));
         }
     }
     /// <summary>Intersect authored TRS channels on the exact same current rig only. Never
@@ -183,7 +173,7 @@ public sealed class NativeAnimationRigBinding
     public sealed record CompactSelectorAudit(int RigJointCount,IReadOnlyList<CompactSelectorRow> Normal,
         IReadOnlyList<CompactSelectorRow> Special);
     public sealed record BoundCompactSelectorAudit(ResourceIdentity SkeletonIdentity,ResourceIdentity NodeArrayIdentity,
-        SourceRevision Revision,CompactSelectorAudit Table);
+        SourceRevision Revision,CompactSelectorAudit Table,int? StoredSelectorLimit);
     public enum CompactPrimaryKeyStatus { NormalTableCandidate,SpecialTableOnly,Absent }
     public sealed record CompactPrimaryKeyDiagnostic(uint Key,CompactPrimaryKeyStatus Status,ushort? NonmirroredSelector);
     /// <summary>Exact current rig/body provenance, without rendering or changing clip bind rules.</summary>
@@ -211,7 +201,8 @@ public sealed class NativeAnimationRigBinding
             previousEnd=e.Offset+8;rows[i]=new(r.Key,r.Index16A,r.Index16B);
         }
         var table=AuditCompactSelectors(flags,rows,token);
-        return table is null?null:new(rig.SkeletonIdentity,rig.NodeArrayIdentity,current,table);
+        return table is null?null:new(rig.SkeletonIdentity,rig.NodeArrayIdentity,current,table,
+            body.Scalar340<=rig.Entries.Count?checked((int)body.Scalar340+1):null);
     }
     /// <summary>Pure bounded native normal/special partition. The stored nonmirror selector
     /// is checked exactly; mirror selector is retained raw and not independently qualified.
@@ -268,6 +259,133 @@ public sealed class NativeAnimationRigBinding
             else result[i]=new(source,specials.Contains(source)?CompactPrimaryKeyStatus.SpecialTableOnly:CompactPrimaryKeyStatus.Absent,null);
         }
         return Array.AsReadOnly(result);
+    }
+    public enum SparseCompactTrackStatus { Eligible, SpecialTableOnly, Absent, OutsideStoredSelectorBound, MaskExcluded }
+    public sealed record SparseCompactEligibilityRow(int SourceTrack,uint Key,ushort? TargetSelector,SparseCompactTrackStatus Status);
+    public static IReadOnlyList<SparseCompactEligibilityRow>? DiagnoseSparseCompactEligibility(CompactSelectorAudit table,
+        IReadOnlyList<uint> keys,CinematicIntervalSweep.MaskEligibility mask,int storedSelectorLimit,CancellationToken token=default)
+    {
+        token.ThrowIfCancellationRequested();
+        if(table is null||mask is null||mask.RigOrdinals is null||storedSelectorLimit<1||storedSelectorLimit>table.RigJointCount+1)return null;
+        var candidates=DiagnoseCompactPrimaryKeys(table,keys,token);if(candidates is null)return null;
+        var eligible=new bool[table.RigJointCount+1];eligible[0]=mask.SelectorZeroEligible;
+        if(mask.RigOrdinals.Count>table.RigJointCount)return null;
+        foreach(int ordinal in mask.RigOrdinals)
+        {
+            token.ThrowIfCancellationRequested();
+            if(ordinal<0||ordinal>=table.RigJointCount||eligible[ordinal+1])return null;
+            eligible[ordinal+1]=true;
+        }
+        var result=new SparseCompactEligibilityRow[candidates.Count];
+        for(int i=0;i<result.Length;i++)
+        {
+            token.ThrowIfCancellationRequested();var c=candidates[i];
+            var status=c.Status switch
+            {
+                CompactPrimaryKeyStatus.Absent=>SparseCompactTrackStatus.Absent,
+                CompactPrimaryKeyStatus.SpecialTableOnly=>SparseCompactTrackStatus.SpecialTableOnly,
+                _=>c.NonmirroredSelector!.Value>=storedSelectorLimit?SparseCompactTrackStatus.OutsideStoredSelectorBound:
+                    !eligible[c.NonmirroredSelector.Value]?SparseCompactTrackStatus.MaskExcluded:SparseCompactTrackStatus.Eligible
+            };
+            result[i]=new(i,c.Key,c.NonmirroredSelector,status);
+        }
+        return Array.AsReadOnly(result);
+    }
+    public sealed record SparseCompactTrack(int SourceTrack,uint Key,ushort? TargetSelector,SparseCompactTrackStatus Status,
+        StoredChannel EncodedDynamic,StoredChannel? MeasuredChanging);
+    public sealed record SparseCompactSourceProjection(ResourceIdentity ClipIdentity,string ClipSha256,ResourceIdentity SkeletonIdentity,
+        ResourceIdentity NodeArrayIdentity,SourceRevision Revision,uint Mask,bool BodyRetargetEnabled,int StoredSelectorLimit,
+        IReadOnlyList<SparseCompactTrack> Tracks)
+    {
+        // Eligibility is the proven stored upper bound; native runtime requests may be narrower.
+        public int EligibleTracks=>Tracks.Count(r=>r.Status==SparseCompactTrackStatus.Eligible);
+        public int MinimumRuntimeSelectorCountForAllEligible=>Tracks.Where(r=>r.Status==SparseCompactTrackStatus.Eligible)
+            .Select(r=>1+(int)r.TargetSelector!.Value).DefaultIfEmpty(0).Max();
+    }
+    public sealed record SparseSourceSample(int Track,uint Key,ushort TargetSelector,AnimationTransformSample SourceValue);
+    /// <summary>Explicit nonmirrored ordinary compact source projection. It never substitutes
+    /// an exact missing or special track, never invokes the full binder/renderer, and never
+    /// applies body retarget, layer weight or a target-local pose. Native runtime can request a
+    /// smaller selector count than the stored upper bound.</summary>
+    public static SparseCompactSourceProjection? ProjectSparseCompactSource(BoundCompactSelectorAudit audit,
+        NativeSkeletonNodeArrayBindingDocument rig,NativeInlineAnimationClipSession source,
+        MovieAnimationPlaybackProfile? profile,SourceRevision current,CancellationToken token=default)
+    {
+        token.ThrowIfCancellationRequested();
+        if(audit is null||rig is null||source is null||current is null||audit.Revision!=current||rig.Revision!=current||
+            source.Revision!=current||source.Extent.PayloadSha256 is not {Length:64} digest||audit.SkeletonIdentity!=rig.SkeletonIdentity||audit.NodeArrayIdentity!=rig.NodeArrayIdentity||
+            audit.Table.RigJointCount!=rig.Entries.Count||audit.StoredSelectorLimit is not int limit||limit<1||limit>rig.Entries.Count+1)return null;
+        var mask=CinematicIntervalSweep.ProjectCompactMaskEligibility(profile,rig.Entries.Select(e=>
+            new CinematicIntervalSweep.MaskRigJoint(e.Descriptor.Key,e.Node.StoredParent)).ToArray(),token);
+        if(mask is null)return null;
+        source.EnsureUnchanged();
+        var samples=source.Samples;
+        if(samples.Tracks.Count is <1 or >8193||(long)samples.Timing.Count*samples.Tracks.Count>AnimationWideSamples.MaximumSamples)return null;
+        var keys=samples.Tracks.Select(t=>t.Key).ToArray();
+        var candidates=DiagnoseSparseCompactEligibility(audit.Table,keys,mask,limit,token);
+        if(candidates is null)return null;
+        var rows=new SparseCompactTrack[keys.Length];
+        for(int i=0;i<rows.Length;i++)
+        {
+            token.ThrowIfCancellationRequested();var c=candidates[i];
+            var encoded=(StoredChannel)(samples.Tracks[i].Flags&(byte)StoredChannel.All);
+            rows[i]=new(i,c.Key,c.TargetSelector,c.Status,encoded,
+                c.Status==SparseCompactTrackStatus.Eligible?MeasureRawChanging(samples,i,token):null);
+        }
+        source.EnsureUnchanged();
+        return new(source.Identity,digest,rig.SkeletonIdentity,rig.NodeArrayIdentity,current,
+            profile!.AnimMask,profile.BodyRetarget==1,limit,Array.AsReadOnly(rows));
+    }
+    /// <summary>Sample only exact eligible source tracks at a stored frame, not a target
+    /// pose or composed timeline frame. Current exact clip identity/hash is required.</summary>
+    public static IReadOnlyList<SparseSourceSample>? SampleSparseCompactSourceFrame(SparseCompactSourceProjection projection,
+        NativeInlineAnimationClipSession source,BoundCompactSelectorAudit audit,NativeSkeletonNodeArrayBindingDocument rig,
+        MovieAnimationPlaybackProfile? profile,int frame,SourceRevision current,CancellationToken token=default)
+    {
+        token.ThrowIfCancellationRequested();
+        if(projection is null||source is null||audit is null||rig is null||current is null||profile is null||
+            projection.Tracks is null||projection.Revision!=current||source.Revision!=current||audit.Revision!=current||rig.Revision!=current||
+            projection.ClipIdentity!=source.Identity||projection.ClipSha256!=source.Extent.PayloadSha256||
+            projection.SkeletonIdentity!=rig.SkeletonIdentity||projection.NodeArrayIdentity!=rig.NodeArrayIdentity||
+            audit.SkeletonIdentity!=rig.SkeletonIdentity||audit.NodeArrayIdentity!=rig.NodeArrayIdentity||
+            audit.Table.RigJointCount!=rig.Entries.Count||audit.StoredSelectorLimit!=projection.StoredSelectorLimit||
+            projection.Mask!=profile.AnimMask||projection.BodyRetargetEnabled!=(profile.BodyRetarget==1))return null;
+        source.EnsureUnchanged();var samples=source.Samples;
+        if(frame<0||frame>=samples.Timing.Count||projection.Tracks.Count!=samples.Tracks.Count||
+            projection.Tracks.Count is <1 or >8193||projection.StoredSelectorLimit is <1 or >8193)return null;
+        var mask=CinematicIntervalSweep.ProjectCompactMaskEligibility(profile,rig.Entries.Select(e=>
+            new CinematicIntervalSweep.MaskRigJoint(e.Descriptor.Key,e.Node.StoredParent)).ToArray(),token);
+        if(mask is null)return null;
+        var exact=DiagnoseSparseCompactEligibility(audit.Table,samples.Tracks.Select(t=>t.Key).ToArray(),mask,
+            projection.StoredSelectorLimit,token);
+        if(exact is null)return null;
+        var result=new List<SparseSourceSample>();var selectors=new HashSet<ushort>();
+        for(int i=0;i<projection.Tracks.Count;i++)
+        {
+            token.ThrowIfCancellationRequested();var row=projection.Tracks[i];var expected=exact[i];
+            if(row is null||row.SourceTrack!=i||row.Key!=expected.Key||row.TargetSelector!=expected.TargetSelector||
+                row.Status!=expected.Status||row.EncodedDynamic!=(StoredChannel)(samples.Tracks[i].Flags&(byte)StoredChannel.All))return null;
+            if(row.Status!=SparseCompactTrackStatus.Eligible)
+            { if(row.MeasuredChanging is not null)return null;continue; }
+            if(row.TargetSelector is not ushort selector||selector>=projection.StoredSelectorLimit||!selectors.Add(selector)||
+                row.MeasuredChanging is null||(row.MeasuredChanging.Value&~row.EncodedDynamic)!=0)return null;
+            result.Add(new(i,row.Key,selector,samples.RawSample(frame,i)));
+        }
+        source.EnsureUnchanged();return result.AsReadOnly();
+    }
+    private static StoredChannel MeasureRawChanging(AnimationWideSamples samples,int track,CancellationToken token)
+    {
+        var initial=samples.RawSample(0,track);StoredChannel changing=StoredChannel.None;
+        for(int frame=1;frame<samples.Timing.Count;frame++)
+        {
+            if((frame&255)==0)token.ThrowIfCancellationRequested();
+            var next=samples.RawSample(frame,track);
+            if(next.Rotation!=initial.Rotation&&next.Rotation!=-initial.Rotation)changing|=StoredChannel.Rotation;
+            if(next.Translation.X!=initial.Translation.X||next.Translation.Y!=initial.Translation.Y||next.Translation.Z!=initial.Translation.Z)changing|=StoredChannel.Translation;
+            if(next.Scale.X!=initial.Scale.X||next.Scale.Y!=initial.Scale.Y||next.Scale.Z!=initial.Scale.Z)changing|=StoredChannel.Scale;
+            if(changing==StoredChannel.All)break;
+        }
+        return changing;
     }
     public AnimationVersion14Timing Timing => clip.Timing;
     public float TranslationScale => translationScale;

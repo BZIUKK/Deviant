@@ -20,13 +20,20 @@ public static class CinematicIntervalSweep
     public sealed record MaskEligibility(IReadOnlyList<int> RigOrdinals,bool SelectorZeroEligible);
     /// <summary>Inputs must be ordinal-correlated keys and parents from a current, qualified NODEAR v14 binding; synthetic callers may exercise the pure algorithm.</summary>
     public static MaskEligibility? ProjectStoredMask(MovieAnimationPlaybackProfile? profile,
-        IReadOnlyList<MaskRigJoint> joints,CancellationToken token=default)
+        IReadOnlyList<MaskRigJoint> joints,CancellationToken token=default)=>ProjectMaskCore(profile,joints,false,token);
+    // Native BodyRetarget only toggles the source/target height-ratio pointer in the
+    // ANIMDATA wrapper; it does not change compact key or mask eligibility. Keep
+    // this eligibility-only option separate from any full-pose/direct binder path.
+    internal static MaskEligibility? ProjectCompactMaskEligibility(MovieAnimationPlaybackProfile? profile,
+        IReadOnlyList<MaskRigJoint> joints,CancellationToken token=default)=>ProjectMaskCore(profile,joints,true,token);
+    private static MaskEligibility? ProjectMaskCore(MovieAnimationPlaybackProfile? profile,
+        IReadOnlyList<MaskRigJoint> joints,bool allowHeightScaling,CancellationToken token)
     {
         token.ThrowIfCancellationRequested();
         if(profile is not {MetadataQualified:true}||profile.AnimMask is not (0 or 2 or 8)||
             profile.SecondaryMaskRaw!=profile.AnimMask||profile.DisableEyes!=0||profile.EnableBlendMask!=0||
             profile.HasGraphReference||profile.BlendToMotionGraph!=0||profile.HasAdditiveReference||
-            profile.Mirror!=0||profile.BodyRetarget!=0||joints.Count is <1 or >8192)return null;
+            profile.Mirror!=0||!allowHeightScaling&&profile.BodyRetarget!=0||joints.Count is <1 or >8192)return null;
         int n=joints.Count; var children=new List<int>[n];
         const uint headKey=0x9EC266B5,lcHeadKey=0x83207FFB; int head=-1,lcHead=-1;
         for(int i=0;i<n;i++)

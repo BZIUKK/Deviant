@@ -128,6 +128,73 @@ class Program
            throw new Exception("Stale/foreign/unsupported coverage must be refused.");
         using var stopped=new CancellationTokenSource();stopped.Cancel();
         try{ab.ProjectUnmaskedAuthoredCoverage(rev,stopped.Token);throw new Exception("Coverage cancellation ignored");}catch(OperationCanceledException){}
+        // Exact native compact merge is a separate sparse source projection, never the strict binder.
+        var audit=NativeAnimationRigBinding.AuditBoundCompactSelectors(rig,body,rev,token)??throw new Exception("Exact compact audit unavailable.");
+        var sa=NativeAnimationRigBinding.ProjectSparseCompactSource(audit,rig,a,p0,rev,token);
+        var sb=NativeAnimationRigBinding.ProjectSparseCompactSource(audit,rig,b,p2,rev,token);
+        if(sa is null||sb is null)throw new Exception($"Actual sparse compact profile unsupported: stored count {audit.StoredSelectorLimit}, second flags mirror={p2.Mirror} bodyRetarget={p2.BodyRetarget} disableEyes={p2.DisableEyes} graph={p2.HasGraphReference} blendMask={p2.EnableBlendMask} additive={p2.HasAdditiveReference}.");
+        Console.WriteLine($"Stored selector upper bound={sa.StoredSelectorLimit} (runtime request may be smaller), rig={rig.MatrixCount}, native scalar340={body.Scalar340}");
+        int directSampleRows=0;
+        var exactHead=rig.Entries.Single(e=>e.Descriptor.Key==0x9EC266B5).Ordinal;
+        if(rig.Entries.Any(e=>e.Descriptor.Key==0x83207FFB))throw new Exception("Exact independent optional head-root fixture changed.");
+        bool HeadDescendant(int ordinal){for(int i=ordinal;i>=0;){uint parent=rig.Entries[i].Node.StoredParent;if(parent==exactHead)return true;i=parent==uint.MaxValue?-1:(int)parent;}return false;}
+        var rawCompact=body.CompactRecords.ToDictionary(r=>r.Key);
+        foreach(var pair in new[]{(Projection:sa,Source:a,Profile:p0),(Projection:sb,Source:b,Profile:p2)})
+        {
+            var projected=pair.Projection;var samples=pair.Source.Samples;
+            if(projected.Tracks.Count!=samples.Tracks.Count||projected.Tracks.Any(r=>r.Status==NativeAnimationRigBinding.SparseCompactTrackStatus.Eligible&&(r.MeasuredChanging is null||(r.MeasuredChanging.Value&~r.EncodedDynamic)!=0)))throw new Exception("Exact sparse source rows changed or constant channel varied.");
+            Console.WriteLine($"SPARSE clip={projected.ClipIdentity.Ordinal} mask={projected.Mask} retarget={projected.BodyRetargetEnabled}: "+string.Join(", ",projected.Tracks.GroupBy(x=>x.Status).Select(g=>$"{g.Key}={g.Count()}")));
+            Console.WriteLine($"  eligible stored TRS={projected.EligibleTracks*3} encodedDynamic={projected.Tracks.Where(r=>r.MeasuredChanging is not null).Sum(r=>Count(r.EncodedDynamic))} measuredChanging={projected.Tracks.Where(r=>r.MeasuredChanging is not null).Sum(r=>Count(r.MeasuredChanging!.Value))}");
+            // Independent direct stored table and parent-chain check, not the projection's merge result.
+            foreach(var r in projected.Tracks)
+            {
+                token.ThrowIfCancellationRequested();
+                var actualStatus=NativeAnimationRigBinding.SparseCompactTrackStatus.Absent;ushort? actualSelector=null;
+                if(rawCompact.TryGetValue(r.Key,out var compact))
+                {
+                    int selector=compact.Index16A;
+                    if(selector!=0&&(rig.Entries[selector-1].Descriptor.Word16A&0xfff0)!=0)
+                        actualStatus=NativeAnimationRigBinding.SparseCompactTrackStatus.SpecialTableOnly;
+                    else
+                    {
+                        actualSelector=compact.Index16A;
+                        actualStatus=selector>=body.Scalar340+1?NativeAnimationRigBinding.SparseCompactTrackStatus.OutsideStoredSelectorBound:
+                            projected.Mask==2&&(selector==0||!HeadDescendant(selector-1))?NativeAnimationRigBinding.SparseCompactTrackStatus.MaskExcluded:
+                            NativeAnimationRigBinding.SparseCompactTrackStatus.Eligible;
+                    }
+                }
+                if(r.Status!=actualStatus||r.TargetSelector!=actualSelector)throw new Exception("Sparse independent native selector/parent-chain comparison differs.");
+            }
+            if(projected.MinimumRuntimeSelectorCountForAllEligible!=projected.Tracks.Where(r=>r.Status==NativeAnimationRigBinding.SparseCompactTrackStatus.Eligible).Max(r=>r.TargetSelector!.Value)+1||projected.MinimumRuntimeSelectorCountForAllEligible>projected.StoredSelectorLimit)throw new Exception("Runtime minimum selector count differs.");
+            Console.WriteLine($"  owner selector eligible={projected.Tracks.Count(r=>r.Status==NativeAnimationRigBinding.SparseCompactTrackStatus.Eligible&&r.TargetSelector==0)}; minimum runtime request count to include all eligible={projected.MinimumRuntimeSelectorCountForAllEligible}");
+            foreach(int frame in new[]{0,samples.Timing.Count/2,samples.Timing.Count-1}.Distinct())
+            {
+                var actual=NativeAnimationRigBinding.SampleSparseCompactSourceFrame(projected,pair.Source,audit,rig,pair.Profile,frame,rev,token)??throw new Exception("Exact sparse source frame unavailable.");
+                directSampleRows+=actual.Count;
+                if(actual.Count!=projected.EligibleTracks||actual.Any(r=>r.SourceValue!=samples.RawSample(frame,r.Track)||samples.Tracks[r.Track].Key!=r.Key||
+                    audit.Table.Normal.Count(n=>n.Key==r.Key&&n.Selector==r.TargetSelector)!=1))throw new Exception("Sparse source frame differs from exact decoded values/selector.");
+            }
+        }
+        var sparseShared=sa.Tracks.Where(r=>r.Status==NativeAnimationRigBinding.SparseCompactTrackStatus.Eligible)
+            .Select(r=>(r.Key,r.TargetSelector)).Intersect(sb.Tracks.Where(r=>r.Status==NativeAnimationRigBinding.SparseCompactTrackStatus.Eligible).Select(r=>(r.Key,r.TargetSelector))).Count();
+        if(sa.StoredSelectorLimit!=313||sa.EligibleTracks!=83||sb.EligibleTracks!=186||sb.Tracks.Count(r=>r.Status==NativeAnimationRigBinding.SparseCompactTrackStatus.Absent)!=6||sparseShared!=0||
+            sa.Tracks.Where(r=>r.Status==NativeAnimationRigBinding.SparseCompactTrackStatus.Eligible).Select(r=>r.TargetSelector).Intersect(sb.Tracks.Where(r=>r.Status==NativeAnimationRigBinding.SparseCompactTrackStatus.Eligible).Select(r=>r.TargetSelector)).Any()||
+            NativeAnimationRigBinding.SampleSparseCompactSourceFrame(sa,b,audit,rig,p0,0,rev,token) is not null||
+            NativeAnimationRigBinding.SampleSparseCompactSourceFrame(sa,a,audit,rig,p0,0,rev with{PhysicalSourceStamp="stale"},token) is not null||
+            NativeAnimationRigBinding.ProjectSparseCompactSource(audit,rig,a,p0 with{Mirror=1},rev,token) is not null||
+            NativeAnimationRigBinding.ProjectSparseCompactSource(audit,rig,a,p0,rev with{PhysicalSourceStamp="stale"},token) is not null||
+            NativeAnimationRigBinding.SampleSparseCompactSourceFrame(sa,a,audit,rig,p0,-1,rev,token) is not null)
+            throw new Exception("Sparse exact source controls failed.");
+        // Malformed receipt cannot silently substitute a selector, source, rig, flags or status.
+        var badRows=sa.Tracks.Select((r,i)=>i==0?r with{TargetSelector=ushort.MaxValue}:r).ToArray();
+        if(NativeAnimationRigBinding.SampleSparseCompactSourceFrame(sa with{Tracks=badRows},a,audit,rig,p0,0,rev,token) is not null||
+           NativeAnimationRigBinding.SampleSparseCompactSourceFrame(sa with{SkeletonIdentity=new(source.IndexContentId,1)},a,audit,rig,p0,0,rev,token) is not null||
+           NativeAnimationRigBinding.SampleSparseCompactSourceFrame(sa,a,audit,rig,p0 with{BodyRetarget=0},0,rev,token) is not null)
+            throw new Exception("Malformed sparse source receipt was accepted.");
+        try{NativeAnimationRigBinding.SampleSparseCompactSourceFrame(sa,a,audit,rig,p0,0,rev,stopped.Token);throw new Exception("Sparse sample cancellation ignored");}catch(OperationCanceledException){}
+        try{NativeAnimationRigBinding.ProjectSparseCompactSource(audit,rig,a,p0,rev,stopped.Token);throw new Exception("Sparse projection cancellation ignored");}catch(OperationCanceledException){}
+        Console.WriteLine($"Independent direct source frame rows={directSampleRows}; exact compact selector and stored parent-chain cross-check complete.");
+        Console.WriteLine($"SPARSE eligible source selector overlap={sparseShared}, authored TRS={sparseShared*3}; pre-retarget source samples verified, no target or blended pose.");
         Console.WriteLine("PAIR OVERLAP unavailable: second exact clip does not bind completely to the selected rig; no partial pose or combined channel coverage published.");
         lease.EnsureUnchanged();a.EnsureUnchanged();b.EnsureUnchanged();
     }
@@ -251,6 +318,22 @@ class Program
         throw new Exception("Malformed or capped compact diagnostics must stay unknown.");
     using(var compactCancel=new CancellationTokenSource()){compactCancel.Cancel();try{NativeAnimationRigBinding.AuditCompactSelectors(compactFlags,compactRows,compactCancel.Token);throw new Exception("Compact audit cancellation ignored");}catch(OperationCanceledException){}}
     Console.WriteLine("PASS bounded native compact key metadata: canonical owner, selectors, low-nibble filter, normal sorted candidates, special/absent, malformed/duplicate/capped/cancel; strict clip binding unchanged.");
+    var sparseKeys=new uint[]{0,5,10,15,20,35,40,99};
+    var sparseMask=new CinematicIntervalSweep.MaskEligibility([0,1,4],false);
+    var sparseRows=NativeAnimationRigBinding.DiagnoseSparseCompactEligibility(compactAudit,sparseKeys,sparseMask,3);
+    if(sparseRows is null||!sparseRows.Select(r=>r.Status).SequenceEqual([
+        NativeAnimationRigBinding.SparseCompactTrackStatus.MaskExcluded,NativeAnimationRigBinding.SparseCompactTrackStatus.Absent,
+        NativeAnimationRigBinding.SparseCompactTrackStatus.Eligible,NativeAnimationRigBinding.SparseCompactTrackStatus.SpecialTableOnly,
+        NativeAnimationRigBinding.SparseCompactTrackStatus.Eligible,NativeAnimationRigBinding.SparseCompactTrackStatus.SpecialTableOnly,
+        NativeAnimationRigBinding.SparseCompactTrackStatus.OutsideStoredSelectorBound,NativeAnimationRigBinding.SparseCompactTrackStatus.Absent])||
+       NativeAnimationRigBinding.DiagnoseSparseCompactEligibility(compactAudit,[20],new([0],true),6)?[0] is not {TargetSelector:2,Status:NativeAnimationRigBinding.SparseCompactTrackStatus.MaskExcluded}||
+       NativeAnimationRigBinding.DiagnoseSparseCompactEligibility(compactAudit,[0],new([],true),3)?[0] is not {TargetSelector:0,Status:NativeAnimationRigBinding.SparseCompactTrackStatus.Eligible}||
+       NativeAnimationRigBinding.DiagnoseSparseCompactEligibility(compactAudit,sparseKeys,new([0,0],true),3) is not null||
+       NativeAnimationRigBinding.DiagnoseSparseCompactEligibility(compactAudit,sparseKeys,new([5],true),3) is not null||
+       NativeAnimationRigBinding.DiagnoseSparseCompactEligibility(compactAudit,sparseKeys,sparseMask,7) is not null)
+        throw new Exception("Sparse compact exact mask/bound outcome mismatch.");
+    using(var sparseCancel=new CancellationTokenSource()){sparseCancel.Cancel();try{NativeAnimationRigBinding.DiagnoseSparseCompactEligibility(compactAudit,sparseKeys,sparseMask,3,sparseCancel.Token);throw new Exception("Sparse cancellation ignored");}catch(OperationCanceledException){}}
+    Console.WriteLine("PASS sparse native compact statuses: owner, normal, special, absent, mask excluded, outside stored bound, malformed and cancel.");
     var profiled=CinematicIntervalSweep.Plan([new CinematicIntervalSweep.Action(1,1,0,5){Playback=p},new CinematicIntervalSweep.Action(2,1,1,3){Playback=p with{LayerName=new("StoredB",7)}}],0,5);
     if(profiled.Single(i=>i.Start==1&&i.End==3) is not {} profileOverlap||profileOverlap.UniqueActions.ContainsKey(1)||profileOverlap.OverlapReasons[1]!=CinematicIntervalSweep.OverlapKind.DifferentNamedLayers||
        !CinematicIntervalSweep.DescribeOverlap(profileOverlap.OverlapReasons[1]).Contains("unverified"))throw new Exception("Stored overlap must remain unresolved");
