@@ -10,6 +10,12 @@ public sealed class WelcomeMotionSurface : FrameworkElement
     private Dictionary<int, double> hot = [], next = [];
     private readonly List<(double X,double Y,double Glow)> dots=[];
     private double cachedCell; private StreamGeometry[][] shapes=[];
+    private readonly List<TranslateTransform> columns=[];
+    private RectangleGeometry? clip;
+    private TranslateTransform? offset;
+    private RadialGradientBrush? veil;
+    private LinearGradientBrush? railFade;
+    private (Point Center,double Radius,Color Paper,bool Dark) veilKey;
     private WelcomeIndexBlend? lastBlend;
     private readonly Dictionary<(Color, byte), SolidColorBrush> brushes = [];
     private readonly Dictionary<(Color, byte, double), Pen> pens = [];
@@ -40,12 +46,14 @@ public sealed class WelcomeMotionSurface : FrameworkElement
         Color glowRim = Hue(C(69,199,255),C(255,216,79),C(255,96,129));
         Color hotFace=dark?Hue(C(25,187,255),C(255,212,50),C(255,88,121)):Hue(C(0,170,255),C(242,177,0),C(239,34,78));
         Color hotRim=Hue(C(180,247,255),C(255,247,174),C(255,203,216));
-        dc.PushClip(new RectangleGeometry(new Rect(RenderSize)));
+        if(clip is null||clip.Rect.Size!=RenderSize){clip=new RectangleGeometry(new Rect(RenderSize));clip.Freeze();}
+        dc.PushClip(clip);
         dc.DrawRectangle(B(field,1),null,new Rect(RenderSize));
-        dc.PushTransform(new TranslateTransform(-origin.X, -origin.Y));
+        if(offset is null||offset.X!=-origin.X||offset.Y!=-origin.Y){offset=new TranslateTransform(-origin.X,-origin.Y);offset.Freeze();}
+        dc.PushTransform(offset);
         double cell = WelcomeMotionMath.Width(viewport.Width), rowHeight = cell * .73;
         dots.Clear();next.Clear();
-        if(cachedCell!=cell||shapes.Length!=2){cachedCell=cell;shapes=[Shape(cell,rowHeight),Shape(cell,-rowHeight)];}
+        if(cachedCell!=cell||shapes.Length!=2){cachedCell=cell;columns.Clear();shapes=[Shape(cell,rowHeight),Shape(cell,-rowHeight)];}
         double left = origin.X, right = origin.X + ActualWidth;
         int firstRow = Math.Max(0, (int)Math.Floor(origin.Y / rowHeight)-1), lastRow = (int)Math.Ceiling((origin.Y+ActualHeight)/rowHeight);
         for(int j=firstRow;j<lastRow;j++)
@@ -53,6 +61,14 @@ public sealed class WelcomeMotionSurface : FrameworkElement
             double y=j*rowHeight,Y=y+rowHeight,A=WelcomeMotionMath.Shift(j,cell,clock.Time,clock.Travel,clock.DriftSeed),Z=A+cell*.5;
             // Keep indices in the reference lattice while enumerating only visible cells.
             int first=(int)Math.Floor((left-Math.Max(A,Z))/cell)-1,last=(int)Math.Ceiling((right-Math.Min(A,Z))/cell)+1;
+            // Each row moves as a unit. Column transforms are relative to its first
+            // visible cell, keeping the cache independent of elapsed drift.
+            while(columns.Count<2*(last-first+1))
+            {
+                var column=new TranslateTransform(columns.Count*.5*cell,(columns.Count&1)*rowHeight);
+                column.Freeze();columns.Add(column);
+            }
+            var row=new TranslateTransform(A+first*cell,y);row.Freeze();dc.PushTransform(row);
             for(int i=first;i<=last;i++)
             {
                 double x=A+i*cell,z=Z+i*cell; int key=unchecked(j*100003+i*13);
@@ -62,14 +78,15 @@ public sealed class WelcomeMotionSurface : FrameworkElement
                     int k=unchecked(key+inv);
                     if(Math.Max(X+cell,tipX)<left||Math.Min(X,tipX)>right)continue;
                     double intensity=WelcomeMotionMath.Light(k,clock.LightTime,false,staticFrame),a=(.11+.59*WelcomeMotionMath.Hash(k+172))*intensity*pulse;
-                    dc.PushTransform(new TranslateTransform(X,bas));
+                    dc.PushTransform(columns[(i-first)*2+inv]);
                     Face(dc,shapes[inv][0],face,a,P(rim,.17+intensity*.16,.85));
-                    if(a>.005) foreach(var f in Facets(X,bas,cell,tipX,tip))
-                    { int id=unchecked(k*4+f.Part);Face(dc,shapes[inv][f.Part],WelcomeMotionMath.Hash(id+821)>.46?Colors.White:facet,.47*a*WelcomeMotionMath.Hash(id+312)); }
+                    if(a>.005) for(int part=1;part<=4;part++)
+                    { int id=unchecked(k*4+part);Face(dc,shapes[inv][part],WelcomeMotionMath.Hash(id+821)>.46?Colors.White:facet,.47*a*WelcomeMotionMath.Hash(id+312)); }
                     if(!staticFrame&&(!hover.IsEmpty||hot.Count>0))
                     {
-                        foreach(var f in Facets(X,bas,cell,tipX,tip))
+                        for(int part=1;part<=4;part++)
                         {
+                            var f=Facet(X,bas,cell,tipX,tip,part);
                             int id=unchecked(k*128+4+f.Part); double heat=WelcomeMotionMath.Heat(hot.GetValueOrDefault(id),WelcomeMotionMath.Touches(f.X,f.Z,f.Y,f.T,f.W,hover),dt);
                             if(heat<=.002)continue; next[id]=heat;
                             Face(dc,shapes[inv][f.Part],hotFace,heat*(.56+.29*WelcomeMotionMath.Hash(id)),P(glow,heat*.25,4));
@@ -80,13 +97,19 @@ public sealed class WelcomeMotionSurface : FrameworkElement
                 }
                 if(x>=left-12&&x<right+12)dots.Add((x,y,WelcomeMotionMath.Light(key+5,clock.LightTime,true,staticFrame)));
             }
+            dc.Pop();
         }
         (hot,next)=(next,hot);
         var center = new Point((viewport.Width+railWidth)/2,viewport.Height*.44);
         double radius=Math.Max(340,Math.Min(viewport.Width*.49,640));
-        var veil=new RadialGradientBrush {MappingMode=BrushMappingMode.Absolute,Center=center,GradientOrigin=center,RadiusX=radius,RadiusY=radius};
-        veil.GradientStops.Add(new GradientStop(Color.FromArgb(dark?(byte)0xb8:(byte)0xcf,paper.R,paper.G,paper.B),0));
-        veil.GradientStops.Add(new GradientStop(Color.FromArgb(0, paper.R,paper.G,paper.B),1)); veil.Freeze();
+        if(veil is null||veilKey!=(center,radius,paper,dark))
+        {
+            veilKey=(center,radius,paper,dark);
+            veil=new RadialGradientBrush {MappingMode=BrushMappingMode.Absolute,Center=center,GradientOrigin=center,RadiusX=radius,RadiusY=radius};
+            veil.GradientStops.Add(new GradientStop(Color.FromArgb(dark?(byte)0xb8:(byte)0xcf,paper.R,paper.G,paper.B),0));
+            veil.GradientStops.Add(new GradientStop(Color.FromArgb(0, paper.R,paper.G,paper.B),1)); veil.Freeze();
+            railFade=null;
+        }
         dc.DrawRectangle(veil,null,new Rect(origin,RenderSize));
         foreach(var (x,y,p) in dots)
         {
@@ -104,8 +127,12 @@ public sealed class WelcomeMotionSurface : FrameworkElement
             double visible=Math.Min(fade,ActualHeight-end);
             if(visible>0)
             {
-                var brush=new LinearGradientBrush(Color.FromArgb(179,paper.R,paper.G,paper.B),Color.FromArgb(0,paper.R,paper.G,paper.B),90);brush.Freeze();
-                dc.DrawRectangle(brush,null,new Rect(0,end,ActualWidth,visible));
+                if(railFade is null)
+                {
+                    railFade=new LinearGradientBrush(Color.FromArgb(179,paper.R,paper.G,paper.B),Color.FromArgb(0,paper.R,paper.G,paper.B),90);
+                    railFade.Freeze();
+                }
+                dc.DrawRectangle(railFade,null,new Rect(0,end,ActualWidth,visible));
             }
         }
         dc.Pop();
@@ -123,10 +150,19 @@ public sealed class WelcomeMotionSurface : FrameworkElement
     {
         var g=new StreamGeometry();using(var c=g.Open()){c.BeginFigure(new Point(x,y),true,true);c.LineTo(new Point(x+w,y),true,false);c.LineTo(new Point(z,t),true,false);}g.Freeze();return g;
     }
-    private static StreamGeometry[] Shape(double width,double tip)=>[Geometry(0,0,width,width*.5,tip),..Facets(0,0,width,width*.5,tip).Select(f=>Geometry(f.X,f.Y,f.W,f.Z,f.T))];
-    private static IEnumerable<(double X,double Y,double W,double Z,double T,int Part)> Facets(double x,double y,double w,double z,double t)
+    private static StreamGeometry[] Shape(double width,double tip)
+    {
+        var result=new StreamGeometry[5];result[0]=Geometry(0,0,width,width*.5,tip);
+        for(int part=1;part<=4;part++)
+        {
+            var f=Facet(0,0,width,width*.5,tip,part);
+            result[part]=Geometry(f.X,f.Y,f.W,f.Z,f.T);
+        }
+        return result;
+    }
+    private static (double X,double Y,double W,double Z,double T,int Part) Facet(double x,double y,double w,double z,double t,int part)
     {
         double m=(x+z)/2,h=(y+t)/2,v=w/2;
-        yield return (x,y,v,m,h,1);yield return(x+v,y,v,m+v,h,2);yield return(m,h,v,z,t,3);yield return(m,h,v,x+v,y,4);
+        return part switch {1=>(x,y,v,m,h,1),2=>(x+v,y,v,m+v,h,2),3=>(m,h,v,z,t,3),_=>(m,h,v,x+v,y,4)};
     }
 }

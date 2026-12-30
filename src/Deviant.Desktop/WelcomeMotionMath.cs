@@ -53,6 +53,34 @@ public static class WelcomeMotionMath
         enabled && loaded && visible && !minimized && !reduced && !saver;
 }
 
+/// <summary>Admit at most one update per distinct composition frame. Carry the fractional
+/// part of a period so a 60 Hz cap on a 165 Hz display does not become a 55 Hz cap.</summary>
+public sealed class WelcomeFrameCadence
+{
+    private long? previous;
+    private long phase;
+    private int rate;
+    public void Reset()=>previous=null;
+    public bool Admit(TimeSpan timestamp,int targetHz)
+    {
+        long now=timestamp.Ticks;
+        if(previous==now)return false;
+        int hz=Math.Clamp(targetHz,10,1000);
+        if(previous is not long last||now<last||rate!=hz)
+        {
+            // Centre the first deadline between frames so sub-millisecond rounding at
+            // the native refresh rate doesn't drop an otherwise on-time frame.
+            previous=now;rate=hz;phase=TimeSpan.TicksPerSecond/2;
+            return true;
+        }
+        previous=now;
+        phase+=Math.Min(now-last,TimeSpan.TicksPerSecond)*hz;
+        if(phase<TimeSpan.TicksPerSecond)return false;
+        phase%=TimeSpan.TicksPerSecond; // discard missed frames, never queue catch-up work
+        return true;
+    }
+}
+
 public sealed class WelcomeMotionClock
 {
     public WelcomeMotionClock(int? seed=null) => DriftSeed = seed ?? Random.Shared.Next(int.MaxValue);
