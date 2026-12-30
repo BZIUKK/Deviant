@@ -979,6 +979,43 @@ class Program
     try{_=CinematicOverlapCensus.Analyze([pair],Bind,rankMemory,new CancellationToken(true));throw new Exception("Census cancellation ignored.");}catch(OperationCanceledException){}
     Console.WriteLine("PASS metadata-only same-role overlap census, exact binding/transition/unknown/multiplicity/half-open/rank and budget guards.");
     if(census.RankedLists.Count!=3||!census.RankedLists.Select(c=>c.Entry.ListStart).SequenceEqual(new[]{101,100,111})||!census.RankedLists.Select(c=>c.ActorSeconds).SequenceEqual(new[]{8d,6d,5d})||census.RankedLists[0].Roles!=2||census.RankedLists[0].Actions!=4||census.RankedLists[1].Roles!=1||census.RankedLists[1].Actions!=2||census.RankedLists[1].Spans!=1||census.RankedLists[1].SingleStoredRoleLabel is not null)throw new Exception("Distinct per-list combined candidate summaries lost exact role/span totals or ranked order.");
+    {
+      ResourceIdentity Id(long n,string? member=null)=>new("plan-fixture",n,member);
+      var planRevision=new SourceRevision("plan-fixture","immutable");
+      CinematicOverlapQualification.Clip Clip(long n)=>new(Id(n),(uint)n,new(Id(n),1,8));
+      CinematicOverlapQualification.Rig Rig(long n)=>new(Id(n),Id(n+1),Id(n+1,"skeleton"),Id(n+1,"node"),(uint)n,new string('a',64));
+      CinematicOverlapQualification.Request Read(long n,long bytes)=>new(Id(n),29,(uint)n,"fixture",0,bytes,bytes);
+      CinematicOverlapQualification.Candidate Candidate(long rig,long clip,long script,double seconds,long sharedCost=100,long occurrenceCost=10)
+      {
+        var a=Clip(clip);var b=Clip(clip+1);var target=Rig(rig);
+        CinematicOverlapQualification.ActionReceipt Action(int index,CinematicOverlapQualification.Clip c)=>new(index,index*10,index*10+5,new string('b',64),c,Id(999),Id(998),new(Id(999),0,8),new(target.Catalog,0,9));
+        return new(new(target,a,b),new(planRevision,Id(script),new string('c',64),0,100,new string('d',64),7,8,"fixture",0,seconds,Action(0,a),Action(1,b),[Read(script,occurrenceCost)]),[Read(rig,sharedCost)]);
+      }
+      var p1=Candidate(1,100,1000,40);var p2=Candidate(1,100,1001,30);var p3=Candidate(1,200,1002,90);var p4=Candidate(2,300,1003,20);
+      var plan=CinematicOverlapQualification.Plan([p1,p2,p3,p4,p1],5,0,rankMemory);
+      if(plan.Groups.Count!=3||plan.Groups[0].Pair!=p3.Pair||plan.Groups[1].Pair!=p4.Pair||plan.Groups[2].Pair!=p1.Pair||plan.Groups[2].Occurrences.Count!=2||plan.Groups[2].RequestedBytes!=120||plan.RequestedBytes!=340||plan.DeferredSpans!=1||rankMemory.UsedBytes!=0)throw new Exception("Bulk plan grouping, exact occurrence dedup, diversity or shared costs failed.");
+      var reverse=CinematicOverlapQualification.Plan([p4,p3,p2,p1,p1],5,0,rankMemory);
+      if(!reverse.Groups.Select(g=>g.Pair).SequenceEqual(plan.Groups.Select(g=>g.Pair)))throw new Exception("Bulk plan depends on input ordering.");
+      var limited=CinematicOverlapQualification.Plan([p3,p4],2,0,rankMemory,maximumBytes:110);
+      if(limited.Groups.Count!=1||limited.RequestedBytes!=110||limited.DeferredSpans!=1)throw new Exception("Bulk planned read cap ignored.");
+      var caps=CinematicOverlapQualification.Plan(Enumerable.Range(0,30).Select(i=>Candidate(i/2+10,100+i/2*2,2000+i,20)).ToArray(),30,0,rankMemory);
+      if(caps.Groups.Count!=8||caps.Groups.Sum(g=>g.Occurrences.Count)!=16||caps.DeferredSpans!=14||rankMemory.UsedBytes!=0)throw new Exception("Bulk group/occurrence caps failed.");
+      var invalid=CinematicOverlapQualification.Plan([p1 with{Occurrence=p1.Occurrence with{End=double.NaN}},p2 with{Shared=[Read(1,long.MaxValue)]}],2,0,rankMemory);
+      if(invalid.Groups.Count!=0||invalid.RequestedBytes!=0)throw new Exception("Invalid bulk planning input admitted.");
+      try{_=CinematicOverlapQualification.Plan([p1],1,0,rankMemory,new CancellationToken(true));throw new Exception("Bulk plan cancellation ignored.");}catch(OperationCanceledException){}
+      using(var scarce=rankMemory.Reserve(15L*1024*1024,"planner pressure")){try{_=CinematicOverlapQualification.Plan([p1],1,0,rankMemory);throw new Exception("Bulk planning budget ignored.");}catch(Deviant.Core.ArchiveException e)when(e.Code=="AssetMemoryLimit"){}if(rankMemory.UsedBytes!=scarce.Bytes)throw new Exception("Bulk planning budget leaked.");}
+      var stamp=new Deviant.Core.FileStamp(true,"fixture",50,1,1,true);string approvedPlan=CinematicOverlapQualification.Digest(plan);
+      var correctedPlan=CinematicOverlapQualification.ChargeIndexVerification(plan,stamp,approvedPlan,50);
+      if(correctedPlan.RequestedBytes!=490||correctedPlan.IndexVerificationBytes!=50||correctedPlan.Groups[0].RequestedBytes!=160||CinematicOverlapQualification.Digest(plan)!=approvedPlan||correctedPlan.Groups[0].Shared!=plan.Groups[0].Shared)throw new Exception("Full index charge changed reviewed resources or miscounted bytes.");
+      foreach(var invalidStamp in new[]{stamp with{Reliable=false},stamp with{Exists=false},stamp with{Length=51}}){try{_=CinematicOverlapQualification.ChargeIndexVerification(plan,invalidStamp,approvedPlan,50);throw new Exception("Unsafe or changed index stamp accepted.");}catch(Deviant.Core.ArchiveException e)when(e.Code=="SourceChanged"){} }
+      try{_=CinematicOverlapQualification.ChargeIndexVerification(plan,stamp,new string('0',64),50);throw new Exception("Changed manifest accepted.");}catch(Deviant.Core.ArchiveException e)when(e.Code=="SourceChanged"){}
+      try{_=CinematicOverlapQualification.ChargeIndexVerification(plan,stamp with{Length=512L*1024*1024},approvedPlan,512L*1024*1024);throw new Exception("Index verification cap ignored.");}catch(CinematicOverlapQualification.ReadLimitException){}
+      var guard=new CinematicOverlapQualification.RequestGuard(200);
+      void Refuse(Action f){try{f();throw new Exception("Read admission guard bypassed.");}catch(CinematicOverlapQualification.ReadLimitException){}}
+      Refuse(()=>guard.Admit("VerificationRead",1));guard.Begin(correctedPlan.Groups[0]);guard.Admit("VerificationRead",50);Refuse(()=>guard.Begin(correctedPlan.Groups[1]));Refuse(()=>guard.Admit("ArchiveRead",111));if(guard.GroupRequestedBytes!=50||guard.End()!=50||guard.Active||guard.TotalRequestedBytes!=50)throw new Exception("Group refusal accounting changed.");
+      Refuse(()=>guard.Begin(correctedPlan.Groups[1]));guard.Begin(correctedPlan.Groups[1] with{RequestedBytes=150});guard.Admit("ArchiveRead",150);Refuse(()=>guard.Admit("ArchiveRead",1));if(guard.End()!=150||guard.TotalRequestedBytes!=200||guard.Active)throw new Exception("Total refusal accounting changed.");
+      Console.WriteLine("PASS exact reviewed index charge, reliable stamp/digest guards, full group and total admission/refusal accounting.");      Console.WriteLine("PASS bulk manifest pure grouping/dedup/rig diversity/stable order, exact caps, malformed cost, cancellation and budget cleanup.");
+    }
     var cappedLists=CinematicOverlapCensus.Analyze(Enumerable.Range(0,530).Select(i=>pair with{ListStart=i}).ToArray(),Bind,rankMemory);
     if(cappedLists.CandidateLists!=530||cappedLists.RankedLists.Count!=CinematicOverlapCensus.MaximumRankedLists||cappedLists.RankedLists[0].Entry.ListStart!=0||cappedLists.RankedLists[^1].Entry.ListStart!=511||cappedLists.RankedLists.Select(c=>c.Entry.ListStart).Distinct().Count()!=512||rankMemory.UsedBytes!=0)throw new Exception("Combined list result cap/order/budget failed.");
     using(var scarce=rankMemory.Reserve(12L*1024*1024,"fixture pressure")){try{_=CinematicOverlapCensus.Analyze([pair],Bind,rankMemory);throw new Exception("Combined metadata budget bypassed.");}catch(Deviant.Core.ArchiveException e)when(e.Code=="AssetMemoryLimit"){}if(rankMemory.UsedBytes!=scarce.Bytes)throw new Exception("Refused census leaked memory.");}
@@ -1133,6 +1170,47 @@ class Program
     using(var canceled=new CancellationTokenSource()){canceled.Cancel();await library.FindAsync(canceled.Token);}
     if(library.ModelChoices.Count!=0||library.IsProcessing)throw new Exception("Cancelled library published rows.");
     await library.FindAsync();
+    if(args.Contains("--overlap-manifest-only")||args.Contains("--overlap-qualification"))
+    {
+      var idx=view.ScriptRoles.CurrentCinematicIndex!;var reg=view.ScriptRoles.CurrentRegistryRoleIndex!;var cmp=view.ScriptRoles.CurrentRigCompatibilityIndex!;
+      var readGuard=new CinematicOverlapQualification.RequestGuard(399544588);CinematicOverlapQualification.Group? active=null;
+      using var admission=AssetLoadDiagnostics.UseArchiveReadAdmission(readGuard.Admit);
+      long before=budget.UsedBytes;
+      var census=CinematicOverlapCensus.Analyze(idx.Cutscenes,a=>CinematicOverlapCensus.FromRetained(a,reg,cmp),budget);
+      var manifest=CinematicOverlapQualification.BuildManifest(snapshot,idx,reg,cmp,census,budget);
+      if(manifest.Groups.Count==0||manifest.Groups.Count>8||manifest.Groups.Sum(g=>g.Occurrences.Count)>16||manifest.RequestedBytes>512L*1024*1024||readGuard.TotalRequestedBytes!=0||budget.UsedBytes!=before)throw new Exception("Manifest missing, oversized or not read-only.");
+      string digest=CinematicOverlapQualification.Digest(manifest);
+      Console.WriteLine($"MANIFEST corpus={census.CandidateLists} lists, {census.Spans[CinematicOverlapCensus.Outcome.ExactMetadataCandidate]} spans, ranked={manifest.RankedSpans}, rejected={manifest.RejectedMetadata}, deferred={manifest.DeferredSpans}, groups={manifest.Groups.Count}, occurrences={manifest.Groups.Sum(g=>g.Occurrences.Count)}, planned requested bytes={manifest.RequestedBytes}, sha256={digest}");
+      if(args.Contains("--overlap-manifest-only"))
+      {
+        Console.WriteLine("MANIFEST "+System.Text.Json.JsonSerializer.Serialize(manifest));
+        await view.ClearAsync();if(budget.UsedBytes!=0)throw new Exception("Manifest retained workspace ledger.");await view.DisposeAsync();Console.WriteLine("PASS manifest-only; zero post-index source reads, ledger0; no clip/geometry admissions.");exit=0;return;
+      }
+      const string approved="d998ffb18d2f6a83eef7314d79af412adc5d6e4e7f85f12de9a7bb73805e7767";
+      if(digest!=approved||manifest.Groups.Count!=8||manifest.Groups.Sum(g=>g.Occurrences.Count)!=12||manifest.RequestedBytes!=315824196)throw new Exception("Reviewed exact manifest changed. No payload admissions allowed.");
+      var corrected=CinematicOverlapQualification.ChargeIndexVerification(manifest,snapshot.IndexStamp,approved,10465049);
+      long[] caps=[52614839,43082215,52617599,46597215,45638237,46759077,60822597,51412809];
+      if(corrected.RequestedBytes!=399544588||corrected.IndexVerificationBytes!=10465049||!corrected.Groups.Select(g=>g.RequestedBytes).SequenceEqual(caps)||corrected.ReviewedResourceManifestSha256!=approved)throw new Exception("Reviewed index-charge correction changed.");
+      Console.WriteLine($"CORRECTED full index verification={corrected.IndexVerificationBytes} per group, total={corrected.RequestedBytes}; identical original manifest.");      void Progress(CinematicOverlapQualification.Group? group)
+      {
+        if(group is not null){if(active is not null)throw new Exception("Overlapping group leases.");active=group;readGuard.Begin(group);Console.WriteLine($"BEGIN exact group rig={group.Pair.Rig.Container.Ordinal}, clips={group.Pair.First.Identity.Ordinal}/{group.Pair.Second.Identity.Ordinal}, cap={group.RequestedBytes}");}
+        else{if(active is null)throw new Exception("No active group.");Console.WriteLine($"END exact group requested={readGuard.End()} / {active.RequestedBytes}");active=null;}
+      }
+      try{_=await CinematicOverlapQualification.QualifyAsync(snapshot,idx,reg,cmp,census,new string('0',64),10465049,budget,Progress);throw new Exception("Changed manifest admitted.");}catch(Deviant.Core.ArchiveException e)when(e.Code=="SourceChanged"){}
+      try{_=await CinematicOverlapQualification.QualifyAsync(snapshot,idx,reg,cmp,census,approved,10465049,budget,Progress,new CancellationToken(true));throw new Exception("Cancelled manifest admitted.");}catch(OperationCanceledException){}
+      if(active is not null||readGuard.TotalRequestedBytes!=0||budget.UsedBytes!=before)throw new Exception("Preflight refused manifest leaked or read payload.");
+      using var wall=new CancellationTokenSource(TimeSpan.FromMinutes(3));
+      var result=await CinematicOverlapQualification.QualifyAsync(snapshot,idx,reg,cmp,census,approved,10465049,budget,Progress,wall.Token);
+      if(active is not null||budget.UsedBytes!=before||result.ManifestSha256!=approved)throw new Exception("Batch failed to release leases.");
+      var outcomes=result.Groups.SelectMany(g=>g.Occurrences).ToArray();
+      foreach(var r in outcomes)Console.WriteLine($"RESULT {r.Occurrence.Label}, script{r.Occurrence.Script.Ordinal}:{r.Occurrence.ListStart} actions{r.Occurrence.First.Index}/{r.Occurrence.Second.Index}, {r.Occurrence.Start:R}..{r.Occurrence.End:R}, {r.Outcome}: {r.Diagnostic??"three-sample offline reference-local only"}, clip SHA={r.FirstClipSha256}/{r.SecondClipSha256}, samples={r.Samples}, matrices={r.Matrices} ({r.UntouchedMatrices} untouched), scalars={r.Scalars}, primary selectors={r.PrimarySelectors}, scalar selectors={r.ScalarSelectors}, native-skip absent primary={r.AbsentPrimary}");
+      var qualified=outcomes.Where(r=>r.Outcome==CinematicOverlapQualification.Qualification.SampledReferenceLocal).ToArray();
+      if(qualified.Any(r=>r.Samples!=3||r.Matrices==0||r.FirstClipSha256 is not {Length:64}||r.SecondClipSha256 is not {Length:64})||result.DeferredOccurrences+outcomes.Length!=12||(!result.Cancelled&&outcomes.Length!=12))throw new Exception("Invalid qualification accounting.");
+      var control=qualified.SingleOrDefault(r=>r.Occurrence.Script.Ordinal==41578&&r.Occurrence.First.Index==0&&r.Occurrence.Second.Index==4);
+      if(control is null||control.Matrices!=870||control.Scalars!=42||control.PrimarySelectors!=137||control.ScalarSelectors!=14)throw new Exception("Known independent NPC positive control did not match.");
+      Console.WriteLine($"BATCH groups={result.Groups.Count}/8, occurrences={outcomes.Length}/12, qualified={qualified.Length}, refused={outcomes.Length-qualified.Length}, deferred={result.DeferredOccurrences}, cancelled={result.Cancelled}, sampled candidate actor-seconds={qualified.Sum(r=>r.Occurrence.End-r.Occurrence.Start):R}, matrices={qualified.Sum(r=>r.Matrices)}, untouched={qualified.Sum(r=>r.UntouchedMatrices)}, scalars={qualified.Sum(r=>r.Scalars)}, requested={readGuard.TotalRequestedBytes}/399544588");
+      await view.ClearAsync();if(budget.UsedBytes!=0)throw new Exception("Qualification retained workspace ledger.");await view.DisposeAsync();Console.WriteLine("PASS reviewed exact batch only, current receipts and independent samples, final ledger0; no geometry, rendered playback, world placement or persistent cache.");exit=0;return;
+    }
     if(args.Contains("--overlap-census-only"))
     {
       var censusIndex=view.ScriptRoles.CurrentCinematicIndex!;var censusRegistry=view.ScriptRoles.CurrentRegistryRoleIndex!;var censusCompatibility=view.ScriptRoles.CurrentRigCompatibilityIndex!;var censusEntries=censusIndex.Cutscenes;long censusScriptBytes=censusIndex.ScriptBytesRead,censusClipBytes=censusIndex.ClipHeaderBytesRead;
