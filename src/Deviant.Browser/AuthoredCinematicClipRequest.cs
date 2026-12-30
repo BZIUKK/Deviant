@@ -33,12 +33,33 @@ public sealed class AuthoredCinematicClipRequest
             throw new InvalidDataException("Select a qualified exact authored clip and model variant key match.");
         return new(cinematic.Revision,new FileRevisionProvider().Capture(Path.ChangeExtension(source.IndexPath,".dep")),action,role,evidence,previewStoredSegment){Cutscene=previewStoredSegment&&cinematic.Cutscenes.Any(e=>ReferenceEquals(e,cutscene))?cutscene:null};
     }
+    // Separate experimental admission, never returned by the strict Create path.
+    internal static AuthoredCinematicClipRequest? TryCreateExperimental(ArchiveSnapshot source, MovieCinematicBulkIndex cinematic,CinematicRegistryRoleIndex registry,CinematicRigCompatibilityIndex compatibility,CinematicActionReference action,CinematicCutsceneEntry entry)
+    {
+        cinematic.EnsureCurrent(source);registry.EnsureCurrent(source);
+        if(!cinematic.Rows.Any(r=>ReferenceEquals(r,action))||registry.ForAction(action) is not {HasStoredCharacterCatalog:true,Model.HasUniqueRigDirectoryCandidate:true} role||
+            compatibility.ForAction(action,registry) is not {TrackFlagsQualified:true,RootRelativeFlag:false,ExternalReference:null,SkeletonIdentity:not null,NodeArrayIdentity:not null,AmbiguousKeys:0} evidence||
+            evidence.Status is not (CinematicRigKeyStatus.PrimaryKeysMatch or CinematicRigKeyStatus.MissingOrAmbiguousRigKeys)||
+            role.Model!.Catalog!=evidence.Pair.Catalog||role.Model.Container!=evidence.Pair.Container||evidence.Pair.Clip!=action.Clip||action.AuxiliaryGraph is not null)return null;
+        return new(cinematic.Revision,new FileRevisionProvider().Capture(Path.ChangeExtension(source.IndexPath,".dep")),action,role,evidence,true){Cutscene=entry,Experimental=true};
+    }
+    internal bool Experimental {get;private init;}
     public async Task<AuthoredCinematicSegmentSpec?> RevalidateAsync(ArchiveSnapshot source,AssetMemoryBudget budget,CancellationToken token=default)
+    {
+        if(Experimental)throw new InvalidOperationException("Experimental action must not use strict admission.");
+        return (await RevalidateCoreAsync(source,budget,token).ConfigureAwait(false)).Segment;
+    }
+    internal Task<(AuthoredCinematicSegmentSpec? Segment,MovieTimelineAction? Decoded)> RevalidateExperimentalAsync(ArchiveSnapshot source,AssetMemoryBudget budget,CancellationToken token)
+    {
+        if(!Experimental)throw new InvalidOperationException("Expected separate experimental admission.");
+        return RevalidateCoreAsync(source,budget,token);
+    }
+    private async Task<(AuthoredCinematicSegmentSpec? Segment,MovieTimelineAction? Decoded)> RevalidateCoreAsync(ArchiveSnapshot source,AssetMemoryBudget budget,CancellationToken token=default)
     {
         token.ThrowIfCancellationRequested();EnsureCurrent(source);
         using var pinned=ArchiveSourceSession.Acquire(source,(size,category)=>budget.Reserve(size,category));var resolver=new ArchiveResourceResolver(source);
         var script=Record(Action.Script,4288);if(script.StoredSize>8*1024*1024)throw new InvalidDataException("Script scope unavailable.");
-        AuthoredCinematicSegmentSpec? segment=null;
+        AuthoredCinematicSegmentSpec? segment=null;MovieTimelineAction? actionProof=null;
         using(var scratch=budget.Reserve(checked(script.StoredSize*2+65536),"authored cinematic action proof"))
         {
             var bytes=await resolver.ReadAsync(Action.Script,0,(int)script.StoredSize,token).ConfigureAwait(false);
@@ -46,7 +67,8 @@ public sealed class AuthoredCinematicClipRequest
             var decoded=new MovieTimelineReader().DecodeActionFromSnapshot(script.Type,bytes,Action.ActionStart,token);
             if(decoded.EndOffset!=Action.ActionEnd||Hash(decoded.EncodedAction.Span)!=Action.ActionSha256||decoded.AnimationReference!=Action.RawClip||decoded.StoredAliasKeys!=Action.Keys)
                 throw new InvalidDataException("Exact cinematic action proof changed.");
-            if(PreviewStoredSegment&&Action.AuxiliaryGraph is null&&CanAttempt(Role,Evidence))segment=AuthoredCinematicSegmentSpec.FromAction(decoded);
+            if(PreviewStoredSegment&&Action.AuxiliaryGraph is null&&(Experimental||CanAttempt(Role,Evidence)))segment=AuthoredCinematicSegmentSpec.FromAction(decoded);
+            if(Experimental){if(decoded.EncodedAction.Length>65536)throw new InvalidDataException("Experimental action metadata cap.");actionProof=decoded with{EncodedAction=decoded.EncodedAction.ToArray()};}
         }
         var clip=Record(Clip,2033);if(clip.Id!=Action.RawClip.Id||source.Records.Count(r=>r.Type==2033&&r.Id==clip.Id)!=1)throw new InvalidDataException("Exact cinematic clip identity ambiguous.");
         if(Role.Group is not {} group||Role.Collection is not {} collection||Role.ObjectGuid is not {} guid||Role.StoredCharacterCatalog is not {} expectedCatalog)throw new InvalidDataException("Authored registry declaration unavailable.");
@@ -71,7 +93,7 @@ public sealed class AuthoredCinematicClipRequest
         if(BinaryPrimitives.ReadUInt32LittleEndian(stored)!=29||BinaryPrimitives.ReadUInt32LittleEndian(stored.AsSpan(4))!=model.Id)
             throw new ArchiveException("SourceChanged","Authored catalog model pair changed.");
         token.ThrowIfCancellationRequested();EnsureCurrent(source);
-        return segment;
+        return (segment,actionProof);
         ResourceRecord Record(ResourceIdentity id,uint type)
         {if(id.IndexContentId!=Revision.IndexContentId||id.MemberPath is not null||id.Ordinal<0||id.Ordinal>=source.Records.Count||source.Records[(int)id.Ordinal] is not {Validity:ResourceValidity.Valid} row||row.Type!=type)throw new InvalidDataException("Exact authored source identity unavailable.");return row;}
     }

@@ -10,7 +10,8 @@ public sealed class CinematicSequenceRequest
 {
     public CinematicCutsceneEntry Entry { get; }
     public IReadOnlyList<AuthoredCinematicClipRequest> Candidates { get; }
-    private CinematicSequenceRequest(CinematicCutsceneEntry entry,IReadOnlyList<AuthoredCinematicClipRequest> candidates){Entry=entry;Candidates=candidates;}
+    internal IReadOnlyList<AuthoredCinematicClipRequest> ExperimentalCandidates {get;}
+    private CinematicSequenceRequest(CinematicCutsceneEntry entry,IReadOnlyList<AuthoredCinematicClipRequest> candidates,IReadOnlyList<AuthoredCinematicClipRequest> experimental){Entry=entry;Candidates=candidates;ExperimentalCandidates=experimental;}
     public static ulong? CandidateObjectGuid(CinematicActionReference action,CinematicRegistryRoleIndex registry,CinematicRigCompatibilityIndex compatibility)
     {var role=registry.ForAction(action);return AuthoredCinematicClipRequest.CanAttempt(role,compatibility.ForAction(action,registry))?role!.ObjectGuid:null;}
     public static bool CanAttempt(CinematicCutsceneEntry entry,CinematicRegistryRoleIndex registry,CinematicRigCompatibilityIndex compatibility)
@@ -28,7 +29,8 @@ public sealed class CinematicSequenceRequest
         if(!cinematic.Cutscenes.Any(e=>ReferenceEquals(e,entry))||!CanAttempt(entry,registry,compatibility))throw new InvalidDataException("Two exact stored character roles are not available in this cutscene.");
         var candidates=entry.ExactIndexedAnimations.Where(a=>AuthoredCinematicClipRequest.CanAttempt(registry.ForAction(a),compatibility.ForAction(a,registry)))
             .Select(a=>AuthoredCinematicClipRequest.Create(source,cinematic,registry,compatibility,a,true,entry)).ToArray();
-        return new(entry,Array.AsReadOnly(candidates));
+        var experimental=entry.ExactIndexedAnimations.Count<=512?entry.ExactIndexedAnimations.Select(a=>AuthoredCinematicClipRequest.TryCreateExperimental(source,cinematic,registry,compatibility,a,entry)).OfType<AuthoredCinematicClipRequest>().ToArray():[];
+        return new(entry,Array.AsReadOnly(candidates),Array.AsReadOnly(experimental));
     }
 }
 
@@ -79,7 +81,8 @@ public sealed partial class CinematicSequenceSession : IDisposable
         public string Label=>Request.Role.DeclarationLabel??Request.Action.RoleName;
         public void Dispose(){try{alternate.Dispose();}finally{try{Clip.Dispose();}finally{try{Model.Dispose();}finally{bindingRetention.Dispose();}}}}
     }
-    public sealed record SlotFrame(int ActionIndex,float SourceSeconds,ModelAnimationFrame Pose,ResourceIdentity Clip);
+    public sealed record SlotFrame(int ActionIndex,float SourceSeconds,ModelAnimationFrame Pose,ResourceIdentity Clip)
+    {public IReadOnlyList<NativeAnimationRigBinding.ExperimentalSourceReceipt>? ExperimentalSources {get;init;}}
     public sealed class Frame : IDisposable
     {
         public double TimelineSeconds {get;}
@@ -135,7 +138,7 @@ public sealed partial class CinematicSequenceSession : IDisposable
         if(entry.Revision!=revision||!ReferenceEquals(provider.SharedMemoryBudget,budget)||!ReferenceEquals(models.MemoryBudget,budget)||provider.Revision!=revision||models.Revision!=revision||entry.ExactIndexedAnimations.Count!=entry.QualifiedAnimationActions)
             throw new InvalidDataException("Sequence source or budget mismatch.");
         var row=source.Records[(int)entry.Script.Ordinal];if(row.Type!=4288||row.StoredSize>MovieTimelineReader.MaximumBulkInputBytes||entry.TrailerStart>row.StoredSize||entry.ListEnd>entry.TrailerStart)throw new InvalidDataException("Selected sequence extent unavailable.");
-        Candidate[] candidates;IReadOnlyList<CinematicIntervalSweep.Interval> plan;
+        Candidate[] candidates;IReadOnlyList<CinematicIntervalSweep.Interval> plan;ExperimentalCandidate[] experimental;
         using(var pin=ArchiveSourceSession.Acquire(source,(size,category)=>budget.Reserve(size,category)))
         using(var scratch=budget.Reserve(checked(row.StoredSize*4+16L*1024*1024),"sequence exact list proof"))
         {
@@ -157,6 +160,7 @@ public sealed partial class CinematicSequenceSession : IDisposable
             var finite=doc.Actions.Select(a=>a.PhysicalTiming).Where(c=>c.StartSeconds is not null&&c.EndSeconds is not null&&c.EndSeconds>=c.StartSeconds).ToArray();
             if(finite.Length==0)throw new InvalidDataException("Known finite action extent unavailable.");
             plan=CinematicIntervalSweep.Plan(doc.Actions.Where(a=>a.AnimationReference is not null).Select(a=>new CinematicIntervalSweep.Action(a.Index,a.StoredAliasKeys?.Primary??0,a.PhysicalTiming.StartSeconds,a.PhysicalTiming.EndSeconds){Playback=a.AnimationPlaybackProfile}).ToArray(),finite.Min(c=>c.StartSeconds!.Value),finite.Max(c=>c.EndSeconds!.Value),token);
+            experimental=FindExperimentalCandidates(request,doc,plan,token);
         }
         using var planning=budget.Reserve(checked(16384+plan.Sum(i=>(long)(i.UniqueActions.Count+i.AmbiguousRoles.Count)*160+256)+candidates.Length*1024L),"bounded interval sweep plan");
         var pairs=(from a in candidates from b in candidates where a.FullClear&&b.FullClear&&a.Request.Action.ActionStart<b.Request.Action.ActionStart&&a.Request.Action.Keys.Primary!=b.Request.Action.Keys.Primary&&a.Request.Role.ObjectGuid!=b.Request.Role.ObjectGuid
@@ -212,7 +216,7 @@ public sealed partial class CinematicSequenceSession : IDisposable
                     var owned=new CinematicSequenceSession(source,budget,entry.DisplayName,third is null?[first,second]:[first,second,third],primary,expanded,timeline,retention);
                     // Prove all admitted actual pose frames before returning any session to the renderer.
                     using(var frame=owned.Sample(0,token)){}using(var frame=owned.Sample(owned.Duration*.5,token)){}
-                    if(timeline is not null)owned.PrepareLazyPlan(source,candidates,plan,budget,token);
+                    if(timeline is not null){owned.PrepareLazyPlan(source,candidates,plan,budget,token);owned.PrepareExperimental(experimental);}
                     first=null;second=null;third=null;timeline=null;return owned;
                 }
                 catch(Exception e) when(e is InvalidDataException or IOException){failure=e.Message;}
@@ -366,7 +370,7 @@ public sealed partial class CinematicSequenceSession : IDisposable
     {
         token.ThrowIfCancellationRequested();ObjectDisposedException.ThrowIf(retention is null,this);
         if(Interlocked.CompareExchange(ref sampling,1,0)!=0)throw new InvalidOperationException("Stored cutscene sampling must be serialized.");
-        try{return await SampleStoredClockCoreAsync(elapsed,token,true).ConfigureAwait(false);}
+        try{ReleaseExperimentalAdmission();return await SampleStoredClockCoreAsync(elapsed,token,true).ConfigureAwait(false);}
         finally{Volatile.Write(ref sampling,0);}
     }
     private async Task<Frame> SampleStoredClockCoreAsync(double elapsed,CancellationToken token,bool recordCoverage)
@@ -402,5 +406,5 @@ public sealed partial class CinematicSequenceSession : IDisposable
             catch{foreach(var slot in slots)slot?.Pose.Dispose();throw;}
     }
     private static string Hash(ReadOnlySpan<byte> bytes)=>Convert.ToHexString(SHA256.HashData(bytes)).ToLowerInvariant();
-    public void Dispose(){if(Interlocked.Exchange(ref retention,null) is not {} lease)return;try{timeline?.Dispose();foreach(var actor in Actors)actor.Dispose();}finally{lazyRetention?.Dispose();lazyRetention=null;lazySpans=[];verifiedAlternates.Clear();lease.Dispose();}}
+    public void Dispose(){if(Interlocked.Exchange(ref retention,null) is not {} lease)return;try{DisposeExperimental();timeline?.Dispose();foreach(var actor in Actors)actor.Dispose();}finally{lazyRetention?.Dispose();lazyRetention=null;lazySpans=[];verifiedAlternates.Clear();lease.Dispose();}}
 }

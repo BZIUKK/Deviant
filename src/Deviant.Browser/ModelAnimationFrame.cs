@@ -25,6 +25,27 @@ public sealed class ModelAnimationFrame : IDisposable
         if (!float.IsFinite(seconds) || skeleton.Identity != binding.SkeletonIdentity || skeleton.Revision != binding.Revision ||
             skeleton.Joints.Count != binding.Joints.Count || jointKeysBySourceOrdinal.Count != binding.Joints.Count)
             throw new InvalidDataException("AnimationFrameSourceMismatch");
+        return CreateCore(geometry,skeleton,binding,jointKeysBySourceOrdinal,()=>binding.GlobalPose(seconds,inPlace,token),budget,token);
+    }
+    internal static ModelAnimationFrame CreateExperimental(GeometryAsset geometry,FbxSkeletonExportInput skeleton,NativeAnimationRigBinding binding,
+        IReadOnlyDictionary<int,string> keys,NativeAnimationRigBinding.ExperimentalReferenceOverlay overlay,AssetMemoryBudget budget,CancellationToken token)
+    {
+        if(overlay.Revision!=binding.Revision||overlay.SkeletonIdentity!=binding.SkeletonIdentity||skeleton.Identity!=binding.SkeletonIdentity||skeleton.Revision!=binding.Revision||skeleton.Joints.Count!=binding.Joints.Count||keys.Count!=binding.Joints.Count||overlay.LocalMatrices.Count!=binding.Joints.Count)
+            throw new InvalidDataException("ExperimentalFrameSourceMismatch");
+        return CreateCore(geometry,skeleton,binding,keys,()=>{
+            var globals=new Matrix4x4[binding.Joints.Count];var state=new byte[globals.Length];var path=new Stack<int>();
+            for(int i=0;i<globals.Length;i++){
+                token.ThrowIfCancellationRequested();int current=i;
+                while(current>=0){if((uint)current>=globals.Length||state[current]==1)throw new InvalidDataException("ExperimentalFrameHierarchyMismatch");if(state[current]==2)break;
+                    var node=binding.Joints[current];if(node.NodeOrdinal!=current)throw new InvalidDataException("ExperimentalFrameOrdinalMismatch");state[current]=1;path.Push(current);current=node.ParentOrdinal??-1;}
+                while(path.TryPop(out current)){var parent=binding.Joints[current].ParentOrdinal;globals[current]=overlay.LocalMatrices[current]*(parent is int ordinal?globals[ordinal]:Matrix4x4.Identity);state[current]=2;}
+            }
+            return globals;
+        },budget,token);
+    }
+    private static ModelAnimationFrame CreateCore(GeometryAsset geometry,FbxSkeletonExportInput skeleton,NativeAnimationRigBinding binding,
+        IReadOnlyDictionary<int,string> jointKeysBySourceOrdinal,Func<Matrix4x4[]> getGlobal,AssetMemoryBudget budget,CancellationToken token)
+    {
         long vertices = geometry.Primitives.Sum(primitive => (long)primitive.Positions.Count);
         if (vertices is < 1 or > 8_000_000 || geometry.Primitives.Count > 8192)
             throw new InvalidDataException("AnimationFrameVertexLimit");
@@ -32,7 +53,7 @@ public sealed class ModelAnimationFrame : IDisposable
         try
         {
             var joints = skeleton.Joints.Select((joint, ordinal) => (joint, ordinal)).ToDictionary(pair => pair.joint.Key, StringComparer.Ordinal);
-            var global = binding.GlobalPose(seconds, inPlace, token);
+            var global = getGlobal();
             var jointWorlds = new Matrix4x4[joints.Count]; var assigned = new bool[joints.Count];
             foreach (var node in binding.Joints)
             {
