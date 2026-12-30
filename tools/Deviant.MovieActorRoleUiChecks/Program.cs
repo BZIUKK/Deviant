@@ -141,6 +141,106 @@ class Program
     }
     if(compactBudget.UsedBytes!=0)throw new Exception("Exact compact rig ledger leak.");Console.WriteLine($"PASS same exact NODEAR compact key metadata, bounded reads={read:N0}, ledger=0; no clip read or binding promotion.");exit=0;return;
    }
+   if(args.Length==2&&args[1]=="--bulk-selected-overlap-proof")
+   {
+    using var cancel=new CancellationTokenSource(TimeSpan.FromSeconds(90));var token=cancel.Token;
+    long read=0;void Admit(string stage,long n){token.ThrowIfCancellationRequested();if(n<0||n>96L*1024*1024-read)throw new InvalidDataException("Exact bulk-selected source read cap.");read+=n;}
+    using var admission=AssetLoadDiagnostics.UseArchiveReadAdmission(Admit);
+    var path=ArchiveReader.ResolveIndex(args[0]);Admit("IndexOpen",checked(2*new FileInfo(path).Length));var source=await new ArchiveReader().OpenAsync(path,cancellationToken:token);
+    if(source.IndexContentId!="e1a97a33ae8c9e651266dc2370aa5e18b64db697bc83b77f16c84031b62c36a4"||source.Records[5045].Type!=29||source.Records[4944].Type!=3)throw new Exception("Exact bulk-selected model context changed.");
+    var rev=new SourceRevision(source.IndexContentId,source.PhysicalSourceStamp);ResourceIdentity Id(long n)=>new(source.IndexContentId,n);
+    const ulong role=0xF81F7CA0E91F1330UL;var proofBudget=new AssetMemoryBudget(512L*1024*1024);var script=source.Records[41578];
+    if(script.Type!=4288||script.StoredSize>MovieTimelineReader.MaximumBulkInputBytes)throw new Exception("Exact bulk-selected script changed.");
+    (MovieTimelineAction First,MovieTimelineAction Second,double Start,double End)[] pairs;
+    using(var scratch=proofBudget.Reserve(checked(script.StoredSize*4+16L*1024*1024),"exact bulk-selected action proof"))
+    {
+        var bytes=await new ArchiveResourceResolver(source).ReadAsync(Id(41578),0,checked((int)script.StoredSize),token);
+        var doc=new MovieTimelineReader().DecodePrefix(script.Type,bytes,334,2754,token);
+        if(!doc.Complete||doc.ListSha256!="c302d4c3aab57fe1fe06ba3895a4e95cbf81df1fe910a6a065c389786aba3dbd")throw new Exception("Exact bulk-selected list changed.");
+        pairs=new[]{(0,4,0d,36.2d),(1,4,36.2d,67.633328125d)}.Select(pair=>(doc.Actions.Single(x=>x.Index==pair.Item1),doc.Actions.Single(x=>x.Index==pair.Item2),pair.Item3,pair.Item4)).ToArray();
+        var overlap=CinematicIntervalSweep.Plan(doc.Actions.Where(x=>x.AnimationReference is not null).Select(x=>new CinematicIntervalSweep.Action(x.Index,x.StoredAliasKeys?.Primary??0,x.PhysicalTiming.StartSeconds,x.PhysicalTiming.EndSeconds){Playback=x.AnimationPlaybackProfile}).ToArray(),0,67.633328125d,token);
+        foreach(var (first,second,start,end) in pairs)
+        {
+            if(first.StoredAliasKeys?.Primary!=role||second.StoredAliasKeys?.Primary!=role||first.PhysicalTiming.StartSeconds>start||first.PhysicalTiming.EndSeconds<end||second.PhysicalTiming.StartSeconds>start||second.PhysicalTiming.EndSeconds<end||!overlap.Where(i=>i.Start<end&&i.End>start).All(i=>!i.UnknownRoleActive&&i.AmbiguousRoles.Contains(role)&&i.OverlapReasons[role]!=CinematicIntervalSweep.OverlapKind.UncertainInterval))throw new Exception("Exact selected active intervals changed.");
+            var exact=doc.Actions.Where(x=>x.AnimationReference is not null&&x.StoredAliasKeys?.Primary==role&&x.PhysicalTiming.StartSeconds<end&&x.PhysicalTiming.EndSeconds>start).Select(x=>x.Index).ToArray();if(!exact.SequenceEqual(new[]{first.Index,second.Index}))throw new Exception("Exact selected active pair changed.");
+            if(CinematicOverlapCensus.ClassifyProfile(first.AnimationPlaybackProfile)!=CinematicOverlapCensus.Profile.Candidate||CinematicOverlapCensus.ClassifyProfile(second.AnimationPlaybackProfile)!=CinematicOverlapCensus.Profile.Candidate)throw new Exception("Exact retained profile changed.");
+        }
+    }
+    void CheckClip(MovieTimelineAction action,long ordinal,uint native){var r=source.Records[(int)ordinal];if(action.AnimationReference!=new MovieTypedReference(2033,native)||r.Type!=2033||r.Id!=native||r.Validity!=Deviant.Core.ResourceValidity.Valid||source.Records.Count(x=>x.Type==2033&&x.Id==native)!=1)throw new Exception("Exact clip join changed.");Console.WriteLine($"EXACT action{action.Index} -> ordinal{ordinal}, native2033:{native}, size={r.StoredSize}, volume={r.VolumeName}");}
+    CheckClip(pairs[0].First,41579,4329);CheckClip(pairs[1].First,41581,4330);foreach(var pair in pairs)CheckClip(pair.Second,41532,5558);
+    Console.WriteLine($"EXACT retained census role={role:X16}, GUID5AFCEAA713C44870, script41578 list334..2754; catalog4944 native3:{source.Records[4944].Id}, container5045 native29:{source.Records[5045].Id}");
+    int qualified=0,refused=0;
+    using(var lease=await NativeContainerLease.OpenMetadataAsync(source,Id(5045),proofBudget,token))
+    using(var scratch=proofBudget.Reserve(64L*1024*1024,"exact bulk-selected rig projection"))
+    using(var a=await NativeInlineAnimationClipSession.OpenAsync(source,Id(41579),4329,proofBudget,"3064136babe95b3a157272a00f977de9b5d57046e4bddb14d146e34856b8aba0",token))
+    using(var b=await NativeInlineAnimationClipSession.OpenAsync(source,Id(41532),5558,proofBudget,"6d52e2d67007b0c1a91ac9152c2007de4dff7ec71f4232ee443a5eea6d8afa05",token))
+    using(var c=await NativeInlineAnimationClipSession.OpenAsync(source,Id(41581),4330,proofBudget,"6006b037a7c1f0f5b39e0e6936324863691cb1a28c71fadfa41f5f48d1e70413",token))
+    {
+        if(!lease.IsMetadataOnly)throw new Exception("Metadata-only rig required.");var skel=lease.Directory.FindNative(2013,26).Single();
+        if(!new SceneEntityReader().TryRead(skel,out var entity,out var error,token)||entity is null||!new NativeSkeletonReader().TryRead(skel,entity,out var sk,out error,token)||sk is null)throw new InvalidDataException(error);
+        if(sk.EntityNode is not {} nodeRef||!uint.TryParse(nodeRef.Id,out var nodeId)||nodeId!=26)throw new Exception("Exact typed NODEAR identity changed.");var node=lease.Directory.FindNative(2138,nodeId).Single();
+        var body=new NativeNodeArrayBodyReader().Read(new NativeNodeArrayReader().Read(node,rev,lease.SourceExtents,token:token),token:token).Value??throw new Exception("Exact NODEAR body unavailable.");
+        if(!new NativeSkeletonNodeArrayBindingReader().TryRead(sk,rev,body,out var rig,out error,token)||rig is null)throw new InvalidDataException(error);
+        if(rig.SkeletonIdentity.MemberPath!="dc-object/96/2013/26"||rig.NodeArrayIdentity.MemberPath!="dc-object/97/2138/26")throw new Exception("Exact retained census rig member changed.");
+        Console.WriteLine($"EXACT rig={rig.SkeletonIdentity.Key} NODEAR={rig.NodeArrayIdentity.Key} joints={rig.Entries.Count}");foreach(var clip in new[]{a,b,c})Console.WriteLine($"SOURCE clip={clip.Identity.Ordinal}, sha={clip.Extent.PayloadSha256}, primary={clip.Samples.Tracks.Count}, secondary={clip.SecondaryTrackCount}, scalarDiagnostic={clip.Samples.SecondaryDiagnostic}, duration={clip.Samples.Timing.Duration:R}");
+        var audit=NativeAnimationRigBinding.AuditBoundCompactSelectors(rig,body,rev,token);var target=NativeSecondaryAnimationProjection.AuditBoundTarget(rig,body,rev,token);
+        if(audit is null||target is null){Console.WriteLine($"BLOCKED rig compact={audit is not null}, scalar table={target is not null}");refused=2;}
+        else
+        {
+          var raw=body.Nodes.Select(n=>System.Numerics.Matrix4x4.CreateScale(n.Components.BasisScale())*System.Numerics.Matrix4x4.CreateFromQuaternion(n.Components.QuaternionXyzw())*System.Numerics.Matrix4x4.CreateTranslation(n.Components.Translation())).ToArray();
+          var globals=new System.Numerics.Matrix4x4[raw.Length];var state=new byte[raw.Length];
+          System.Numerics.Matrix4x4 Global(int i){token.ThrowIfCancellationRequested();if(state[i]==2)return globals[i];if(state[i]==1)throw new InvalidDataException("Reference cycle.");state[i]=1;uint parent=body.Nodes[i].StoredParent;globals[i]=raw[i]*(parent==uint.MaxValue?System.Numerics.Matrix4x4.Identity:Global((int)parent));state[i]=2;return globals[i];}
+          for(int i=0;i<raw.Length;i++)Global(i);var reference=NativeAnimationReferencePose.Create(body,globals,token:token);
+          foreach(var (first,second,start,end) in pairs)
+          {
+            var firstSource=first.Index==0?a:c;var p=first.AnimationPlaybackProfile!;var q=second.AnimationPlaybackProfile!;
+            Console.WriteLine($"PAIR {first.Index}/{second.Index} {start:R}..{end:R}, masks={p.AnimMask}/{q.AnimMask}, retarget={p.BodyRetarget}/{q.BodyRetarget}, offsets={p.UseAnimOffset}/{q.UseAnimOffset}, layers={p.LayerName.Text}/{q.LayerName.Text}");
+            var sa=NativeAnimationRigBinding.ProjectSparseCompactSource(audit,rig,firstSource,p,rev,token);var sb=NativeAnimationRigBinding.ProjectSparseCompactSource(audit,rig,b,q,rev,token);
+            var s0=AuthoredCinematicSegmentSpec.FromAction(first)?.Bind(firstSource.Samples.Timing);var s1=AuthoredCinematicSegmentSpec.FromAction(second)?.Bind(b.Samples.Timing);
+            NativeSecondaryAnimationProjection.Projection? Scalars(NativeInlineAnimationClipSession clip,MovieAnimationPlaybackProfile profile){if(clip.SecondaryTrackCount==0)return null;var mask=CinematicIntervalSweep.ProjectStoredMask(profile with{BodyRetarget=0},rig.Entries.Select(e=>new CinematicIntervalSweep.MaskRigJoint(e.Descriptor.Key,e.Node.StoredParent)).ToArray(),token);return mask is null?null:NativeSecondaryAnimationProjection.Project(target,rig,clip,mask,rev,token);}
+            var scalarA=Scalars(firstSource,p);var scalarB=Scalars(b,q);
+            if(sa is null||sb is null||s0 is null||s1 is null){refused++;Console.WriteLine($"BLOCKED sparse={sa is not null}/{sb is not null}, trim={s0 is not null}/{s1 is not null}, scalar={scalarA is not null}/{scalarB is not null}");continue;}
+            foreach(var pair in new[]{(Projection:sa,Scalar:scalarA),(Projection:sb,Scalar:scalarB)})Console.WriteLine($"SPARSE clip={pair.Projection.ClipIdentity.Ordinal}, stored limit={pair.Projection.StoredSelectorLimit}, minimum runtime count={pair.Projection.MinimumRuntimeSelectorCountForAllEligible}: "+string.Join(", ",pair.Projection.Tracks.GroupBy(r=>r.Status).Select(g=>$"{g.Key}={g.Count()}"))+"; scalar "+string.Join(", ",pair.Scalar?.Tracks.GroupBy(r=>r.Status).Select(g=>$"{g.Key}={g.Count()}")??[]));
+            var primaryA=sa.Tracks.Where(r=>r.Status==NativeAnimationRigBinding.SparseCompactTrackStatus.Eligible).ToArray();var primaryB=sb.Tracks.Where(r=>r.Status==NativeAnimationRigBinding.SparseCompactTrackStatus.Eligible).ToArray();var secondaryA=scalarA?.Tracks.Where(r=>r.Status==NativeSecondaryAnimationProjection.TrackStatus.Eligible).ToArray()??[];var secondaryB=scalarB?.Tracks.Where(r=>r.Status==NativeSecondaryAnimationProjection.TrackStatus.Eligible).ToArray()??[];
+            bool disjoint=NativeAnimationRigBinding.AreExperimentalSelectorsDisjoint([primaryA.Select(r=>r.TargetSelector!.Value).ToArray(),primaryB.Select(r=>r.TargetSelector!.Value).ToArray()],[secondaryA.Select(r=>r.ScalarOrdinal!.Value).ToArray(),secondaryB.Select(r=>r.ScalarOrdinal!.Value).ToArray()],rig.Entries.Count,target.StoredScalarCount,token);
+            var inputs=new[]{new NativeAnimationRigBinding.ExperimentalTimedSource(sa,firstSource,first),new NativeAnimationRigBinding.ExperimentalTimedSource(sb,b,second)};
+            var initial=NativeAnimationRigBinding.ReconstructExperimentalReferenceOverlay(rig,body,reference,inputs,start,rev,token);
+            Console.WriteLine($"DISJOINT {disjoint}, primary intersection={string.Join(",",primaryA.Select(r=>r.TargetSelector).Intersect(primaryB.Select(r=>r.TargetSelector)))}, scalar intersection={string.Join(",",secondaryA.Select(r=>r.ScalarOrdinal).Intersect(secondaryB.Select(r=>r.ScalarOrdinal)))}, scalar target={target.StoredScalarCount}, trimA={s0.TimelineStart:R}..{s0.TimelineEnd:R}, trimB={s1.TimelineStart:R}..{s1.TimelineEnd:R}");
+            if(initial is null){refused++;foreach(double t in new[]{start,(start+end)*.5,end})if(NativeAnimationRigBinding.ReconstructExperimentalReferenceOverlay(rig,body,reference,inputs,t,rev,token) is not null)throw new Exception("Inconsistent exact pair refusal.");Console.WriteLine($"BLOCKED reference-local pair, disjoint={disjoint}, missing scalar={firstSource.SecondaryTrackCount!=0&&scalarA is null}/{b.SecondaryTrackCount!=0&&scalarB is null}");continue;}
+            if(!disjoint)throw new Exception("Collision admitted.");
+            var primaryRows=primaryA.Select(r=>(Source:firstSource,Profile:p,Segment:s0,Row:r)).Concat(primaryB.Select(r=>(Source:b,Profile:q,Segment:s1,Row:r))).ToDictionary(r=>r.Row.TargetSelector!.Value);
+            var scalarRows=secondaryA.Select(r=>(Source:firstSource,Segment:s0,Row:r)).Concat(secondaryB.Select(r=>(Source:b,Segment:s1,Row:r))).ToDictionary(r=>r.Row.ScalarOrdinal!.Value);var defaultScalars=target.Rows.ToDictionary(r=>r.ScalarOrdinal,r=>r.StoredDefault);
+            System.Numerics.Matrix4x4 Matrix(AnimationTransformSample v)=>System.Numerics.Matrix4x4.CreateScale(v.Scale.X,v.Scale.Y,v.Scale.Z)*System.Numerics.Matrix4x4.CreateFromQuaternion(new(v.Rotation.X,v.Rotation.Y,v.Rotation.Z,v.Rotation.W))*System.Numerics.Matrix4x4.CreateTranslation(v.Translation.X,v.Translation.Y,v.Translation.Z);
+            var strict=new NativeAnimationRigBinding(rig,firstSource.Samples,firstSource.Identity,firstSource.Revision,reference);
+            int compared=0,untouched=0,scalarCompared=0,owners=0,reverse=0,strictControls=0,instants=61;
+            for(int frame=0;frame<instants;frame++)
+            {
+              token.ThrowIfCancellationRequested();double t=frame==instants-1?end:start+(end-start)*frame/(instants-1);var got=NativeAnimationRigBinding.ReconstructExperimentalReferenceOverlay(rig,body,reference,inputs,t,rev,token)??throw new Exception("Qualified exact sample refused.");
+              if(got.Sources.Count!=2||got.Sources[0].ActionIndex!=first.Index||got.Sources[1].ActionIndex!=second.Index||got.Sources[0].SourceSeconds!=s0.SourceSeconds(t-s0.TimelineStart)||got.Sources[1].SourceSeconds!=s1.SourceSeconds(t-s1.TimelineStart))throw new Exception("Source receipt mismatch.");
+              for(int j=0;j<rig.MatrixCount;j++)
+              {
+                var expected=Matrix(reference.References[j]);
+                if(primaryRows.TryGetValue(checked((ushort)(j+1)),out var row))
+                {
+                  var v=row.Source.Samples.Sample(row.Segment.SourceSeconds(t-row.Segment.TimelineStart),row.Row.SourceTrack);var basis=reference.References[j];
+                  if((row.Source.Samples.Tracks[row.Row.SourceTrack].Flags&0x40)!=0){float ratio=row.Profile.BodyRetarget==1?AnimationRetargeting.TranslationRatio(row.Source.Samples.SourceHeight,reference.Height):1;var qr=System.Numerics.Quaternion.Multiply(new System.Numerics.Quaternion(basis.Rotation.X,basis.Rotation.Y,basis.Rotation.Z,basis.Rotation.W),new System.Numerics.Quaternion(v.Rotation.X,v.Rotation.Y,v.Rotation.Z,v.Rotation.W));var tr=System.Numerics.Vector3.Transform(new System.Numerics.Vector3(v.Translation.X,v.Translation.Y,v.Translation.Z)*ratio,new System.Numerics.Quaternion(basis.Rotation.X,basis.Rotation.Y,basis.Rotation.Z,basis.Rotation.W))+new System.Numerics.Vector3(basis.Translation.X,basis.Translation.Y,basis.Translation.Z);expected=System.Numerics.Matrix4x4.CreateScale(new System.Numerics.Vector3(v.Scale.X,v.Scale.Y,v.Scale.Z)*new System.Numerics.Vector3(basis.Scale.X,basis.Scale.Y,basis.Scale.Z))*System.Numerics.Matrix4x4.CreateFromQuaternion(qr)*System.Numerics.Matrix4x4.CreateTranslation(tr);}else expected=Matrix(v);
+                }else untouched++;
+                if(got.LocalMatrices[j]!=expected)throw new Exception("Independent joint mismatch.");compared++;
+              }
+              for(ushort j=0;j<target.StoredScalarCount;j++){float expected=scalarRows.TryGetValue(j,out var row)?row.Source.Samples.Secondary!.Sample(row.Segment.SourceSeconds(t-row.Segment.TimelineStart),row.Row.SourceTrack):defaultScalars[j];if(got.IndependentSecondaryValues[j]!=expected)throw new Exception("Independent scalar mismatch.");scalarCompared++;}
+              if(primaryRows.TryGetValue(0,out var own)){var expected=Matrix(own.Source.Samples.Sample(own.Segment.SourceSeconds(t-own.Segment.TimelineStart),own.Row.SourceTrack));if(got.OwnerLocal!=expected||got.OwnerSource!=own.Source.Identity)throw new Exception("Owner mismatch.");}else if(got.OwnerLocal!=System.Numerics.Matrix4x4.Identity||got.OwnerSource is not null)throw new Exception("Unowned mismatch.");owners++;
+              var reordered=NativeAnimationRigBinding.ReconstructExperimentalReferenceOverlay(rig,body,reference,inputs.Reverse().ToArray(),t,rev,token);if(reordered is null||!got.LocalMatrices.SequenceEqual(reordered.LocalMatrices)||!got.IndependentSecondaryValues.SequenceEqual(reordered.IndependentSecondaryValues)||got.OwnerLocal!=reordered.OwnerLocal)throw new Exception("Disjoint order changed pose.");reverse++;
+              if(frame==0||frame==instants/2||frame==instants-1){float t0=s0.SourceSeconds(t-s0.TimelineStart);var expectedStrict=strict.LocalPose(t0);var alone=NativeAnimationRigBinding.ReconstructExperimentalReferenceOverlay(rig,body,reference,[inputs[0]],t,rev,token);if(alone is null||!alone.LocalMatrices.SequenceEqual(expectedStrict)||alone.OwnerLocal!=strict.RootLocalAt(t0))throw new Exception("Strict positive single-source control differs.");strictControls+=expectedStrict.Length;}
+            }
+            if(NativeAnimationRigBinding.ReconstructExperimentalReferenceOverlay(rig,body,reference,inputs,Math.BitDecrement(start),rev,token) is not null||NativeAnimationRigBinding.ReconstructExperimentalReferenceOverlay(rig,body,reference,inputs,Math.BitIncrement(end),rev,token) is not null||NativeAnimationRigBinding.ReconstructExperimentalReferenceOverlay(rig,body,reference,[inputs[0],inputs[0]],start,rev,token) is not null)throw new Exception("Pair boundary or duplicate accepted.");
+            try{NativeAnimationRigBinding.ReconstructExperimentalReferenceOverlay(rig,body,reference,inputs,start,rev,new CancellationToken(true));throw new Exception("Cancellation ignored.");}catch(OperationCanceledException){}
+            qualified++;Console.WriteLine($"PASS exact bulk-selected pair {first.Index}/{second.Index}: {instants} instants, {compared} independent local matrices ({untouched} untouched), {scalarCompared} scalar values, {owners} owner values, {reverse} reverse order, {strictControls} strict positive control matrices; {primaryRows.Count} primary selectors / {scalarRows.Count} scalar, no geometry/render/world claim.");
+          }
+        }
+        a.EnsureUnchanged();b.EnsureUnchanged();c.EnsureUnchanged();lease.EnsureUnchanged();
+    }
+    if(proofBudget.UsedBytes!=0||qualified!=2||refused!=0)throw new Exception("Exact bulk-selected ledger or occurrence count changed.");Console.WriteLine($"Exact directed bulk-selected proof bounded read={read:N0}, final ledger=0, qualified={qualified}, refused={refused}.");exit=0;return;
+   }
    if(args.Length==2&&args[1]=="--luther-overlap-proof")
    {
     using var cancel=new CancellationTokenSource(TimeSpan.FromSeconds(90));var token=cancel.Token;
