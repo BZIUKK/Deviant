@@ -1,10 +1,12 @@
 using System.Buffers.Binary;
+using System.IO.Compression;
 using System.Security.Cryptography;
 using System.Text;
 using Deviant.Archives;
 using Deviant.Assets;
 using Deviant.Core;
 using Deviant.Formats.Narrative;
+using Deviant.Formats.Textures;
 
 int passed = 0;
 void Check(bool ok, string name)
@@ -120,13 +122,55 @@ using (var cts = new CancellationTokenSource())
     catch (OperationCanceledException) { Check(true, "cancellation"); }
 }
 
+var td = new FlowchartThumbnailDecoder();
+var tf = MakeThumbnailFixture();
+FlowchartThumbnailPreview DecodeThumb((byte[] Bytes, int GfxOffset, int GfxLength) f, ushort id = 5, string cls = "test_image",
+    int maxW = 5, int maxH = 3) => td.Decode(f.Bytes, Digest(f.Bytes), f.GfxOffset, f.GfxLength, 1, id, cls, maxW, maxH);
+var pixels = DecodeThumb(tf);
+Check(pixels.Width == 5 && pixels.Height == 3 && pixels.PaddedWidth == 8 && pixels.PaddedHeight == 4 &&
+    pixels.Rgba8.Length == 5 * 3 * 4, "thumbnail nominal crop removes BC3 padding");
+bool exactPixels = true;
+for (int y = 0; y < 3; y++)
+for (int x = 0; x < 5; x++)
+{
+    byte[] expected = x < 4 ? [255, 0, 0, 255] : [0, 255, 0, 255];
+    exactPixels &= pixels.Rgba8.Span.Slice((y * 5 + x) * 4, 4).SequenceEqual(expected);
+}
+Check(exactPixels, "thumbnail decoded BC3 pixels match independent known blocks");
+var smaller = DecodeThumb(tf, maxW: 2, maxH: 2);
+Check(smaller.Width == 2 && smaller.Height == 1 && smaller.Rgba8.Length == 8, "thumbnail bounded aspect-preserving resize");
+Reject(() => DecodeThumb(tf, id: 7), "FlowchartThumbnailUnresolvedSymbol");
+Reject(() => DecodeThumb(tf, cls: "other"), "FlowchartThumbnailUnresolvedSymbol");
+Reject(() => DecodeThumb(MakeThumbnailFixture(duplicateSymbol: true)), "FlowchartThumbnailUnresolvedSymbol");
+Reject(() => DecodeThumb(MakeThumbnailFixture(rawFormat: 2)), "FlowchartThumbnailUnsupportedImageFormat");
+Reject(() => DecodeThumb(MakeThumbnailFixture(ddsFormat: "DXT1")), "FlowchartThumbnailUnsupportedDds");
+Reject(() => DecodeThumb(MakeThumbnailFixture(badPaddedWidth: true)), "FlowchartThumbnailPaddedSize");
+Reject(() => DecodeThumb(MakeThumbnailFixture(corruptZlib: true)), "FlowchartThumbnailZlib");
+Reject(() => DecodeThumb(MakeThumbnailFixture(extraZlib: true)), "FlowchartThumbnailZlib");
+Reject(() => DecodeThumb(MakeThumbnailFixture(badFilename: true)), "FlowchartThumbnailEmbeddedRecord");
+Reject(() => DecodeThumb(MakeThumbnailFixture(badFooter: true)), "FlowchartThumbnailEmbeddedFooterOrCount");
+Reject(() => DecodeThumb(tf, maxW: 513), "FlowchartThumbnailPreviewCap");
+Reject(() => td.Decode(tf.Bytes, new string('0', 64), tf.GfxOffset, tf.GfxLength, 1, 5, "test_image"),
+    "FlowchartThumbnailSourceChanged");
+using (var thumbnailCancellation = new CancellationTokenSource())
+{
+    thumbnailCancellation.Cancel();
+    try
+    {
+        _ = td.Decode(tf.Bytes, Digest(tf.Bytes), tf.GfxOffset, tf.GfxLength, 1, 5, "test_image",
+            token: thumbnailCancellation.Token);
+        throw new Exception("Thumbnail cancellation ignored");
+    }
+    catch (OperationCanceledException) { Check(true, "thumbnail cancellation"); }
+}
+
 if (args.Length == 2 && args[0] == "--family")
 {
     await Family(args[1]);
 }
 else if (args.Length > 0)
 {
-    if (args.Length != 2 || args[0] != "--actual") throw new ArgumentException("Usage: --actual <installed index>");
+    if (args.Length != 2 || (args[0] != "--actual" && args[0] != "--thumbnail")) throw new ArgumentException("Usage: --actual|--thumbnail <installed index>");
     string indexHash = "e1a97a33ae8c9e651266dc2370aa5e18b64db697bc83b77f16c84031b62c36a4";
     const string sourceHash = "e3d42566b35fbcc8e047ffac01b3a47ed23cb8acb591d394c5bbdaa1599ab622";
     const int ordinal = 137569;
@@ -156,6 +200,27 @@ else if (args.Length > 0)
             actual.Links.All(l => l.OriginPoint is not null && l.TargetPoint is not null),
             "actual labels, variables and anchor bindings");
         Console.WriteLine("Actual topology counts only: nodes={0} links={1}", actual.Nodes.Count, actual.Links.Count);
+        if (args[0] == "--thumbnail")
+        {
+            var exact = actual.Nodes.Where(n => n.ThumbnailStatus == FlowchartThumbnailStatus.Exact).ToArray();
+            Check(exact.Length == 2 && exact.Select(n => n.ThumbnailBinding!.CharacterId).Order().SequenceEqual(new ushort[] { 4, 5 }),
+                "actual exact two reviewed thumbnail bindings");
+            foreach (var node in exact)
+            {
+                var binding = node.ThumbnailBinding!;
+                var shot = td.Decode(bytes, actual.InputSha256, actual.GfxOffset, actual.GfxLength,
+                    actual.GfxDescriptorValue, binding.CharacterId, binding.ClassName);
+                string knownDds = binding.CharacterId == 4
+                    ? "c27250f95eae11aeeab5b011a454637b5cf32f245fb6f9b735140b463e8f2596"
+                    : "cf550c836e86209b33b5330bd1148546055c4d9700db06590e4c48c7f006132e";
+                Check(shot.Width == 375 && shot.Height == 128 && shot.NominalWidth == 750 && shot.NominalHeight == 256 &&
+                    shot.PaddedWidth == 752 && shot.PaddedHeight == 256 && shot.DdsSha256 == knownDds &&
+                    shot.Rgba8.Length == 375 * 128 * 4, "actual verified decoded thumbnail " + binding.CharacterId);
+                var rgba = shot.Rgba8.ToArray();
+                Check(rgba.Distinct().Count() > 16, "actual nonuniform RGBA " + binding.CharacterId);
+                Array.Clear(rgba);
+            }
+        }
     }
     finally { Array.Clear(bytes); }
 }
@@ -259,6 +324,70 @@ static async Task Family(string input)
     Console.WriteLine($"Family parsed={successful}/{manifest.Length}, subcharts={subchartCount}, bytes={declared}, nodes={nodeCount}, unpositioned={unpositioned}, links={linkCount}, keys={keys}, conditionalLinks={conditions}, checkpointSymbols={matchingSymbols}/{checkpointNodes}");
     foreach (var (label, list) in new[] { ("node-type",nodeTypes), ("node-attr",attrNames), ("link-attr",linkAttrNames), ("xml-element",childNames) })
         Console.WriteLine(label + " " + string.Join(", ", list.OrderBy(x => x.Key).Select(x => $"{x.Key}={x.Value}")));
+}
+
+static (byte[] Bytes, int GfxOffset, int GfxLength) MakeThumbnailFixture(
+    ushort rawFormat = 1, string ddsFormat = "DXT5", bool corruptZlib = false, bool extraZlib = false,
+    bool badPaddedWidth = false, bool duplicateSymbol = false, bool badFilename = false, bool badFooter = false)
+{
+    // Synthetic 8x4 BC3 image: first block solid red, second block green,
+    // and a declared visible 5x3 extent. No game image content is embedded.
+    byte[] dds = new byte[160];
+    "DDS "u8.CopyTo(dds);
+    void W(int at, uint value) => BinaryPrimitives.WriteUInt32LittleEndian(dds.AsSpan(at), value);
+    W(4,124); W(8,0x81007); W(12,4); W(16,badPaddedWidth ? 4u : 8u); W(20,32); W(28,1);
+    W(76,32); W(80,4); Encoding.ASCII.GetBytes(ddsFormat).CopyTo(dds,84); W(108,0x1000);
+    dds[128] = 255; dds[144] = 255;
+    BinaryPrimitives.WriteUInt16LittleEndian(dds.AsSpan(136), 0xf800);
+    BinaryPrimitives.WriteUInt16LittleEndian(dds.AsSpan(152), 0x07e0);
+    using var zipped = new MemoryStream();
+    using (var z = new ZLibStream(zipped, CompressionLevel.Fastest, leaveOpen: true)) z.Write(dds);
+    byte[] compressed = zipped.ToArray();
+    if (corruptZlib) compressed[^1] ^= 0x80;
+    if (extraZlib) compressed = [.. compressed, 1, 2, 3];
+
+    static void ShortString(BinaryWriter w, string text)
+    { byte[] b = Encoding.UTF8.GetBytes(text); w.Write((byte)b.Length); w.Write(b); }
+    static void LongString(BinaryWriter w, string text)
+    { byte[] b = Encoding.UTF8.GetBytes(text); w.Write(b.Length); w.Write(b); }
+    static void Tag(BinaryWriter w, int tag, byte[] payload)
+    { w.Write((ushort)((tag << 6) | 63)); w.Write(payload.Length); w.Write(payload); }
+    using var gm = new MemoryStream();
+    using (var g = new BinaryWriter(gm, Encoding.UTF8, leaveOpen: true))
+    {
+        g.Write("GFX"u8); g.Write((byte)21); g.Write(0); g.Write((byte)8); g.Write((byte)0);
+        g.Write((ushort)0); g.Write((ushort)1);
+        using var em = new MemoryStream(); using (var e = new BinaryWriter(em, Encoding.UTF8, leaveOpen: true))
+        {
+            e.Write((ushort)5); e.Write((ushort)0); e.Write(rawFormat); e.Write((ushort)5); e.Write((ushort)3);
+            ShortString(e, "test_image"); ShortString(e, "test_image.dds");
+        }
+        Tag(g, 1009, em.ToArray());
+        using var sm = new MemoryStream(); using (var s = new BinaryWriter(sm, Encoding.UTF8, leaveOpen: true))
+        {
+            s.Write((ushort)(duplicateSymbol ? 2 : 1));
+            s.Write((ushort)5); s.Write("test_image"u8); s.Write((byte)0);
+            if (duplicateSymbol) { s.Write((ushort)6); s.Write("test_image"u8); s.Write((byte)0); }
+        }
+        Tag(g, 76, sm.ToArray()); g.Write((ushort)0);
+    }
+    byte[] gfx = gm.ToArray(); BinaryPrimitives.WriteInt32LittleEndian(gfx.AsSpan(4), gfx.Length);
+    using var cm = new MemoryStream();
+    int gfxOffset;
+    using (var c = new BinaryWriter(cm, Encoding.UTF8, leaveOpen: true))
+    {
+        c.Write("COM_CONT"u8); c.Write(6); c.Write(4); c.Write(new byte[8]); c.Write((uint)77); c.Write(new byte[8]);
+        c.Write("MENU_RES"u8); c.Write(6); c.Write(0);
+        LongString(c, "MENU_FLOWCHART_TEST.gfx"); LongString(c, "fixture");
+        c.Write(1f); c.Write(1f); c.Write((byte)1); c.Write(1);
+        LongString(c, "MENU_FLOWCHART_TEST.gfx"); c.Write(gfx.Length);
+        gfxOffset = checked((int)cm.Position); c.Write(gfx);
+        LongString(c, badFilename ? "other.dds" : "test_image.dds");
+        c.Write(compressed.Length + 4); c.Write(dds.Length); c.Write(compressed);
+        c.Write(1); c.Write(badFooter ? 78 : 77); c.Write(0);
+    }
+    byte[] source = cm.ToArray(); BinaryPrimitives.WriteInt32LittleEndian(source.AsSpan(48), source.Length - 52);
+    return (source, gfxOffset, gfx.Length);
 }
 
 static string Digest(ReadOnlySpan<byte> b) => Convert.ToHexString(SHA256.HashData(b)).ToLowerInvariant();
