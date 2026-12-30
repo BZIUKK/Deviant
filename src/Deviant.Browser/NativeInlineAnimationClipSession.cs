@@ -9,9 +9,9 @@ namespace Deviant.Browser;
 public sealed class NativeInlineAnimationClipSession:IDisposable
 {
     private readonly SourceExtentVerificationLease verifier;private readonly AnimationWideSamples samples;private bool disposed;
-    public ResourceIdentity Identity{get;}public SourceRevision Revision{get;}public SourceExtent Extent{get;}public AnimationWideSamples Samples=>!disposed?samples:throw new ObjectDisposedException(nameof(NativeInlineAnimationClipSession));
-    private NativeInlineAnimationClipSession(ResourceIdentity identity,SourceRevision revision,SourceExtent extent,SourceExtentVerificationLease verifier,AnimationWideSamples samples)
-    {Identity=identity;Revision=revision;Extent=extent;this.verifier=verifier;this.samples=samples;}
+    public ResourceIdentity Identity{get;}public SourceRevision Revision{get;}public SourceExtent Extent{get;}public int SecondaryTrackCount{get;}public AnimationWideSamples Samples=>!disposed?samples:throw new ObjectDisposedException(nameof(NativeInlineAnimationClipSession));
+    private NativeInlineAnimationClipSession(ResourceIdentity identity,SourceRevision revision,SourceExtent extent,SourceExtentVerificationLease verifier,AnimationWideSamples samples,int secondaryTrackCount)
+    {Identity=identity;Revision=revision;Extent=extent;this.verifier=verifier;this.samples=samples;SecondaryTrackCount=secondaryTrackCount;}
     public static async Task<NativeInlineAnimationClipSession> OpenAsync(ArchiveSnapshot source,ResourceIdentity identity,uint nativeId,AssetMemoryBudget budget,string? expectedSha256=null,CancellationToken token=default)
     {
         token.ThrowIfCancellationRequested();
@@ -37,7 +37,7 @@ public sealed class NativeInlineAnimationClipSession:IDisposable
                 throw new InvalidDataException("Inline animation stream does not match exact native sizing and EOF.");
             motion=AnimationWideSamples.Read(document,raw.AsMemory((int)offset,(int)length),budget.Reserve,token);
             verified.EnsureUnchanged();
-            var session=new NativeInlineAnimationClipSession(identity,revision,extent,verified,motion);verified=null;motion=null;return session;
+            var session=new NativeInlineAnimationClipSession(identity,revision,extent,verified,motion,descriptor.SecondaryFlags.Length);verified=null;motion=null;return session;
         }
         finally{motion?.Dispose();verified?.Dispose();}
     }

@@ -75,7 +75,7 @@ class Program
     }
     var maskBudget=new AssetMemoryBudget(512L*1024*1024);
     var scriptRow=source.Records[232613];if(scriptRow.Type!=4288||scriptRow.StoredSize>MovieTimelineReader.MaximumBulkInputBytes)throw new Exception("Exact script unavailable");
-    MovieAnimationPlaybackProfile p0,p2;
+    MovieAnimationPlaybackProfile p0,p2;AuthoredCinematicSegmentSpec? spec0,spec2;
     using(var scratch=maskBudget.Reserve(checked(scriptRow.StoredSize*4+16L*1024*1024),"exact animation property fixture"))
     {
       var bytes=await new ArchiveResourceResolver(source).ReadAsync(Id(232613),0,checked((int)scriptRow.StoredSize),token);
@@ -87,7 +87,7 @@ class Program
          a.PhysicalTiming.StartSeconds!=0||b.PhysicalTiming.StartSeconds!=0||
          a.PhysicalTiming.EndSeconds!=b.PhysicalTiming.EndSeconds||a.AnimationPlaybackProfile is not {} ap||b.AnimationPlaybackProfile is not {} bp)
          throw new Exception("Exact authored mask overlap changed.");
-      p0=ap;p2=bp;
+      p0=ap;p2=bp;spec0=AuthoredCinematicSegmentSpec.FromAction(a);spec2=AuthoredCinematicSegmentSpec.FromAction(b);
       Console.WriteLine($"Exact authored overlap 0..{a.PhysicalTiming.EndSeconds:R}, masks {p0.AnimMask}/{p0.SecondaryMaskRaw} and {p2.AnimMask}/{p2.SecondaryMaskRaw}");
     }
     if(source.Records[177508] is not {Type:29,Id:2724})throw new Exception("Exact Alice rig container differs.");
@@ -133,6 +133,8 @@ class Program
         var sa=NativeAnimationRigBinding.ProjectSparseCompactSource(audit,rig,a,p0,rev,token);
         var sb=NativeAnimationRigBinding.ProjectSparseCompactSource(audit,rig,b,p2,rev,token);
         if(sa is null||sb is null)throw new Exception($"Actual sparse compact profile unsupported: stored count {audit.StoredSelectorLimit}, second flags mirror={p2.Mirror} bodyRetarget={p2.BodyRetarget} disableEyes={p2.DisableEyes} graph={p2.HasGraphReference} blendMask={p2.EnableBlendMask} additive={p2.HasAdditiveReference}.");
+        var segment0=spec0?.Bind(a.Samples.Timing);var segment2=spec2?.Bind(b.Samples.Timing);
+        Console.WriteLine($"POSE PROFILE: secondaryTracks={a.SecondaryTrackCount}/{b.SecondaryTrackCount}; sourceHeights={a.Samples.SourceHeight:R}/{b.Samples.SourceHeight:R}; relativeTracks={a.Samples.Tracks.Count(t=>(t.Flags&64)!=0)}/{b.Samples.Tracks.Count(t=>(t.Flags&64)!=0)}; segments={segment0 is not null}/{segment2 is not null}; actionAbsolute={p0.Absolute}/{p2.Absolute}; offsets={p0.UseAnimOffset}/{p2.UseAnimOffset}; transitions={p0.HasStoredTransition}/{p2.HasStoredTransition}");
         Console.WriteLine($"Stored selector upper bound={sa.StoredSelectorLimit} (runtime request may be smaller), rig={rig.MatrixCount}, native scalar340={body.Scalar340}");
         int directSampleRows=0;
         var exactHead=rig.Entries.Single(e=>e.Descriptor.Key==0x9EC266B5).Ordinal;
@@ -195,6 +197,69 @@ class Program
         try{NativeAnimationRigBinding.ProjectSparseCompactSource(audit,rig,a,p0,rev,stopped.Token);throw new Exception("Sparse projection cancellation ignored");}catch(OperationCanceledException){}
         Console.WriteLine($"Independent direct source frame rows={directSampleRows}; exact compact selector and stored parent-chain cross-check complete.");
         Console.WriteLine($"SPARSE eligible source selector overlap={sparseShared}, authored TRS={sparseShared*3}; pre-retarget source samples verified, no target or blended pose.");
+        // Source-qualified reference expansion must match the existing strict control,
+        // with the owner separate and no interpretation of UseAnimOffset as world placement.
+        if(segment0 is null||segment2 is null||a.SecondaryTrackCount!=0||b.SecondaryTrackCount!=14)
+            throw new Exception("Previously qualified actual primary/secondary/segment gate changed.");
+        var rawLocals=new System.Numerics.Matrix4x4[body.Nodes.Count];var referenceGlobals=new System.Numerics.Matrix4x4[body.Nodes.Count];var refStates=new byte[body.Nodes.Count];
+        for(int i=0;i<rawLocals.Length;i++)
+        {
+            var node=body.Nodes[i];rawLocals[i]=System.Numerics.Matrix4x4.CreateScale(node.Components.BasisScale())*
+                System.Numerics.Matrix4x4.CreateFromQuaternion(node.Components.QuaternionXyzw())*
+                System.Numerics.Matrix4x4.CreateTranslation(node.Components.Translation());
+        }
+        System.Numerics.Matrix4x4 Global(int i)
+        {
+            token.ThrowIfCancellationRequested();if(refStates[i]==2)return referenceGlobals[i];if(refStates[i]==1)throw new InvalidDataException("Reference cycle.");
+            refStates[i]=1;uint parent=body.Nodes[i].StoredParent;
+            referenceGlobals[i]=rawLocals[i]*(parent==uint.MaxValue?System.Numerics.Matrix4x4.Identity:Global(checked((int)parent)));refStates[i]=2;
+            return referenceGlobals[i];
+        }
+        for(int i=0;i<rawLocals.Length;i++)Global(i);
+        var reference=NativeAnimationReferencePose.Create(body,referenceGlobals,token:token);
+        var strict=new NativeAnimationRigBinding(rig,a.Samples,a.Identity,a.Revision,reference);
+        System.Numerics.Matrix4x4 ReferenceMatrix(int ordinal)
+        {
+            var v=reference.References[ordinal];return System.Numerics.Matrix4x4.CreateScale(v.Scale.X,v.Scale.Y,v.Scale.Z)*
+                System.Numerics.Matrix4x4.CreateFromQuaternion(new(v.Rotation.X,v.Rotation.Y,v.Rotation.Z,v.Rotation.W))*
+                System.Numerics.Matrix4x4.CreateTranslation(v.Translation.X,v.Translation.Y,v.Translation.Z);
+        }
+        int localCompared=0,untouchedCompared=0,ownerCompared=0;
+        var replacedOrdinals=sa.Tracks.Where(r=>r.Status==NativeAnimationRigBinding.SparseCompactTrackStatus.Eligible&&r.TargetSelector>0)
+            .Select(r=>(int)r.TargetSelector!.Value-1).Order().ToArray();
+        foreach(double elapsed in new[]{0d,segment0.Duration*.5,segment0.Duration})
+        {
+            var t=segment0.SourceSeconds(elapsed);var input=new NativeAnimationRigBinding.SparseReferenceSource(sa,a,p0,t);
+            var local=NativeAnimationRigBinding.ReconstructSparseReferenceOverlay(audit,rig,reference,[input],rev,token)??throw new Exception("Exact positive sparse source reference-local pose unavailable.");
+            var direct= strict.LocalPose(t);
+            if(local.ReferenceLocalMatrices.Count!=rig.MatrixCount||!local.ReplacedOrdinals.SequenceEqual(replacedOrdinals)||
+               local.OmittedAbsentTracks!=0||local.TranslationRatios.Count!=1||local.TranslationRatios[0]!=strict.TranslationScale||
+               local.OwnerLocal!=strict.RootLocalAt(t))throw new Exception("Exact strict positive source owner/retarget/replaced set differs.");
+            ownerCompared++;
+            for(int i=0;i<direct.Length;i++)
+            {
+                if(local.ReferenceLocalMatrices[i]!=direct[i])throw new Exception($"Sparse target-local matrix differs from strict control at {i}, t={t:R}.");
+                localCompared++;
+                if(!replacedOrdinals.Contains(i))
+                {
+                    if(local.ReferenceLocalMatrices[i]!=ReferenceMatrix(i))throw new Exception("Untouched reference matrix was changed.");
+                    untouchedCompared++;
+                }
+            }
+            var pairInput=new NativeAnimationRigBinding.SparseReferenceSource(sb,b,p2,segment2.SourceSeconds(elapsed));
+            if(NativeAnimationRigBinding.ReconstructSparseReferenceOverlay(audit,rig,reference,[pairInput],rev,token) is not null||
+               NativeAnimationRigBinding.ReconstructSparseReferenceOverlay(audit,rig,reference,[input,pairInput],rev,token) is not null||
+               NativeAnimationRigBinding.ReconstructSparseReferenceOverlay(audit,rig,reference,[input,input],rev,token) is not null||
+               NativeAnimationRigBinding.ReconstructSparseReferenceOverlay(audit,rig,reference,[input with{SourceSeconds=float.NaN}],rev,token) is not null||
+               NativeAnimationRigBinding.ReconstructSparseReferenceOverlay(audit,rig,reference,[input with{Profile=p0 with{StartBlendEnabled=1}}],rev,token) is not null||
+               NativeAnimationRigBinding.ReconstructSparseReferenceOverlay(audit,rig,reference,[input with{Profile=p0 with{RefAnimData=new(2033,42)}}],rev,token) is not null||
+               NativeAnimationRigBinding.ReconstructSparseReferenceOverlay(audit,rig with{NodeArrayIdentity=new(source.IndexContentId,1)},reference,[input],rev,token) is not null||
+               NativeAnimationRigBinding.ReconstructSparseReferenceOverlay(audit,rig,reference,[input],rev with{PhysicalSourceStamp="stale"},token) is not null)
+                throw new Exception("Unsupported secondary/pair/duplicate/invalid time/stale reference overlay was accepted.");
+        }
+        try{NativeAnimationRigBinding.ReconstructSparseReferenceOverlay(audit,rig,reference,[new(sa,a,p0,0)],rev,stopped.Token);throw new Exception("Reference pose cancellation ignored");}catch(OperationCanceledException){}
+        Console.WriteLine($"TARGET LOCAL exact positive 232627: referenceHeight={reference.Height:R}, sourceHeight={a.Samples.SourceHeight:R}, appliedRatio={strict.TranslationScale:R}; strict matrix comparisons={localCompared}, untouched reference={untouchedCompared}, separate owner={ownerCompared}; UseAnimOffset retained but not placement.");
+        Console.WriteLine("TARGET LOCAL pair and second clip unavailable: exact 14 secondary channels unqualified; single reference-basis comparison only, no paired renderer or native layer composition.");
         Console.WriteLine("PAIR OVERLAP unavailable: second exact clip does not bind completely to the selected rig; no partial pose or combined channel coverage published.");
         lease.EnsureUnchanged();a.EnsureUnchanged();b.EnsureUnchanged();
     }

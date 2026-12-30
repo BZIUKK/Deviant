@@ -340,7 +340,11 @@ public sealed class NativeAnimationRigBinding
     /// pose or composed timeline frame. Current exact clip identity/hash is required.</summary>
     public static IReadOnlyList<SparseSourceSample>? SampleSparseCompactSourceFrame(SparseCompactSourceProjection projection,
         NativeInlineAnimationClipSession source,BoundCompactSelectorAudit audit,NativeSkeletonNodeArrayBindingDocument rig,
-        MovieAnimationPlaybackProfile? profile,int frame,SourceRevision current,CancellationToken token=default)
+        MovieAnimationPlaybackProfile? profile,int frame,SourceRevision current,CancellationToken token=default)=>
+        SampleSparseCompactSource(projection,source,audit,rig,profile,frame,null,current,token);
+    private static IReadOnlyList<SparseSourceSample>? SampleSparseCompactSource(SparseCompactSourceProjection projection,
+        NativeInlineAnimationClipSession source,BoundCompactSelectorAudit audit,NativeSkeletonNodeArrayBindingDocument rig,
+        MovieAnimationPlaybackProfile? profile,int? frame,float? elapsed,SourceRevision current,CancellationToken token)
     {
         token.ThrowIfCancellationRequested();
         if(projection is null||source is null||audit is null||rig is null||current is null||profile is null||
@@ -351,7 +355,8 @@ public sealed class NativeAnimationRigBinding
             audit.Table.RigJointCount!=rig.Entries.Count||audit.StoredSelectorLimit!=projection.StoredSelectorLimit||
             projection.Mask!=profile.AnimMask||projection.BodyRetargetEnabled!=(profile.BodyRetarget==1))return null;
         source.EnsureUnchanged();var samples=source.Samples;
-        if(frame<0||frame>=samples.Timing.Count||projection.Tracks.Count!=samples.Tracks.Count||
+        if((frame is null)==(elapsed is null)||frame is int f&&(f<0||f>=samples.Timing.Count)||
+            elapsed is float t&&(!float.IsFinite(t)||t<0||t>samples.Timing.Duration)||projection.Tracks.Count!=samples.Tracks.Count||
             projection.Tracks.Count is <1 or >8193||projection.StoredSelectorLimit is <1 or >8193)return null;
         var mask=CinematicIntervalSweep.ProjectCompactMaskEligibility(profile,rig.Entries.Select(e=>
             new CinematicIntervalSweep.MaskRigJoint(e.Descriptor.Key,e.Node.StoredParent)).ToArray(),token);
@@ -369,10 +374,94 @@ public sealed class NativeAnimationRigBinding
             { if(row.MeasuredChanging is not null)return null;continue; }
             if(row.TargetSelector is not ushort selector||selector>=projection.StoredSelectorLimit||!selectors.Add(selector)||
                 row.MeasuredChanging is null||(row.MeasuredChanging.Value&~row.EncodedDynamic)!=0)return null;
-            result.Add(new(i,row.Key,selector,samples.RawSample(frame,i)));
+            result.Add(new(i,row.Key,selector,frame is int rawFrame?samples.RawSample(rawFrame,i):samples.Sample(elapsed!.Value,i)));
         }
         source.EnsureUnchanged();return result.AsReadOnly();
     }
+    // Experimental reference overlay, not native task/layer composition, not scene placement.
+    public sealed record SparseReferenceSource(SparseCompactSourceProjection Projection,NativeInlineAnimationClipSession Source,
+        MovieAnimationPlaybackProfile Profile,float SourceSeconds);
+    public sealed record SparseReferenceOverlay(ResourceIdentity SkeletonIdentity,ResourceIdentity NodeArrayIdentity,
+        SourceRevision Revision,IReadOnlyList<Matrix4x4> ReferenceLocalMatrices,Matrix4x4 OwnerLocal,
+        IReadOnlyList<int> ReplacedOrdinals,IReadOnlyList<float> TranslationRatios,int OmittedAbsentTracks);
+    /// <summary>Reconstruct ordinary nonmirrored primary TRS on the exact source-qualified
+    /// reference basis for one independently qualified source. Relative track flag0x40 selects the
+    /// proven reference concatenation; BodyRetarget enables its target/source height ratio.
+    /// Owner selector0 never indexes a skeletal row. Any secondary/graph/additive/transition
+    /// or unresolved primary/secondary/special-table contribution remains unavailable. This does not apply authored
+    /// action offsets, native layer weights, or claim runtime selector count/world placement.</summary>
+    /// <remarks>Caller retains the exact rig/reference/source leases and reserves bounded
+    /// working/output metadata (at most 2MiB for 8192 primary nodes) before invocation.</remarks>
+    public static SparseReferenceOverlay? ReconstructSparseReferenceOverlay(BoundCompactSelectorAudit audit,
+        NativeSkeletonNodeArrayBindingDocument rig,NativeAnimationReferencePose reference,
+        IReadOnlyList<SparseReferenceSource> sources,SourceRevision current,CancellationToken token=default)
+    {
+        token.ThrowIfCancellationRequested();
+        if(audit is null||rig is null||reference is null||sources is null||current is null||sources.Count is <1 or >2||
+            audit.Revision!=current||rig.Revision!=current||reference.Revision!=current||
+            audit.SkeletonIdentity!=rig.SkeletonIdentity||audit.NodeArrayIdentity!=rig.NodeArrayIdentity||
+            reference.Identity!=rig.NodeArrayIdentity||rig.Entries.Count is <1 or >8192||
+            reference.References.Count!=rig.Entries.Count||reference.Parents.Count!=rig.Entries.Count)return null;
+
+        // Refuse unsupported sources before allocating/publishing any combined pose.
+        foreach(var input in sources)
+        {
+            token.ThrowIfCancellationRequested();
+            if(input is null||input.Source is null||input.Projection is null||input.Profile is not {MetadataQualified:true} profile||
+                input.Source.SecondaryTrackCount!=0||input.Projection.Tracks is null||profile.HasStoredTransition||profile.HasAdditiveReference||
+                profile.HasGraphReference||profile.EnableBlendMask!=0||profile.BlendToMotionGraph!=0||profile.Absolute!=0||
+                input.Projection.Tracks.Any(r=>r is null||r.Status is SparseCompactTrackStatus.SpecialTableOnly or SparseCompactTrackStatus.Absent or SparseCompactTrackStatus.OutsideStoredSelectorBound))return null;
+        }
+        // Do not publish even a mathematically disjoint paired overlay yet. All current
+        // unqualified secondary channels and native multi-layer initialization stay unavailable.
+        if(sources.Count!=1)return null;
+        int count=rig.Entries.Count;var matrices=new Matrix4x4[count];var replaced=new bool[count];
+        var occupied=new HashSet<ushort>();var ratios=new List<float>(1);var owner=Matrix4x4.Identity;
+        int absent=0;
+        for(int i=0;i<count;i++)
+        {
+            token.ThrowIfCancellationRequested();var entry=rig.Entries[i];
+            uint parent=entry.Node.StoredParent==uint.MaxValue?(uint)count:entry.Node.StoredParent;
+            if(entry.Ordinal!=i||reference.Parents[i]!=parent)return null;
+            matrices[i]=TransformMatrix(reference.References[i]);if(!Finite(matrices[i]))return null;
+        }
+        try
+        {
+            foreach(var input in sources)
+            {
+                token.ThrowIfCancellationRequested();var clip=input.Source.Samples;
+                if(input.Profile.BodyRetarget==1&&clip.SourceHeight>0&&!reference.HasHeight)return null;
+                float ratio=input.Profile.BodyRetarget==1?AnimationRetargeting.TranslationRatio(clip.SourceHeight,reference.Height):1f;
+                ratios.Add(ratio);
+                var sampled=SampleSparseCompactSource(input.Projection,input.Source,audit,rig,input.Profile,null,input.SourceSeconds,current,token);
+                if(sampled is null||sampled.Count==0)return null;
+                absent=checked(absent+input.Projection.Tracks.Count(r=>r.Status==SparseCompactTrackStatus.Absent));
+                foreach(var item in sampled)
+                {
+                    token.ThrowIfCancellationRequested();ushort selector=item.TargetSelector;
+                    if(selector>count||!occupied.Add(selector))return null; // no guessed precedence
+                    bool relative=(clip.Tracks[item.Track].Flags&0x40)!=0;var value=item.SourceValue;
+                    if(selector==0)
+                    {
+                        if(relative)return null;
+                        owner=TransformMatrix(value);if(!Finite(owner))return null;continue;
+                    }
+                    int ordinal=selector-1;
+                    if(relative)value=AnimationPoseComposition.Relative(value,reference.References[ordinal],ratio);
+                    matrices[ordinal]=TransformMatrix(value);if(!Finite(matrices[ordinal]))return null;
+                    replaced[ordinal]=true;
+                }
+            }
+        }
+        catch(InvalidDataException){return null;}
+        token.ThrowIfCancellationRequested();
+        return new(rig.SkeletonIdentity,rig.NodeArrayIdentity,current,Array.AsReadOnly(matrices),owner,
+            Array.AsReadOnly(Enumerable.Range(0,count).Where(i=>replaced[i]).ToArray()),ratios.AsReadOnly(),absent);
+    }
+    private static Matrix4x4 TransformMatrix(AnimationTransformSample value)=>
+        Matrix4x4.CreateScale(value.Scale.X,value.Scale.Y,value.Scale.Z)*
+        Matrix4x4.CreateFromQuaternion(new(value.Rotation.X,value.Rotation.Y,value.Rotation.Z,value.Rotation.W))*
+        Matrix4x4.CreateTranslation(value.Translation.X,value.Translation.Y,value.Translation.Z);
     private static StoredChannel MeasureRawChanging(AnimationWideSamples samples,int track,CancellationToken token)
     {
         var initial=samples.RawSample(0,track);StoredChannel changing=StoredChannel.None;
