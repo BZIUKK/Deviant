@@ -21,6 +21,15 @@ public sealed class FlowchartMenuReader
     public FlowchartMenuDocument Read(ReadOnlyMemory<byte> input, FlowchartMenuLimits? limits = null,
         CancellationToken token = default)
     {
+        var charts = ReadAll(input, limits, token);
+        Require(charts.Count == 1, "FlowchartMultipleCharts");
+        return charts[0];
+    }
+
+    /// <summary>Returns each explicitly registered authored subchart in stored menu order.</summary>
+    public IReadOnlyList<FlowchartMenuDocument> ReadAll(ReadOnlyMemory<byte> input, FlowchartMenuLimits? limits = null,
+        CancellationToken token = default)
+    {
         limits ??= new();
         token.ThrowIfCancellationRequested();
         Require(limits.MaximumInputBytes > 0 && limits.MaximumInputBytes <= 64 * 1024 * 1024 &&
@@ -29,25 +38,13 @@ public sealed class FlowchartMenuReader
             limits.MaximumXmlDepth is > 0 and <= 256, "FlowchartInvalidLimits");
         Require(input.Length <= limits.MaximumInputBytes, "FlowchartInputCap");
         var c = new Cursor(input, limits, token);
-        c.Magic("COM_CONT"u8, "FlowchartContainerMagic");
-        Require(c.Word() == 6, "FlowchartContainerVersion");
-        int headerSize = c.Length(c.Word());
-        Require(headerSize >= 4 && headerSize <= input.Length - 32, "FlowchartContainerHeader");
-        c.Seek(32 + headerSize);
-        c.Magic("MENU_RES"u8, "FlowchartMenuMagic");
-        Require(c.Word() == 6, "FlowchartMenuVersion");
-        int descriptorLength = c.Length(c.Word());
-        Require(descriptorLength == c.Remaining, "FlowchartDescriptorExtent");
-        string menu = c.LengthString(c.Length(c.Word()));
-        const string prefix = "MENU_FLOWCHART_";
-        Require(menu.StartsWith(prefix, StringComparison.Ordinal) && menu.EndsWith(".gfx", StringComparison.Ordinal),
-            "FlowchartMenuName");
-        string chapter = menu[prefix.Length..^4];
-        Require(chapter.Length is > 0 and <= 32 && chapter.All(ch => char.IsAsciiLetterOrDigit(ch)), "FlowchartChapterName");
+        var (menu, chapter) = ReadMenuHeader(c, input.Length);
         _ = c.LengthString(c.Length(c.Word()));
         Require(float.IsFinite(BitConverter.UInt32BitsToSingle(c.Word())) &&
             float.IsFinite(BitConverter.UInt32BitsToSingle(c.Word())), "FlowchartMenuScale");
-        Require(c.Byte() == 1 && c.Word() == 18, "FlowchartGfxFraming");
+        Require(c.Byte() == 1, "FlowchartGfxFraming");
+        uint descriptorValue = c.Word();
+        Require(descriptorValue > 0 && descriptorValue <= limits.MaximumTableItems, "FlowchartGfxDescriptorValue");
         Require(c.LengthString(c.Length(c.Word())) == menu, "FlowchartGfxNameMismatch");
         int gfxLength = c.Length(c.Word());
         int gfxOffset = c.Position;
@@ -62,6 +59,7 @@ public sealed class FlowchartMenuReader
         ReadOnlyMemory<byte> abc = default;
         int abcOffset = -1;
         int tagCount = 0;
+        var symbols = new List<FlowchartThumbnailBinding>();
         bool ended = false;
         while (gc.Remaining > 0)
         {
@@ -81,6 +79,15 @@ public sealed class FlowchartMenuReader
                 abc = ac.Take(ac.Remaining);
                 Require(!abc.IsEmpty, "FlowchartEmptyAbc");
             }
+            if (code == 76)
+            {
+                var sc = new Cursor(payload, limits, token);
+                int n = sc.Half();
+                Require(n <= limits.MaximumTableItems - symbols.Count, "FlowchartSymbolCap");
+                for (int i = 0; i < n; i++)
+                    symbols.Add(new(sc.Half(), sc.NullTerminatedString()));
+                Require(sc.Remaining == 0, "FlowchartSymbolExtent");
+            }
             if (code == 0)
             {
                 Require(count == 0 && gc.Remaining == 0, "FlowchartGfxEnd");
@@ -89,17 +96,81 @@ public sealed class FlowchartMenuReader
             }
         }
         Require(ended && !abc.IsEmpty, "FlowchartMissingAbcOrEnd");
-        var proof = ReadAbc(abc, chapter, limits, token);
-        var (data, nodes, links) = ReadXml(proof.Content, limits, token);
-        return new(menu, proof.ClassName, proof.Method, proof.StringIndex, gfxOffset, gfxLength, abcOffset, abc.Length,
-            abcOffset + proof.BodyOffset, Sha(input.Span), Sha(proof.Content.Span), data, nodes, links);
+        var proofs = ReadAbc(abc, chapter, limits, token);
+        string sourceHash = Sha(input.Span);
+        var byClass = symbols.ToLookup(x => x.ClassName, StringComparer.Ordinal);
+        var result = new List<FlowchartMenuDocument>(proofs.Count);
+        foreach (var proof in proofs)
+        {
+            token.ThrowIfCancellationRequested();
+            var (data, nodes, links) = ReadXml(proof.Content, limits, token);
+            var boundNodes = nodes.Select(node =>
+            {
+                token.ThrowIfCancellationRequested();
+                string? key = node.Label is not null && data.Attributes.TryGetValue("labelPrefix", out string? prefixValue)
+                    ? prefixValue + node.Label : null;
+                if (node.Type != "checkpoint") return node with { LocalizationKey = key };
+                var matches = node.Variable is null ? [] : byClass[node.Variable].ToArray();
+                var status = matches.Length == 0 ? FlowchartThumbnailStatus.Missing :
+                    matches.Length == 1 && matches[0].CharacterId != 0
+                        ? FlowchartThumbnailStatus.Exact : FlowchartThumbnailStatus.Ambiguous;
+                return node with { LocalizationKey = key, ThumbnailStatus = status,
+                    ThumbnailBinding = status == FlowchartThumbnailStatus.Exact ? matches[0] : null };
+            }).ToArray();
+            result.Add(new(menu, proof.ClassName, proof.Method, proof.StringIndex, gfxOffset, gfxLength, abcOffset, abc.Length,
+                abcOffset + proof.BodyOffset, sourceHash, Sha(proof.Content.Span), data, Array.AsReadOnly(boundNodes), links)
+                {
+                    GfxDescriptorValue = descriptorValue, ChartIndex = result.Count,
+                    ChartCount = proofs.Count, Character = proof.Character, NextCharacterLabel = proof.NextLabel
+                });
+        }
+        return result.AsReadOnly();
     }
 
-    private sealed record AbcProof(string ClassName, int Method, int StringIndex, int BodyOffset, ReadOnlyMemory<byte> Content);
+    /// <summary>Identifies an authored flowchart menu from a prefix no larger than 4 KiB.</summary>
+    public static bool TryReadMenuName(ReadOnlyMemory<byte> prefix, long storedSize, out string? name)
+    {
+        name = null;
+        if (prefix.Length == 0 || prefix.Length > 4096 || storedSize < prefix.Length) return false;
+        try
+        {
+            var c = new Cursor(prefix, new(), CancellationToken.None);
+            (name, _) = ReadMenuHeader(c, storedSize);
+            return true;
+        }
+        catch (InvalidDataException) { name = null; return false; }
+    }
+
+    private static (string Menu, string Chapter) ReadMenuHeader(Cursor c, long storedSize)
+    {
+        c.Magic("COM_CONT"u8, "FlowchartContainerMagic");
+        Require(c.Word() == 6, "FlowchartContainerVersion");
+        int headerSize = c.Length(c.Word());
+        Require(headerSize >= 4 && headerSize <= storedSize - 32 && headerSize <= int.MaxValue - 32,
+            "FlowchartContainerHeader");
+        c.Seek(32 + headerSize);
+        c.Magic("MENU_RES"u8, "FlowchartMenuMagic");
+        Require(c.Word() == 6, "FlowchartMenuVersion");
+        int descriptorLength = c.Length(c.Word());
+        Require((long)c.Position + descriptorLength == storedSize, "FlowchartDescriptorExtent");
+        string menu = c.LengthString(c.Length(c.Word()));
+        const string prefix = "MENU_FLOWCHART_";
+        Require(menu.StartsWith(prefix, StringComparison.Ordinal) && menu.EndsWith(".gfx", StringComparison.Ordinal),
+            "FlowchartMenuName");
+        string chapter = menu[prefix.Length..^4];
+        Require(chapter.Length is > 0 and <= 32 && chapter.All(ch => char.IsAsciiLetterOrDigit(ch)),
+            "FlowchartChapterName");
+        return (menu, chapter);
+    }
+
+    private sealed record AbcProof(string ClassName, int Method, int StringIndex, int BodyOffset,
+        ReadOnlyMemory<byte> Content, string? Character, string? NextLabel);
+    private sealed record RegisteredChart(Instance Instance, string? Character, string? NextLabel);
+    private sealed record MethodBody(int Offset, int Exceptions, ReadOnlyMemory<byte> Instructions);
     private sealed record Name(int Kind, int Namespace, int String);
     private sealed record Instance(int Name, int Super, int Constructor);
 
-    private static AbcProof ReadAbc(ReadOnlyMemory<byte> abc, string chapter, FlowchartMenuLimits limits, CancellationToken token)
+    private static IReadOnlyList<AbcProof> ReadAbc(ReadOnlyMemory<byte> abc, string chapter, FlowchartMenuLimits limits, CancellationToken token)
     {
         var a = new Cursor(abc, limits, token);
         Require(a.Half() == 16 && a.Half() == 46, "FlowchartAbcVersion");
@@ -199,13 +270,25 @@ public sealed class FlowchartMenuReader
         }
         for (int i = 0; i < classCount; i++) { _ = a.U30(); Traits(); }
         for (int i = 0, n = a.Count(); i < n; i++) { _ = a.U30(); Traits(); }
-        string expectedClass = "comData.menu_flowchart_" + chapter.ToLowerInvariant() + ":Flowchart" + chapter;
-        var candidates = instances.Where(i => Qualified(i.Name) == expectedClass && i.Super > 0 &&
-            Qualified(i.Super) == BaseClass).ToArray();
-        Require(candidates.Length == 1, "FlowchartChapterClassMissingOrAmbiguous");
-        int constructor = candidates[0].Constructor;
-        ReadOnlyMemory<byte> body = default;
-        int bodyOffset = -1;
+        string classPrefix = "comData.menu_flowchart_" + chapter.ToLowerInvariant() + ":Flowchart" + chapter;
+        string mainName = "comData:MENU_FLOWCHART_" + chapter;
+        const string menuBase = "comLib.QD_LIB_FLOWCHART:MAIN_MENU_FLOWCHART";
+        const string multiBase = "comLib.QD_LIB_FLOWCHART:MAIN_MENU_FLOWCHART_MULTIPLE";
+        var candidates = instances.Where(i => i.Super > 0 && Qualified(i.Super) == BaseClass &&
+            Qualified(i.Name).StartsWith(classPrefix, StringComparison.Ordinal)).ToArray();
+        var main = instances.Where(i => Qualified(i.Name) == mainName).ToArray();
+        Require(main.Length <= 1, "FlowchartMainClassAmbiguous");
+        bool multi = main.Length == 1 && Qualified(main[0].Super) == multiBase;
+        Require(candidates.Length > 0 && candidates.Length <= 32, "FlowchartChapterClassMissingOrAmbiguous");
+        if (!multi)
+            Require(candidates.Length == 1 && Qualified(candidates[0].Name) == classPrefix,
+                "FlowchartChapterClassMissingOrAmbiguous");
+        else
+            Require(candidates.Length >= 2 && (main[0].Super > 0), "FlowchartMultipleClassCount");
+
+        var relevant = candidates.Select(i => i.Constructor).ToHashSet();
+        if (multi) relevant.Add(main[0].Constructor);
+        var bodies = new Dictionary<int, MethodBody>();
         var bodyMethods = new HashSet<int>();
         for (int i = 0, n = a.Count(); i < n; i++)
         {
@@ -217,26 +300,133 @@ public sealed class FlowchartMenuReader
             int exceptions = a.Count();
             for (int j = 0; j < exceptions; j++) for (int k = 0; k < 5; k++) _ = a.U30();
             Traits();
-            if (method == constructor)
-            {
-                Require(exceptions == 0, "FlowchartConstructorExceptionHandler");
-                body = instructions; bodyOffset = offset;
-            }
+            if (relevant.Contains(method)) bodies.Add(method, new(offset, exceptions, instructions));
         }
-        Require(a.Remaining == 0 && !body.IsEmpty, "FlowchartAbcExtentOrConstructorMissing");
+        Require(a.Remaining == 0 && relevant.All(bodies.ContainsKey), "FlowchartAbcExtentOrConstructorMissing");
 
-        // Exact straight-line constructor grammar, rather than an XML string search.
-        // getlocal0, pushscope, getlocal0, constructsuper 0, findproperty content,
-        // pushstring XML, initproperty content, returnvoid.
-        var b = new Cursor(body, limits, token);
-        b.Magic(new byte[] { 0xd0, 0x30, 0xd0, 0x49, 0x00, 0x5e }, "FlowchartConstructorLayout");
-        int find = b.U30Int();
-        Require(Qualified(find) == ":content" && b.Byte() == 0x2c, "FlowchartConstructorContent");
-        int literal = b.U30Int();
-        Require(literal > 0 && literal < strings.Length, "FlowchartContentIndex");
-        Require(b.Byte() == 0x68 && b.U30Int() == find && b.Byte() == 0x47 && b.Remaining == 0,
-            "FlowchartConstructorAssignment");
-        return new(expectedClass, constructor, literal, bodyOffset, strings[literal]);
+        MethodBody GetBody(Instance instance)
+        {
+            var body = bodies[instance.Constructor];
+            Require(body.Exceptions == 0 && !body.Instructions.IsEmpty, "FlowchartConstructorExceptionHandler");
+            return body;
+        }
+        string StringAt(int index)
+        {
+            Require(index > 0 && index < strings.Length && strings[index].Length <= 4096, "FlowchartNavigationKey");
+            return Decode(strings[index]);
+        }
+        var registered = new List<RegisteredChart>();
+        if (!multi)
+            registered.Add(new(candidates[0], null, null));
+        else
+        {
+            // Match the exact straight-line ordered registrations in MENU_FLOWCHART_*.
+            // The only supported variants store _flowchartsCount before or after super.
+            // The optional final debug branch is validated through its exact return target.
+            var m = new Cursor(GetBody(main[0]).Instructions, limits, token);
+            void Op(byte opcode, string diagnostic = "FlowchartMultipleRegistration") => Require(m.Byte() == opcode, diagnostic);
+            int Property(byte opcode, string expected)
+            {
+                Op(opcode);
+                int value = m.U30Int();
+                Require(Qualified(value) == expected, "FlowchartMultipleRegistrationProperty");
+                return value;
+            }
+            void Assign(int expected)
+            {
+                Op(0x68);
+                Require(m.U30Int() == expected, "FlowchartMultipleRegistrationAssignment");
+            }
+            void Call(byte opcode, int expected, int args)
+            {
+                Op(opcode);
+                Require(m.U30Int() == expected && m.U30Int() == args, "FlowchartMultipleRegistrationCall");
+            }
+            const string countProperty = multiBase + ":_flowchartsCount";
+            const string dataProperty = menuBase + ":_data";
+            const string datasProperty = multiBase + ":_datas";
+            const string pushProperty = "http://adobe.com/AS3/2006/builtin:push";
+            int ReadCount(int property)
+            {
+                Op(0x24); int count = m.Byte();
+                Require(count is >= 2 and <= 32, "FlowchartMultipleDeclaredCount");
+                Assign(property); return count;
+            }
+            RegisteredChart Construct()
+            {
+                Op(0x5d);
+                int candidate = m.U30Int();
+                var match = candidates.Where(i => Qualified(i.Name) == Qualified(candidate)).ToArray();
+                Require(match.Length == 1, "FlowchartMultipleUnknownClass");
+                _ = Property(0x60, BaseClass);
+                Op(0x66);
+                string character = Qualified(m.U30Int());
+                Require(character is ":CHAR_CONNOR" or ":CHAR_KARA" or ":CHAR_MARKUS", "FlowchartMultipleCharacter");
+                Op(0x2c); string next = StringAt(m.U30Int());
+                Call(0x4a, candidate, 2);
+                return new(match[0], character[1..], next);
+            }
+            Op(0xd0); Op(0x30); Op(0x5e);
+            int first = m.U30Int(), declared = 0;
+            if (Qualified(first) == countProperty)
+            {
+                declared = ReadCount(first);
+                first = Property(0x5e, dataProperty);
+            }
+            else Require(Qualified(first) == dataProperty, "FlowchartMultipleFirstProperty");
+            registered.Add(Construct());
+            Assign(first);
+            Op(0xd0); Op(0x49); Require(m.U30Int() == 0, "FlowchartMultipleSuper");
+            if (declared == 0) declared = ReadCount(Property(0x5e, countProperty));
+            _ = Property(0x60, datasProperty);
+            _ = Property(0x60, dataProperty);
+            int push = Property(0x4f, pushProperty);
+            Require(m.U30Int() == 1, "FlowchartMultiplePushCount");
+            for (int i = 1; i < declared; i++)
+            {
+                _ = Property(0x60, datasProperty);
+                registered.Add(Construct());
+                Call(0x4f, push, 1);
+            }
+            Require(registered.Select(x => x.Instance.Name).Distinct().Count() == declared &&
+                registered.Count == candidates.Length, "FlowchartMultipleRepeatedOrUnregisteredClass");
+            int create = Property(0x5d, multiBase + ":_createManagers");
+            Call(0x4f, create, 0);
+            if (m.PeekByte() != 0x47)
+            {
+                int debug = Property(0x5d, "comLib.QD_LIB_COMPONENTS:QD_UI_DATA:IsDebug");
+                Call(0x46, debug, 0);
+                Op(0x12);
+                int jump = m.Byte() | m.Byte() << 8 | m.Byte() << 16;
+                int branchStart = m.Position;
+                Op(0xd0);
+                _ = Property(0x4f, mainName + ":initDebug");
+                Require(m.U30Int() == 0 && jump == m.Position - branchStart, "FlowchartMultipleDebugBranch");
+            }
+            Op(0x47);
+            Require(m.Remaining == 0, "FlowchartMultipleRegistrationTail");
+        }
+
+        var proofs = new List<AbcProof>(registered.Count);
+        foreach (var row in registered)
+        {
+            var body = GetBody(row.Instance);
+            // Exact constructor grammar, never an XML string search. Multi-chart
+            // constructors forward their two registered arguments to the base.
+            var b = new Cursor(body.Instructions, limits, token);
+            b.Magic(new byte[] { 0xd0, 0x30, 0xd0 }, "FlowchartConstructorLayout");
+            b.Magic(multi ? new byte[] { 0xd1, 0xd2, 0x49, 0x02, 0x5e } :
+                new byte[] { 0x49, 0x00, 0x5e }, "FlowchartConstructorLayout");
+            int find = b.U30Int();
+            Require(Qualified(find) == ":content" && b.Byte() == 0x2c, "FlowchartConstructorContent");
+            int literal = b.U30Int();
+            Require(literal > 0 && literal < strings.Length, "FlowchartContentIndex");
+            Require(b.Byte() == 0x68 && b.U30Int() == find && b.Byte() == 0x47 && b.Remaining == 0,
+                "FlowchartConstructorAssignment");
+            proofs.Add(new(Qualified(row.Instance.Name), row.Instance.Constructor, literal, body.Offset, strings[literal],
+                row.Character, row.NextLabel));
+        }
+        return proofs.AsReadOnly();
     }
 
     private static (FlowchartXmlElement Data, IReadOnlyList<FlowchartMenuNode> Nodes, IReadOnlyList<FlowchartMenuLink> Links)
@@ -289,10 +479,19 @@ public sealed class FlowchartMenuReader
             token.ThrowIfCancellationRequested();
             string id = Required(node, "id");
             Require(nodeIds.Add(id), "FlowchartDuplicateNodeId");
-            nodes.Add(new(id, Required(node, "type"), Coordinate(node, "x"), Coordinate(node, "y"), Coordinate(node, "z"),
-                (string?)node.Attribute("label"), (string?)node.Attribute("variable"), (string?)node.Attribute("parent"), Preserve(node, 1)));
+            string type = Required(node, "type");
+            string? parent = (string?)node.Attribute("parent");
+            bool x = node.Attribute("x") is not null, y = node.Attribute("y") is not null, z = node.Attribute("z") is not null;
+            bool positioned = x && y && z;
+            Require(positioned || (!x && !y && !z && type == "subchoice" && !string.IsNullOrWhiteSpace(parent)),
+                "FlowchartNodeLayout");
+            nodes.Add(new(id, type, positioned ? Coordinate(node, "x") : null,
+                positioned ? Coordinate(node, "y") : null, positioned ? Coordinate(node, "z") : null,
+                (string?)node.Attribute("label"), (string?)node.Attribute("variable"), parent, Preserve(node, 1)));
         }
         Require(nodes.Count > 0, "FlowchartEmptyNodes");
+        foreach (var node in nodes.Where(n => !n.HasAuthoredPosition))
+            Require(node.Parent is not null && node.Parent != node.Id && nodeIds.Contains(node.Parent), "FlowchartUnresolvedSubchoiceParent");
         var links = new List<FlowchartMenuLink>();
         foreach (var link in linkContainers[0].Elements(ns + "link"))
         {
@@ -327,6 +526,7 @@ public sealed class FlowchartMenuReader
         public void Seek(int offset) { Require(offset >= Position && offset <= bytes.Length, "FlowchartInvalidOffset"); Position = offset; }
         public void Skip(int n) => _ = Take(n);
         public byte Byte() => Take(1).Span[0];
+        public byte PeekByte() { Require(Remaining > 0, "FlowchartTruncated"); return bytes.Span[Position]; }
         public ushort Half() => BinaryPrimitives.ReadUInt16LittleEndian(Take(2).Span);
         public uint Word() => BinaryPrimitives.ReadUInt32LittleEndian(Take(4).Span);
         public int Length(uint v) { Require(v <= int.MaxValue, "FlowchartLengthOverflow"); return (int)v; }
@@ -353,6 +553,14 @@ public sealed class FlowchartMenuReader
             var v = Take(n);
             Require(v.Span.IndexOf((byte)0) < 0, "FlowchartStringContainsNul");
             return Decode(v);
+        }
+        public string NullTerminatedString()
+        {
+            int n = bytes.Span[Position..].IndexOf((byte)0);
+            Require(n is > 0 and <= 4096, "FlowchartSymbolName");
+            string value = Decode(Take(n));
+            Skip(1);
+            return value;
         }
         public void SkipNullTerminated()
         {
