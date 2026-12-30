@@ -88,7 +88,9 @@ Check(multiple[0].Character == "CHAR_KARA" && multiple[1].Character == "CHAR_CON
 Check(multiple[0].Nodes[1].HasAuthoredPosition && !multiple[1].Nodes[1].HasAuthoredPosition &&
     multiple[0].Nodes[0].Id == multiple[1].Nodes[0].Id, "subchart-local IDs and layout");
 Check(reader.ReadAll(MakeMulti(good, nested, countBefore: false, debug: true)).Count == 2,
-    "multi count-after-super and exact debug branch");
+    "multi count-after-super and exact native _initDebug branch");
+Reject(() => reader.ReadAll(MakeMulti(good, nested, debug: true, wrongDebugName: true)),
+    "FlowchartMultipleRegistrationProperty");
 Reject(() => reader.Read(MakeMulti(good, nested)), "FlowchartMultipleCharts");
 Reject(() => reader.ReadAll(MakeMulti(good, nested, repeated: true)), "FlowchartMultipleRepeatedOrUnregisteredClass");
 Reject(() => reader.ReadAll(MakeMulti(good, nested, count: 1)), "FlowchartMultipleDeclaredCount");
@@ -164,9 +166,9 @@ using (var thumbnailCancellation = new CancellationTokenSource())
     catch (OperationCanceledException) { Check(true, "thumbnail cancellation"); }
 }
 
-if (args.Length == 2 && args[0] == "--family")
+if (args.Length == 2 && (args[0] == "--family" || args[0] == "--multiple"))
 {
-    await Family(args[1]);
+    await Family(args[1], args[0] == "--multiple");
 }
 else if (args.Length > 0)
 {
@@ -226,7 +228,7 @@ else if (args.Length > 0)
 }
 Console.WriteLine($"Passed {passed} flowchart checks.");
 
-static async Task Family(string input)
+static async Task Family(string input, bool multipleOnly)
 {
     // Exact reviewed locator metadata only. Never embed the authored XML/graphics.
     (int Ordinal, uint Id, long Offset, int Size)[] manifest =
@@ -248,12 +250,13 @@ static async Task Family(string input)
         (137613,186,321280000,1059420), (137615,187,322539520,1593233),
         (137617,195,324483072,4201219), (137619,196,329496576,6484971)
     ];
+    if (multipleOnly) manifest = manifest.Where(x => x.Ordinal is 137605 or 137617 or 137619).ToArray();
     var snapshot = await new ArchiveReader().OpenAsync(input);
     if (snapshot.IndexContentId != "e1a97a33ae8c9e651266dc2370aa5e18b64db697bc83b77f16c84031b62c36a4" ||
         !snapshot.IndexStamp.Reliable || !snapshot.Volumes.Single(x => x.Package == 11).Stamp.Reliable)
         throw new InvalidDataException("Pinned family index or source stamp mismatch.");
     long declared = manifest.Sum(x => (long)x.Size);
-    if (declared != 37804631 || declared > 40_000_000 || manifest.Any(x => x.Size < 1 || x.Size > 8 * 1024 * 1024))
+    if (declared != (multipleOnly ? 11963442 : 37804631) || declared > 40_000_000 || manifest.Any(x => x.Size < 1 || x.Size > 8 * 1024 * 1024))
         throw new InvalidDataException("Family cap mismatch.");
     // Preflight every row before reading any resource.
     foreach (var item in manifest)
@@ -285,7 +288,15 @@ static async Task Family(string input)
         try
         {
             string sha = Digest(bytes);
-            if (item.Ordinal == 137569 && sha != "e3d42566b35fbcc8e047ffac01b3a47ed23cb8acb591d394c5bbdaa1599ab622")
+            string? expected = item.Ordinal switch
+            {
+                137569 => "e3d42566b35fbcc8e047ffac01b3a47ed23cb8acb591d394c5bbdaa1599ab622",
+                137605 => "5219f55ae84bfb58303db80a930164382edd7b41dc8d527b2c5cef790031bdf8",
+                137617 => "a022e2eec7c888121fb385117bec3360508454eff87ec0536f29db7aaf5deeca",
+                137619 => "c0578d3ed7fbc968658d5e5a67b98de21f7325f4346dffc443f98ad2fb1f0a96",
+                _ => null
+            };
+            if (expected is not null && sha != expected)
                 throw new CryptographicException("Previously qualified family source changed.");
             await session.Session.VerifyAsync([new SourceExtent(r.VolumeName, r.Offset, item.Size, sha)],
                 CancellationToken.None, maximumBytes: item.Size, maximumExtentCount: 1);
@@ -324,6 +335,8 @@ static async Task Family(string input)
     Console.WriteLine($"Family parsed={successful}/{manifest.Length}, subcharts={subchartCount}, bytes={declared}, nodes={nodeCount}, unpositioned={unpositioned}, links={linkCount}, keys={keys}, conditionalLinks={conditions}, checkpointSymbols={matchingSymbols}/{checkpointNodes}");
     foreach (var (label, list) in new[] { ("node-type",nodeTypes), ("node-attr",attrNames), ("link-attr",linkAttrNames), ("xml-element",childNames) })
         Console.WriteLine(label + " " + string.Join(", ", list.OrderBy(x => x.Key).Select(x => $"{x.Key}={x.Value}")));
+    if (multipleOnly && (successful != 3 || subchartCount != 11))
+        throw new InvalidDataException("Not all exact multiple menus qualified.");
 }
 
 static (byte[] Bytes, int GfxOffset, int GfxLength) MakeThumbnailFixture(
@@ -434,7 +447,7 @@ static byte[] Make(string xml, int literal = 6, int findProperty = 3, int assign
 }
 
 static byte[] MakeMulti(string xmlA, string xmlB, bool countBefore = true, bool debug = false,
-    bool repeated = false, int count = 2, bool invalidTail = false, bool duplicateMain = false)
+    bool repeated = false, int count = 2, bool invalidTail = false, bool duplicateMain = false, bool wrongDebugName = false)
 {
     const string dataClass = "comLib.QD_LIB_FLOWCHART.data:FlowchartData";
     const string menuBase = "comLib.QD_LIB_FLOWCHART:MAIN_MENU_FLOWCHART";
@@ -447,7 +460,7 @@ static byte[] MakeMulti(string xmlA, string xmlB, bool countBefore = true, bool 
         dataClass, mainClass, multiBase, ":content",
         menuBase + ":_data", multiBase + ":_datas", multiBase + ":_flowchartsCount",
         ":CHAR_KARA", ":CHAR_CONNOR", "http://adobe.com/AS3/2006/builtin:push",
-        multiBase + ":_createManagers", "comLib.QD_LIB_COMPONENTS:QD_UI_DATA:IsDebug", mainClass + ":initDebug"
+        multiBase + ":_createManagers", "comLib.QD_LIB_COMPONENTS:QD_UI_DATA:IsDebug", mainClass + (wrongDebugName ? ":initDebug" : ":_initDebug")
     ];
     List<string> texts = ["", xmlA, xmlB, "NEXT_FIXTURE", "END_FIXTURE"];
     List<string> spaces = [""];

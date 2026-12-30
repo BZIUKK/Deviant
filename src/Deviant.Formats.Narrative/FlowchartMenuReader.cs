@@ -400,7 +400,7 @@ public sealed class FlowchartMenuReader
                 int jump = m.Byte() | m.Byte() << 8 | m.Byte() << 16;
                 int branchStart = m.Position;
                 Op(0xd0);
-                _ = Property(0x4f, mainName + ":initDebug");
+                _ = Property(0x4f, mainName + ":_initDebug");
                 Require(m.U30Int() == 0 && jump == m.Position - branchStart, "FlowchartMultipleDebugBranch");
             }
             Op(0x47);
