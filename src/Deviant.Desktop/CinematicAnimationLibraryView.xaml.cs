@@ -218,6 +218,7 @@ public partial class CinematicAnimationLibraryView : UserControl
         bool ready=!busy&&research is not null&&SelectedLibraryModel() is {} model&&models.Contains(model)&&SelectedModelClip(model) is {} clip&&(IsCutsceneFirst||model.Clips.Contains(clip))&&
             (model.IsRigid?clip.Item is not null&&NativeRigidItemAnimationSession.CanAttempt(clip.Item):clip.Item is null&&research.AuthoredClipProvider is not null);
         PreviewAnimation.IsEnabled=ExportAnimation.IsEnabled=ready;
+        UpdateCombinedCheckButton();
         if(PreviewCutscene is not null)
         {
             PreviewCutscene.IsEnabled=!busy&&IsCutsceneFirst&&CurrentCutsceneSources()&&research?.SequenceProvider is not null&&CutsceneList.SelectedItem is CutsceneChoice selectedCutscene&&projectedRegistry is {} registry&&projectedCompatibility is {} compatibility&&CinematicSequenceRequest.CanAttempt(selectedCutscene.Entry,registry,compatibility);

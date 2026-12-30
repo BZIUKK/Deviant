@@ -72,7 +72,7 @@ public static class CinematicOverlapQualification
         }
     }
 
-    public static Manifest BuildManifest(ArchiveSnapshot source,MovieCinematicBulkIndex cinematic,CinematicRegistryRoleIndex registry,CinematicRigCompatibilityIndex compatibility,CinematicOverlapCensus.Result census,AssetMemoryBudget budget,CancellationToken token=default)
+    public static Manifest BuildManifest(ArchiveSnapshot source,MovieCinematicBulkIndex cinematic,CinematicRegistryRoleIndex registry,CinematicRigCompatibilityIndex compatibility,CinematicOverlapCensus.Result census,AssetMemoryBudget budget,CancellationToken token=default,long maximumResourceRequestedBytes=MaximumRequestedBytes)
     {
         token.ThrowIfCancellationRequested();cinematic.EnsureCurrent(source);registry.EnsureCurrent(source);
         var revision=new SourceRevision(source.IndexContentId,source.PhysicalSourceStamp);
@@ -114,7 +114,7 @@ public static class CinematicOverlapQualification
             candidates.Add(new(pair,new(revision,e.Script,e.ScriptSha256,e.ListStart,e.ListEnd,e.ListSha256,c.Role,c.Target.ObjectGuid,e.DisplayName,c.Start,c.End,ra.Value.Receipt,rb.Value.Receipt,requests),shared));
         }
         token.ThrowIfCancellationRequested();cinematic.EnsureCurrent(source);registry.EnsureCurrent(source);
-        return Plan(candidates,census.Ranked.Count,rejected,budget,token);
+        return Plan(candidates,census.Ranked.Count,rejected,budget,token,maximumResourceRequestedBytes);
         (ActionReceipt Receipt,Request Group,Request Collection)? Receipt(AuthoredCinematicClipRequest request,int index,Clip clip)
         {
             var group=Read(request.Role.Group,19000,GameObjectRegistryReader.MaximumGroupBytes,2);var collection=Read(request.Role.Collection,19001,1024*1024,2);
@@ -122,7 +122,13 @@ public static class CinematicOverlapQualification
             return(new(index,request.Action.ActionStart,request.Action.ActionEnd,request.Action.ActionSha256,clip,group.Identity,collection.Identity,guid,cp),group,collection);
         }
     }
-    public static string Digest(Manifest manifest)=>Convert.ToHexString(SHA256.HashData(JsonSerializer.SerializeToUtf8Bytes(manifest))).ToLowerInvariant();
+    /// <summary>Conservative index allowance before planning a new user-selected batch.</summary>
+    public static long ResourceAllowanceForIndex(FileStamp stamp)
+    {
+        if(!stamp.Exists||!stamp.Reliable||stamp.Length<=0)throw new ArchiveException("SourceChanged","Reliable current index verification is unavailable.");
+        if(stamp.Length>MaximumRequestedBytes/MaximumGroups)throw new ReadLimitException("Full index verification leaves no bounded batch allowance.");
+        return MaximumRequestedBytes-stamp.Length*MaximumGroups;
+    }    public static string Digest(Manifest manifest)=>Convert.ToHexString(SHA256.HashData(JsonSerializer.SerializeToUtf8Bytes(manifest))).ToLowerInvariant();
     public sealed record IndexedManifest(string ReviewedResourceManifestSha256,long IndexVerificationBytes,IReadOnlyList<Group> Groups,long RequestedBytes);
     /// <summary>Charge the full current index SHA verification once per pinned group. Unreliable
     /// index stamps may require additional verification on every request and are refused.</summary>
@@ -176,10 +182,10 @@ public static class CinematicOverlapQualification
     /// archive read-admission callback enforcing the announced group and total request bounds. This routine
     /// never replaces an upstream admission guard. Source changes, read-bound exceptions and unexpected
     /// errors abandon the entire requested run; cancellation returns only settled, current group receipts.</summary>
-    public static async Task<BatchResult> QualifyAsync(ArchiveSnapshot source,MovieCinematicBulkIndex cinematic,CinematicRegistryRoleIndex registry,CinematicRigCompatibilityIndex compatibility,CinematicOverlapCensus.Result census,string approvedDigest,long approvedIndexBytes,AssetMemoryBudget budget,Action<Group?> progress,CancellationToken token=default)
+    public static async Task<BatchResult> QualifyAsync(ArchiveSnapshot source,MovieCinematicBulkIndex cinematic,CinematicRegistryRoleIndex registry,CinematicRigCompatibilityIndex compatibility,CinematicOverlapCensus.Result census,string approvedDigest,long approvedIndexBytes,AssetMemoryBudget budget,Action<Group?> progress,CancellationToken token=default,long maximumResourceRequestedBytes=MaximumRequestedBytes)
     {
         ArgumentNullException.ThrowIfNull(progress);
-        var manifest=BuildManifest(source,cinematic,registry,compatibility,census,budget,token);
+        var manifest=BuildManifest(source,cinematic,registry,compatibility,census,budget,token,maximumResourceRequestedBytes);
         var indexed=ChargeIndexVerification(manifest,source.IndexStamp,approvedDigest,approvedIndexBytes);
         string digest=indexed.ReviewedResourceManifestSha256;
         using var wall=CancellationTokenSource.CreateLinkedTokenSource(token);wall.CancelAfter(TimeSpan.FromMinutes(3));var ct=wall.Token;

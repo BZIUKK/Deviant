@@ -1014,6 +1014,21 @@ class Program
       void Refuse(Action f){try{f();throw new Exception("Read admission guard bypassed.");}catch(CinematicOverlapQualification.ReadLimitException){}}
       Refuse(()=>guard.Admit("VerificationRead",1));guard.Begin(correctedPlan.Groups[0]);guard.Admit("VerificationRead",50);Refuse(()=>guard.Begin(correctedPlan.Groups[1]));Refuse(()=>guard.Admit("ArchiveRead",111));if(guard.GroupRequestedBytes!=50||guard.End()!=50||guard.Active||guard.TotalRequestedBytes!=50)throw new Exception("Group refusal accounting changed.");
       Refuse(()=>guard.Begin(correctedPlan.Groups[1]));guard.Begin(correctedPlan.Groups[1] with{RequestedBytes=150});guard.Admit("ArchiveRead",150);Refuse(()=>guard.Admit("ArchiveRead",1));if(guard.End()!=150||guard.TotalRequestedBytes!=200||guard.Active)throw new Exception("Total refusal accounting changed.");
+      if(CinematicOverlapQualification.ResourceAllowanceForIndex(stamp)!=512L*1024*1024-400)throw new Exception("Dynamic compatibility allowance omitted full eight index charges.");
+      try{_=CinematicOverlapQualification.ResourceAllowanceForIndex(stamp with{Reliable=false});throw new Exception("Unreliable dynamic index accepted.");}catch(Deviant.Core.ArchiveException e)when(e.Code=="SourceChanged"){}
+      try{_=CinematicOverlapQualification.ResourceAllowanceForIndex(stamp with{Length=512L*1024*1024});throw new Exception("Dynamic index budget bypassed.");}catch(CinematicOverlapQualification.ReadLimitException){}
+      int upstream=0,local=0;using(var outer=AssetLoadDiagnostics.UseArchiveReadAdmission((_,n)=>{upstream++;if(n==2)throw new CinematicOverlapQualification.ReadLimitException("upstream refuses");}))
+      {
+        using(var inner=AssetLoadDiagnostics.UseAdditionalArchiveReadAdmission((_,n)=>{local++;if(n==3)throw new CinematicOverlapQualification.ReadLimitException("local refuses");}))
+        {
+          AssetLoadDiagnostics.Measure("VerificationRead",requestedBytes:1)?.Dispose();
+          Refuse(()=>AssetLoadDiagnostics.Measure("VerificationRead",requestedBytes:2)?.Dispose());
+          Refuse(()=>AssetLoadDiagnostics.Measure("VerificationRead",requestedBytes:3)?.Dispose());
+          if(upstream!=3||local!=2)throw new Exception("Composed admission removed/refused upstream guard ordering.");
+        }
+        AssetLoadDiagnostics.Measure("VerificationRead",requestedBytes:1)?.Dispose();if(upstream!=4||local!=2)throw new Exception("Composed admission scope did not restore upstream.");
+      }
+      Console.WriteLine("PASS dynamic full-index allowance and composed upstream/local admission refusal/restoration.");
       Console.WriteLine("PASS exact reviewed index charge, reliable stamp/digest guards, full group and total admission/refusal accounting.");      Console.WriteLine("PASS bulk manifest pure grouping/dedup/rig diversity/stable order, exact caps, malformed cost, cancellation and budget cleanup.");
     }
     var cappedLists=CinematicOverlapCensus.Analyze(Enumerable.Range(0,530).Select(i=>pair with{ListStart=i}).ToArray(),Bind,rankMemory);
@@ -1227,6 +1242,50 @@ class Program
     }
     if(library.ModelChoices.Count<100||library.ModelChoices.Select(x=>(x.Catalog,x.Container,x.RigId)).Distinct().Count()!=library.ModelChoices.Count)
       throw new Exception("Library did not retain distinct actual exact models: "+library.ActivityStatus);
+    if(args.Contains("--overlap-compatibility-ui"))
+    {
+      var idx=view.ScriptRoles.CurrentCinematicIndex!;var reg=view.ScriptRoles.CurrentRegistryRoleIndex!;var cmp=view.ScriptRoles.CurrentRigCompatibilityIndex!;
+      var combined=(CheckBox)library.FindName("PotentialCombinedAnimations");var check=(Button)library.FindName("CheckCombinedCompatibility");var cancel=(Button)library.FindName("CancelOperation");
+      var find=(Button)library.FindName("FindAnimations");
+      if(check.Visibility!=Visibility.Collapsed||check.IsEnabled)throw new Exception("Compatibility action cluttered default mode.");
+      byCutscene.IsChecked=true;if(check.Visibility!=Visibility.Collapsed||check.IsEnabled)throw new Exception("Compatibility action cluttered default cutscene browse.");
+      async Task Settle(){for(int i=0;i<150&&cutsceneCount.Text.StartsWith("Searching",StringComparison.Ordinal);i++)await Task.Delay(20);if(cutsceneCount.Text.StartsWith("Searching",StringComparison.Ordinal))throw new Exception("Search did not settle.");}
+      combined.IsChecked=true;await Settle();if(check.Visibility!=Visibility.Visible||!check.IsEnabled||!cutsceneCount.Text.Contains("172 cutscenes")||!cutsceneCount.Text.Contains("metadata only"))throw new Exception("Compatibility action not available on potential candidates.");
+      CinematicAnimationLibraryView.CutsceneChoice[] Page()=>cutsceneList.Items.Cast<CinematicAnimationLibraryView.CutsceneChoice>().ToArray();
+      var initial=Page();var sorted=idx.Cutscenes.OrderBy(e=>e.DisplayName,StringComparer.OrdinalIgnoreCase).ThenBy(e=>e.Script.Ordinal).ThenBy(e=>e.ListStart).ToArray();
+      long read=0;
+      // Independent fixture guard is never removed or overwritten by the UI's local budget scope.
+      using var outer=AssetLoadDiagnostics.UseArchiveReadAdmission((_,n)=>{if(n<=0||n>399544588-read)throw new CinematicOverlapQualification.ReadLimitException("Reviewed UI batch outer bound exceeded.");read+=n;});
+      var census=CinematicOverlapCensus.Analyze(sorted,a=>CinematicOverlapCensus.FromRetained(a,reg,cmp),budget);
+      var allowance=CinematicOverlapQualification.ResourceAllowanceForIndex(snapshot.IndexStamp);
+      var manifest=CinematicOverlapQualification.BuildManifest(snapshot,idx,reg,cmp,census,budget,maximumResourceRequestedBytes:allowance);
+      const string approved="d998ffb18d2f6a83eef7314d79af412adc5d6e4e7f85f12de9a7bb73805e7767";
+      if(CinematicOverlapQualification.Digest(manifest)!=approved||CinematicOverlapQualification.ChargeIndexVerification(manifest,snapshot.IndexStamp,approved,10465049).RequestedBytes!=399544588||read!=0)throw new Exception("Reviewed actual UI batch changed; no additional source may be opened.");
+      long baseline=budget.UsedBytes;
+      await library.CheckCombinedCompatibilityAsync(new CancellationToken(true),approved);
+      if(read!=0||library.IsProcessing||!check.IsEnabled||!library.ActivityStatus.Contains("cancelled")||budget.UsedBytes!=baseline)throw new Exception("Pre-cancel UI operation retained work or read payload.");
+      await library.CheckCombinedCompatibilityAsync(expectedManifestDigest:new string('0',64));
+      if(read!=0||library.IsProcessing||!library.ActivityStatus.Contains("batch changed")||budget.UsedBytes!=baseline)throw new Exception("Foreign exact plan admitted or retained work.");
+      // Simulate query change during a pre-cancelled operation; no additional source is admitted.
+      var stale=library.CheckCombinedCompatibilityAsync(new CancellationToken(true),approved);cutsceneSearch.Text="IDLE";await stale;await Settle();
+      if(read!=0||Page().Any(x=>x.Checked is not null)||budget.CategoryUsage.ContainsKey("cutscene compatibility receipts")||library.ActivityStatus.Contains("sampled compatible"))throw new Exception("Stale compatibility query published after invalidation.");
+      cutsceneSearch.Text="";await Settle();if(!Page().Select(c=>c.Entry).SequenceEqual(initial.Select(c=>c.Entry)))throw new Exception("Original rank changed.");
+      var run=library.CheckCombinedCompatibilityAsync(expectedManifestDigest:approved);
+      if(!library.IsProcessing||check.IsEnabled||!cancel.IsEnabled||find.IsEnabled||preview.IsEnabled||export.IsEnabled)throw new Exception("Compatibility operation did not share existing progress/cancel controls.");
+      bool sawProgress=false;
+      while(!run.IsCompleted){if(library.ActivityStatus.Contains("Checking compatibility: rig"))sawProgress=true;await Task.WhenAny(run,Task.Delay(20));}
+      await run;
+      if(library.IsProcessing||!check.IsEnabled||cancel.IsEnabled||!sawProgress||read<=0||read>399544588||!library.ActivityStatus.Contains("12 overlaps sampled compatible, 0 refused, across 8/8 planned rigs")||!library.ActivityStatus.Contains("rendering and complete playback are not verified")||!budget.CategoryUsage.ContainsKey("cutscene compatibility receipts"))throw new Exception("Reviewed UI qualification did not publish verified sampled-only summary: "+library.ActivityStatus);
+      var checkedPage=Page();
+      if(!checkedPage.Select(c=>c.Entry).SequenceEqual(initial.Select(c=>c.Entry))||checkedPage.Where(c=>c.Checked is not null).Any(c=>c.Checked!.Refused!=0||c.Checked.Sampled<=0||!c.DisplayLabel.Contains("sampled compatible"))||!checkedPage.Any(c=>c.Entry.Script.Ordinal==41578&&c.Checked is {Sampled:1,Refused:0}))throw new Exception("Exact row receipts or rank changed.");
+      long admitted=read;cutsceneNext.RaiseEvent(new RoutedEventArgs(Button.ClickEvent));cutscenePrev.RaiseEvent(new RoutedEventArgs(Button.ClickEvent));
+      if(read!=admitted||!Page().Select(c=>c.Checked).SequenceEqual(checkedPage.Select(c=>c.Checked)))throw new Exception("Page turn lost sampled receipts or reopened payload.");
+      cutsceneSearch.Text="IDLE";if(budget.CategoryUsage.ContainsKey("cutscene compatibility receipts"))throw new Exception("Changed query kept prior compatibility receipts.");await Settle();
+      if(Page().Any(x=>x.Checked is not null)||library.ActivityStatus.Contains("sampled compatible")||read!=admitted)throw new Exception("Prior qualification leaked into changed query.");
+      combined.IsChecked=false;await Settle();if(check.Visibility!=Visibility.Collapsed||check.IsEnabled||Page().Any(x=>x.Checked is not null))throw new Exception("Default mode retained optional compatibility status.");
+      ((RadioButton)library.FindName("BrowseByModel")).IsChecked=true;if(check.Visibility!=Visibility.Collapsed||budget.CategoryUsage.ContainsKey("cutscene compatibility receipts"))throw new Exception("Mode navigation retained compatibility.");
+      await view.ClearAsync();if(budget.UsedBytes!=0)throw new Exception("Compatibility UI ledger retained.");await view.DisposeAsync();Console.WriteLine($"PASS hidden user-facing compatibility action: exact same 8 rigs/12 overlaps, sampled-only status, progress/cancel, foreign and stale rejection, rank and export unchanged, upstream guard observed {read}/399544588 bytes, final ledger0; no geometry or render.");exit=0;return;
+    }
     if(args.Contains("--overlap-filter-only"))
     {
       var idx=view.ScriptRoles.CurrentCinematicIndex!;var reg=view.ScriptRoles.CurrentRegistryRoleIndex!;var cmp=view.ScriptRoles.CurrentRigCompatibilityIndex!;var all=idx.Cutscenes;

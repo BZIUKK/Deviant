@@ -24,7 +24,14 @@ public static class AssetLoadDiagnostics
         var previous=archiveReadAdmission.Value;archiveReadAdmission.Value=admit;
         return new AdmissionScope(previous);
     }
-    private sealed class AdmissionScope(Action<string,long>? previous):IDisposable
+    /// <summary>Add an admission restriction without replacing an existing upstream restriction.</summary>
+    public static IDisposable UseAdditionalArchiveReadAdmission(Action<string,long> admit)
+    {
+        ArgumentNullException.ThrowIfNull(admit);
+        var previous=archiveReadAdmission.Value;
+        archiveReadAdmission.Value=(stage,bytes)=>{previous?.Invoke(stage,bytes);admit(stage,bytes);};
+        return new AdmissionScope(previous);
+    }    private sealed class AdmissionScope(Action<string,long>? previous):IDisposable
     {
         private bool disposed;
         public void Dispose(){if(disposed)return;disposed=true;archiveReadAdmission.Value=previous;}
