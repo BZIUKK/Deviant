@@ -3,11 +3,14 @@ using System.Text.Json;
 using System.Text.Json.Serialization;
 using Deviant.Archives;
 using Deviant.Assets;
+using Deviant.Audio;
 using Deviant.Catalog;
 using Deviant.Core;
 using Deviant.Export;
+using Deviant.Export.Audio;
 using Deviant.Export.Localization;
 using Deviant.Formats.Localization.Model;
+using MediaCompleteness = Deviant.Formats.Audio.Model.MediaCompleteness;
 using System.Diagnostics;
 
 namespace Deviant.Cli;
@@ -77,6 +80,24 @@ public static partial class Program
             }
             return 2;
         }
+        catch (AudioManifestWriteException ex)
+        {
+            var failure = new { error = "AudioManifestWriteFailed", message = "Exported audio outputs were retained, but the audio export manifest could not be finalized.", ex.ManifestPath, ex.Manifest };
+            if (parsedOptions?.Json == true) Console.Error.WriteLine(JsonSerializer.Serialize(failure, JsonOptions));
+            else
+            {
+                Console.Error.WriteLine($"Audio manifest finalization failed at {ex.ManifestPath}; completed audio outputs were retained.");
+                foreach (var entry in ex.Manifest.Entries)
+                    Console.Error.WriteLine($"{entry.Identity}: {entry.Status} {entry.RelativeOutput}");
+            }
+            return 2;
+        }
+        catch (AudioToolException ex)
+        {
+            Console.Error.WriteLine($"Audio tool error: {ex.Message}");
+            if (!string.IsNullOrWhiteSpace(ex.Diagnostic)) Console.Error.WriteLine(ex.Diagnostic);
+            return 1;
+        }
         catch (Exception ex)
         {
             Console.Error.WriteLine($"{ex.GetType().Name}: {ex.Message}");
@@ -91,6 +112,8 @@ public static partial class Program
     private static async Task<int> RunAsync(Options options, CancellationToken token)
     {
         token.ThrowIfCancellationRequested();
+        if (options.Command == "audio")
+            return await RunAudioAsync(options, token);
         var reader = new ArchiveReader();
         var snapshot = await reader.OpenAsync(options.Input!, new ConsoleProgress(), token);
         if (options.Command == "strings")
@@ -115,7 +138,7 @@ public static partial class Program
             case "extract":
                 return await ExtractAsync(options, snapshot, catalog, token);
             default:
-                throw new UsageException("Command must be list, inspect, extract, verify, strings, or movies.");
+                throw new UsageException("Command must be list, inspect, extract, verify, strings, movies, or audio.");
         }
     }
 
@@ -295,6 +318,10 @@ public static partial class Program
         private static readonly string[] StringOnlyOptions = ["--language", "--kind", "--status", "--source", "--exact-key", "--sort", "--descending", "--format", "--identity"];
         private static readonly string[] QueryFilterOptions = ["--search", "--language", "--kind", "--status", "--source", "--exact-key", "--sort", "--descending"];
         private static readonly string[] CommonOptions = ["--input", "--cache", "--json", "--cancel-after"];
+        private static readonly string[] AudioOnlyOptions = ["--audio-tools", "--bank", "--codec", "--min-duration", "--max-duration", "--channels", "--availability", "--completeness", "--category", "--wav-format", "--allow-partial-original", "--conversion-workers"];
+        private static readonly string[] AudioCommonOptions = ["--input", "--cache", "--json", "--cancel-after", "--audio-tools"];
+        private static readonly string[] AudioFilterOptions = ["--search", "--bank", "--language", "--codec", "--min-duration", "--max-duration", "--channels", "--availability", "--completeness", "--category"];
+        private static readonly string[] AudioQueryOptions = ["--search", "--bank", "--language", "--codec", "--min-duration", "--max-duration", "--channels", "--availability", "--completeness", "--category", "--sort", "--descending"];
 
         public required string Command { get; init; }
         public string? Subcommand { get; private set; }
@@ -323,6 +350,19 @@ public static partial class Program
         public bool Descending { get; private set; }
         public LocalizationExportFormat Format { get; private set; } = LocalizationExportFormat.Json;
         public List<ResourceIdentity> Identities { get; } = [];
+        public string? AudioTools { get; private set; }
+        public string? BankKey { get; private set; }
+        public string? Codec { get; private set; }
+        public string? Category { get; private set; }
+        public double? MinimumDuration { get; private set; }
+        public double? MaximumDuration { get; private set; }
+        public int? Channels { get; private set; }
+        public AssetAvailability? Availability { get; private set; }
+        public MediaCompleteness? Completeness { get; private set; }
+        public AudioExportFormat AudioFormat { get; private set; } = AudioExportFormat.Original;
+        public WavFormat AudioWavFormat { get; private set; } = WavFormat.Pcm16;
+        public bool AllowPartialOriginal { get; private set; }
+        public int ConversionWorkers { get; private set; }
 
         public ResourceQuery Query() => new(Type, Id, Package, Search, Offset, Limit);
 
@@ -336,6 +376,11 @@ public static partial class Program
                    deviant movies list --input <index> [--search <text>] [--id <native-id>] [--offset <n>] [--limit <1..10000>] [--json] [--cancel-after <ms>]
                    deviant movies show --input <index> (--ordinal <n> | --id <native-id>) [--json] [--cancel-after <ms>]
                    deviant movies extract --input <index> --output <directory> (--all | [--search <text>] [--id <native-id>] [--ordinal <n[,n...]>]) [--overwrite] [--json] [--cancel-after <ms>]
+                   deviant audio banks --input <index> [--cache <dir>] [--audio-tools <dir>] [--json] [--cancel-after <ms>]
+                   deviant audio list --input <index> [filters] [--sort <Default|Name|Language|Codec|Duration|Channels|Availability|Completeness>] [--descending] [--offset <n>] [--limit <1..10000>] [--cache <dir>] [--audio-tools <dir>] [--json] [--cancel-after <ms>]
+                   deviant audio show --input <index> --identity <identity-key> [--cache <dir>] [--audio-tools <dir>] [--json] [--cancel-after <ms>]
+                   deviant audio export --input <index> --output <directory> [--format <Original|Wav|Ogg>] (--all | --identity <key>[,<key>...] | [filters]) [--overwrite] [--allow-partial-original] [--wav-format <Pcm16|Pcm24|Float32>] [--conversion-workers <n>] [--cache <dir>] [--audio-tools <dir>] [--json] [--cancel-after <ms>]
+                   deviant audio export-bank --input <index> --bank <bank-key> --output <directory> [--overwrite] [--cache <dir>] [--audio-tools <dir>] [--json] [--cancel-after <ms>]
             """;
 
         public string HelpText() => Command switch
@@ -416,6 +461,60 @@ public static partial class Program
                     Run 'deviant movies <subcommand> --help' for command-specific options.
                     """
             },
+            "audio" => Subcommand switch
+            {
+                "banks" => """
+                    Usage: deviant audio banks --input <index-or-folder> [--cache <dir>] [--audio-tools <dir>] [--json] [--cancel-after <ms>]
+
+                    List audio banks (key, ID, name, label, media count, original-export capability) and an audio index summary
+                    with languages, codecs, categories, and channel counts after audio indexing completes.
+                    """,
+                "list" => """
+                    Usage: deviant audio list --input <index-or-folder> [--search <text>] [--bank <bank-key>] [--language <code>] [--codec <codec>] [--category <category>] [--min-duration <seconds>] [--max-duration <seconds>] [--channels <n>] [--availability <Available|Missing|Ambiguous|Unsupported|Malformed>] [--completeness <Complete|Unclassified|Partial>] [--sort <Default|Name|Language|Codec|Duration|Channels|Availability|Completeness>] [--descending] [--offset <n>] [--limit <1..10000>] [--cache <dir>] [--audio-tools <dir>] [--json] [--cancel-after <ms>]
+
+                    Search or list indexed audio clips with filters, sorting, and pagination.
+                    --search matches clip labels, stored names, aliases, event names, bank names, IDs, and identity keys.
+                    Metadata and name search is supported; audio transcripts and waveforms are not searchable.
+                    """,
+                "show" => """
+                    Usage: deviant audio show --input <index-or-folder> --identity <identity-key> [--cache <dir>] [--audio-tools <dir>] [--json] [--cancel-after <ms>]
+
+                    Show one audio clip with its descriptor and hydrated source media details.
+                    The identity key format is <IndexContentId>:<Ordinal>:<MemberPath>.
+                    """,
+                "export" => """
+                    Usage: deviant audio export --input <index-or-folder> --output <directory> [--format <Original|Wav|Ogg>] [--search <text>] [--bank <bank-key>] [--language <code>] [--codec <codec>] [--category <category>] [--min-duration <seconds>] [--max-duration <seconds>] [--channels <n>] [--availability <Available|Missing|Ambiguous|Unsupported|Malformed>] [--completeness <Complete|Unclassified|Partial>] [--sort <Default|Name|Language|Codec|Duration|Channels|Availability|Completeness>] [--descending] [--identity <key>[,<key>...]] [--all] [--overwrite] [--allow-partial-original] [--wav-format <Pcm16|Pcm24|Float32>] [--conversion-workers <n>] [--cache <dir>] [--audio-tools <dir>] [--json] [--cancel-after <ms>]
+
+                    Export selected audio clips as original .wem/.mid bytes (default), WAV, or OGG.
+                    Select with --all, --identity, or at least one query filter. With no selector, nothing is exported.
+                    --identity is repeatable and comma-separated; it cannot be combined with --all or query filters.
+                    --offset and --limit are pagination options for audio list only.
+                    Original export needs no audio tools. WAV requires vgmstream-cli. OGG requires ffmpeg plus either
+                    ww2ogg and revorb or vgmstream-cli. A JSON manifest is written in the output directory.
+                    """,
+                "export-bank" => """
+                    Usage: deviant audio export-bank --input <index-or-folder> --bank <bank-key> --output <directory> [--overwrite] [--cache <dir>] [--audio-tools <dir>] [--json] [--cancel-after <ms>]
+
+                    Export one audio bank's original container bytes (.bnk) to the output directory.
+                    Find bank keys with 'deviant audio banks'. Original bank export needs no audio tools.
+                    A JSON manifest is written in the output directory.
+                    """,
+                _ => """
+                    Usage: deviant audio <banks|list|show|export|export-bank> --input <index-or-folder> [options]
+
+                    Subcommands:
+                      banks        List audio banks and index summary after audio indexing completes.
+                      list         Search or list audio clips with filters, sorting, and pagination.
+                      show         Show one clip with descriptor and hydrated source media details.
+                      export       Export selected clips as original bytes, WAV, or OGG with a manifest.
+                      export-bank  Export one audio bank's original container bytes with a manifest.
+
+                    Shared options: --cache <dir>, --audio-tools <dir>, --json, --cancel-after <ms>.
+                    --audio-tools selects a verified audio tools bundle (otherwise DEVIANT_AUDIO_TOOLS or a tools folder
+                    next to the executable is used). Original exports need no audio tools.
+                    Run 'deviant audio <subcommand> --help' for command-specific options.
+                    """
+            },
             "list" => "Usage: deviant list --input <index> [filters] [--offset 0] [--limit 100] [--cache <dir>] [--json] [--cancel-after <ms>]",
             "inspect" => "Usage: deviant inspect --input <index> [filters] [--ordinal <n[,n...]>] [--cache <dir>] [--json] [--cancel-after <ms>]",
             "extract" => "Usage: deviant extract --input <index> --output <directory> (--all | filters) [--ordinal <n[,n...]>] [--overwrite] [--cache <dir>] [--json] [--cancel-after <ms>]",
@@ -428,7 +527,7 @@ public static partial class Program
             if (args.Length == 0) throw new UsageException("A command is required.");
             var command = args[0].ToLowerInvariant();
             if (command is "--help" or "-h") return new Options { Command = "help", Help = true };
-            if (command is not ("list" or "inspect" or "extract" or "verify" or "strings" or "movies"))
+            if (command is not ("list" or "inspect" or "extract" or "verify" or "strings" or "movies" or "audio"))
                 throw new UsageException("Unknown command: " + args[0]);
             string? subcommand = null;
             var start = 1;
@@ -451,6 +550,17 @@ public static partial class Program
                     return new Options { Command = command, Help = true };
                 if (candidate is not ("list" or "show" or "extract"))
                     throw new UsageException("Unknown movies subcommand: " + args[1] + ". Expected list, show, or extract.");
+                subcommand = candidate;
+                start = 2;
+            }
+            else if (command == "audio")
+            {
+                if (args.Length == 1) throw new UsageException("audio requires a subcommand: banks, list, show, export, or export-bank.");
+                var candidate = args[1].ToLowerInvariant();
+                if (candidate is "--help" or "-h")
+                    return new Options { Command = command, Help = true };
+                if (candidate is not ("banks" or "list" or "show" or "export" or "export-bank"))
+                    throw new UsageException("Unknown audio subcommand: " + args[1] + ". Expected banks, list, show, export, or export-bank.");
                 subcommand = candidate;
                 start = 2;
             }
@@ -506,15 +616,40 @@ public static partial class Program
                         break;
                     case "--exact-key": result.ExactKey = Value(); break;
                     case "--sort":
-                        result.Sort = ParseEnumName(Value(), option, AssetSort.Default, AssetSort.Name, AssetSort.Language, AssetSort.Codec, AssetSort.Availability);
+                        result.Sort = command == "audio"
+                            ? ParseEnumName(Value(), option, AssetSort.Default, AssetSort.Name, AssetSort.Language, AssetSort.Codec,
+                                AssetSort.Duration, AssetSort.Channels, AssetSort.Availability, AssetSort.Completeness)
+                            : ParseEnumName(Value(), option, AssetSort.Default, AssetSort.Name, AssetSort.Language, AssetSort.Codec, AssetSort.Availability);
                         break;
                     case "--descending": result.Descending = true; break;
                     case "--format":
+                        if (command == "audio")
+                        {
+                            result.AudioFormat = ParseEnumName(Value(), option, AudioExportFormat.Original, AudioExportFormat.Wav, AudioExportFormat.Ogg);
+                            break;
+                        }
                         var format = Value();
                         result.Format = format.Equals("json", StringComparison.OrdinalIgnoreCase) ? LocalizationExportFormat.Json
                             : format.Equals("csv", StringComparison.OrdinalIgnoreCase) ? LocalizationExportFormat.Csv
                             : throw new UsageException("--format must be json or csv.");
                         break;
+                    case "--audio-tools": result.AudioTools = Value(); break;
+                    case "--bank": result.BankKey = Value(); break;
+                    case "--codec": result.Codec = Value(); break;
+                    case "--category": result.Category = Value(); break;
+                    case "--min-duration": result.MinimumDuration = ParseDuration(Value(), option); break;
+                    case "--max-duration": result.MaximumDuration = ParseDuration(Value(), option); break;
+                    case "--channels": result.Channels = ParseBoundedInt(Value(), option, 1, int.MaxValue); break;
+                    case "--availability":
+                        result.Availability = ParseEnumName(Value(), option, AssetAvailability.Available, AssetAvailability.Missing,
+                            AssetAvailability.Ambiguous, AssetAvailability.Unsupported, AssetAvailability.Malformed);
+                        break;
+                    case "--completeness": result.Completeness = ParseCompleteness(Value(), option); break;
+                    case "--wav-format":
+                        result.AudioWavFormat = ParseEnumName(Value(), option, WavFormat.Pcm16, WavFormat.Pcm24, WavFormat.Float32);
+                        break;
+                    case "--allow-partial-original": result.AllowPartialOriginal = true; break;
+                    case "--conversion-workers": result.ConversionWorkers = ParseBoundedInt(Value(), option, 0, int.MaxValue); break;
                     case "--identity":
                         var entries = Value().Split(',');
                         foreach (var rawEntry in entries)
@@ -530,12 +665,15 @@ public static partial class Program
             if (string.IsNullOrWhiteSpace(result.Input)) throw new UsageException("--input is required.");
             if (command == "strings") ValidateStringsOptions(result, seen);
             else if (command == "movies") ValidateMoviesOptions(result, seen);
+            else if (command == "audio") ValidateAudioOptions(result, seen);
             else ValidateLegacyOptions(result, seen);
             return result;
         }
 
         private static void ValidateLegacyOptions(Options result, HashSet<string> seen)
         {
+            foreach (var option in AudioOnlyOptions)
+                if (seen.Contains(option)) throw new UsageException($"{option} applies only to audio.");
             foreach (var option in StringOnlyOptions)
                 if (seen.Contains(option)) throw new UsageException($"{option} applies only to strings.");
             if (result.Ordinals.Distinct().Count() != result.Ordinals.Count) throw new UsageException("An ordinal was selected more than once.");
@@ -647,6 +785,115 @@ public static partial class Program
                         throw new UsageException("movies extract requires --all or at least one of --search, --id, or --ordinal.");
                     break;
             }
+        }
+
+        private static void ValidateAudioOptions(Options result, HashSet<string> seen)
+        {
+            var allowed = new HashSet<string>(AudioCommonOptions, StringComparer.Ordinal);
+            switch (result.Subcommand)
+            {
+                case "banks":
+                    break;
+                case "list":
+                    allowed.UnionWith(AudioQueryOptions);
+                    allowed.UnionWith(["--offset", "--limit"]);
+                    break;
+                case "show":
+                    allowed.Add("--identity");
+                    break;
+                case "export":
+                    allowed.UnionWith(AudioQueryOptions);
+                    allowed.UnionWith(["--output", "--all", "--overwrite", "--identity", "--format", "--wav-format",
+                        "--allow-partial-original", "--conversion-workers"]);
+                    break;
+                case "export-bank":
+                    allowed.UnionWith(["--bank", "--output", "--overwrite"]);
+                    break;
+            }
+            foreach (var option in seen)
+            {
+                if (allowed.Contains(option)) continue;
+                if (result.Subcommand is "export" or "export-bank" && option is "--offset" or "--limit")
+                    throw new UsageException($"{option} is a pagination option for audio list and cannot be used with audio {result.Subcommand}.");
+                throw new UsageException($"{option} does not apply to audio {result.Subcommand}.");
+            }
+
+            foreach (var textOption in new[] { "--search", "--bank", "--language", "--codec", "--category" })
+            {
+                if (!seen.Contains(textOption)) continue;
+                var value = textOption switch
+                {
+                    "--search" => result.Search,
+                    "--bank" => result.BankKey,
+                    "--language" => result.Language,
+                    "--codec" => result.Codec,
+                    _ => result.Category
+                };
+                if (string.IsNullOrWhiteSpace(value))
+                    throw new UsageException($"audio {result.Subcommand} {textOption} requires a non-empty value.");
+            }
+            if (result.MinimumDuration is { } minimum && result.MaximumDuration is { } maximum && minimum > maximum)
+                throw new UsageException("--min-duration cannot exceed --max-duration.");
+            if (result.Identities.Distinct().Count() != result.Identities.Count)
+                throw new UsageException("An identity was selected more than once.");
+
+            switch (result.Subcommand)
+            {
+                case "show":
+                    if (result.Identities.Count == 0)
+                        throw new UsageException("audio show requires --identity <identity-key>.");
+                    if (result.Identities.Count > 1)
+                        throw new UsageException("audio show accepts exactly one --identity.");
+                    break;
+                case "export":
+                    if (string.IsNullOrWhiteSpace(result.Output))
+                        throw new UsageException("audio export requires --output <directory>.");
+                    if (seen.Contains("--wav-format") && result.AudioFormat != AudioExportFormat.Wav)
+                        throw new UsageException("--wav-format applies only to WAV export (--format Wav).");
+                    if (seen.Contains("--allow-partial-original") && result.AudioFormat != AudioExportFormat.Original)
+                        throw new UsageException("--allow-partial-original applies only to Original export (--format Original).");
+                    if (result.All && result.Identities.Count > 0)
+                        throw new UsageException("--all cannot be combined with --identity.");
+                    if (result.Identities.Count > 0)
+                    {
+                        var queryOption = AudioQueryOptions.FirstOrDefault(seen.Contains);
+                        if (queryOption is not null)
+                            throw new UsageException($"--identity cannot be combined with query option {queryOption}.");
+                    }
+                    if (result.All)
+                    {
+                        var filter = AudioFilterOptions.FirstOrDefault(seen.Contains);
+                        if (filter is not null)
+                            throw new UsageException($"--all cannot be combined with query filter option {filter}.");
+                    }
+                    var hasFilter = AudioFilterOptions.Any(seen.Contains);
+                    if (!result.All && result.Identities.Count == 0 && !hasFilter)
+                        throw new UsageException("audio export requires --all, --identity, or at least one query filter.");
+                    break;
+                case "export-bank":
+                    if (string.IsNullOrWhiteSpace(result.BankKey))
+                        throw new UsageException("audio export-bank requires --bank <bank-key>.");
+                    if (string.IsNullOrWhiteSpace(result.Output))
+                        throw new UsageException("audio export-bank requires --output <directory>.");
+                    break;
+            }
+        }
+
+        private static double ParseDuration(string text, string option)
+        {
+            if (!double.TryParse(text, NumberStyles.Float, CultureInfo.InvariantCulture, out var value) || !double.IsFinite(value) || value < 0)
+                throw new UsageException($"{option} must be a finite number of seconds zero or greater.");
+            return value;
+        }
+
+        private static MediaCompleteness ParseCompleteness(string text, string option)
+        {
+            if (text.Equals("Complete", StringComparison.OrdinalIgnoreCase)) return MediaCompleteness.Complete;
+            if (text.Equals("Unclassified", StringComparison.OrdinalIgnoreCase) || text.Equals("Unverified", StringComparison.OrdinalIgnoreCase))
+                return MediaCompleteness.Unverified;
+            if (text.Equals("Partial", StringComparison.OrdinalIgnoreCase) || text.Equals("Fragment", StringComparison.OrdinalIgnoreCase))
+                return MediaCompleteness.Fragment;
+            throw new UsageException($"{option} must be one of: Complete, Unclassified, Partial.");
         }
 
         private static TEnum ParseEnumName<TEnum>(string text, string option, params TEnum[] allowed) where TEnum : struct, Enum

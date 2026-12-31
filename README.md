@@ -87,9 +87,15 @@ deviant strings sources --input <index-or-directory> [--json]
 deviant movies list --input <index-or-directory> [--search <text>] [--id <native-id>] [--offset 0] [--limit 100] [--json]
 deviant movies show --input <index-or-directory> (--ordinal <n> | --id <native-id>) [--json]
 deviant movies extract --input <index-or-directory> --output <directory> (--all | [--search <text>] [--id <native-id>] [--ordinal <n[,n...]>]) [--overwrite] [--json]
+
+deviant audio banks --input <index-or-directory> [--cache <dir>] [--audio-tools <dir>] [--json]
+deviant audio list --input <index-or-directory> [filters] [--sort <Default|Name|Language|Codec|Duration|Channels|Availability|Completeness>] [--descending] [--offset 0] [--limit 100] [--cache <dir>] [--audio-tools <dir>] [--json]
+deviant audio show --input <index-or-directory> --identity <identity-key> [--cache <dir>] [--audio-tools <dir>] [--json]
+deviant audio export --input <index-or-directory> --output <directory> [--format <Original|Wav|Ogg>] (--all | --identity <key>[,<key>...] | [filters]) [--overwrite] [--allow-partial-original] [--wav-format <Pcm16|Pcm24|Float32>] [--conversion-workers <n>] [--cache <dir>] [--audio-tools <dir>] [--json]
+deviant audio export-bank --input <index-or-directory> --bank <bank-key> --output <directory> [--overwrite] [--cache <dir>] [--audio-tools <dir>] [--json]
 ```
 
-Run `deviant --help`, `deviant strings --help`, `deviant strings <subcommand> --help`, `deviant movies --help`, or `deviant movies <subcommand> --help` for command-specific usage. The `strings` commands wait for localization indexing to finish and write progress only to stderr.
+Run `deviant --help`, `deviant strings --help`, `deviant strings <subcommand> --help`, `deviant movies --help`, `deviant movies <subcommand> --help`, `deviant audio --help`, or `deviant audio <subcommand> --help` for command-specific usage. The `strings` commands wait for localization indexing to finish, and the `audio` commands wait for audio indexing and enrichment to finish; both write progress only to stderr.
 
 `--type`, `--id`, `--package`
 Filter by a decimal or `0x` hexadecimal value.
@@ -127,6 +133,16 @@ Movies `movies` commands:
 - Existing files are skipped with status `Skipped` unless `--overwrite` is supplied; skipped files are not failures. Per-movie failures are reported and extraction continues with the remaining movies (exit code `2`). Cancellation cleans up temporary files and returns `130`.
 - Extraction writes the raw Bink stream only. It does not transcode to MP4 and does not invoke RAD Video Tools; use an external player or converter to play or convert `.bk2` files.
 
+Audio `audio` commands:
+
+- `audio banks` lists banks (key, ID, name, label, media count, and whether the original container can be exported) with index totals, languages, codecs, categories, and channel counts after audio indexing completes.
+- `audio list` filters clips with `--search`, `--bank`, `--language`, `--codec`, `--min-duration <seconds>`, `--max-duration <seconds>`, `--channels <n>`, `--availability <Available|Missing|Ambiguous|Unsupported|Malformed>`, `--completeness <Complete|Unclassified|Partial>`, and `--category`. `--search` matches clip labels, stored names, aliases, event names, bank names, IDs, and identity keys. Search is metadata/name based only; audio transcripts and waveforms are not searchable. `--sort <Default|Name|Language|Codec|Duration|Channels|Availability|Completeness>`, `--descending`, `--offset`, and `--limit` (`1` to `10000`) order and page results. Duration bounds must be finite, non-negative, and `--min-duration` cannot exceed `--max-duration`.
+- `audio show` requires one `--identity <identity-key>` in the format `<IndexContentId>:<Ordinal>:<MemberPath>`, rejects identities from another archive revision, and prints the descriptor and hydrated source media details. Use an identity shown by `audio list`.
+- `audio export --output <directory>` defaults to `--format Original`. Select clips with `--all`, repeatable or comma-separated `--identity`, or at least one list filter; no selection exports nothing, and `--all` cannot be mixed with identities or filters, while `--identity` cannot be mixed with filters or `--all`. `--offset` and `--limit` apply only to `audio list`. Original export copies the source bytes (`.wem`/`.mid` and similar) and needs no audio tools; fragments require `--allow-partial-original`. WAV export (`--wav-format <Pcm16|Pcm24|Float32>`, default `Pcm16`) requires `vgmstream-cli`. OGG export requires `ffmpeg` plus either `ww2ogg` and `revorb` or `vgmstream-cli`. `--conversion-workers <n>` must be zero or greater. Tool requirements are checked before the output directory is created.
+- `audio export` writes each clip to a deterministic relative path under `audio/` and writes a JSON manifest (`audio-export-*.json`) in the output directory. Existing files are skipped without `--overwrite`; skipped files are not failures. `audio export-bank --bank <bank-key>` writes the bank's original container bytes under `audio/banks/` with a manifest.
+- `--audio-tools <directory>` selects a verified audio tools bundle. Otherwise `DEVIANT_AUDIO_TOOLS` is used, then a `tools` folder next to the executable (the published CLI package includes the verified audio tools and notices). The commands never modify archive sources and reject output folders inside the archive source folder.
+- Audio export exits `0` on success, `2` when any entry fails or the manifest cannot be finalized (`AudioManifestWriteException`), `130` when cancelled (including a cancelled export with a completed manifest), and `1` for usage, source, or audio tool errors.
+
 `--cache <directory>`
 Choose a cache location. The default is `%LOCALAPPDATA%/Deviant/cache`. Keep cache and export folders outside the archive source folder.
 
@@ -136,7 +152,7 @@ Print machine-readable output.
 `--cancel-after <milliseconds>`
 Cancel after the given time. Ctrl+C also cancels an operation.
 
-Exit codes are `0` for success, `1` for usage or source errors, `2` for partial or invalid results (including localization export entries that failed, movie extraction entries that failed, or a manifest that could not be written after data was retained), and `130` for a cancelled operation (including a cancelled export with a completed manifest).
+Exit codes are `0` for success, `1` for usage, source, or audio tool errors, `2` for partial or invalid results (including localization or audio export entries that failed, movie extraction entries that failed, or a manifest that could not be written after data was retained), and `130` for a cancelled operation (including a cancelled export with a completed manifest).
 
 ## Building from source
 
@@ -165,6 +181,8 @@ To publish the CLI:
 ```powershell
 ./scripts/Publish-Cli.ps1
 ```
+
+The published CLI package includes the verified audio tools and repository notices. To use another verified audio tools bundle, pass `-AudioToolsDirectory <directory>` or set `DEVIANT_AUDIO_TOOLS`.
 
 ## AI Disclaimer
 
